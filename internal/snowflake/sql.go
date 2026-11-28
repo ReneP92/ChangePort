@@ -44,10 +44,10 @@ const asAdmin = "Run the SQL in a Snowsight worksheet as ACCOUNTADMIN."
 // may use the warehouse and the database and create tables in the schema,
 // which it makes if there is none, and nothing else, as the temporary
 // tables and stages the sink loads batches through need only the schema's
-// usage; a network policy that lets
-// only Changeport's addresses sign in; and a service user with the role,
-// the policy and Changeport's public key, without a password. Running it
-// again changes nothing but the key and the addresses.
+// usage; a network policy that lets only Changeport's addresses sign in;
+// and a service user with the role, the policy and Changeport's public key,
+// without a password. Running it again changes nothing but the key and the
+// addresses.
 func SetupSQL(names Names, place Place, key *rsa.PublicKey, addresses []netip.Prefix) (Script, error) {
 	if err := place.Validate(); err != nil {
 		return Script{}, err
