@@ -111,6 +111,9 @@ func dropAbandoned(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("abort transaction %s: %w", id, err)
 		}
 	}
+	if err := dropAbandonedDestinations(ctx, db); err != nil {
+		return err
+	}
 	rows, err := db.QueryContext(ctx, `SELECT SCHEMA_NAME FROM `+testDatabase+`.INFORMATION_SCHEMA.SCHEMATA
 		WHERE SCHEMA_NAME LIKE 'RUN\\_%' AND CREATED < DATEADD(second, ?, CURRENT_TIMESTAMP())`, -int(abandonedAfter.Seconds()))
 	if err != nil {
@@ -133,4 +136,64 @@ func dropAbandoned(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// testDestination is the name of the destinations the tests set up, whose
+// users, roles and network policies are CHANGEPORT_RUN_<ID>.
+const testDestination = "run"
+
+// dropAbandonedDestinations drops the users, network policies and roles of
+// the test destinations older than abandonedAfter, in that order, as a
+// policy in use cannot be dropped.
+func dropAbandonedDestinations(ctx context.Context, db *sql.DB) error {
+	prefix := "CHANGEPORT_" + strings.ToUpper(testDestination) + "_"
+	for _, kind := range []struct{ show, drop string }{{"USERS", "USER"}, {"NETWORK POLICIES", "NETWORK POLICY"}, {"ROLES", "ROLE"}} {
+		objects, err := show(ctx, db, "SHOW "+kind.show)
+		if err != nil {
+			return err
+		}
+		for _, object := range objects {
+			name, _ := object["name"].(string)
+			// An object of an age it cannot tell is another run's, maybe
+			// a running one.
+			created, ok := object["created_on"].(time.Time)
+			if !ok || !strings.HasPrefix(name, prefix) || time.Since(created) < abandonedAfter {
+				continue
+			}
+			if _, err := db.ExecContext(ctx, "DROP "+kind.drop+" IF EXISTS "+Identifier(name)); err != nil {
+				return fmt.Errorf("drop the %s %s: %w", strings.ToLower(kind.drop), name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// show runs a SHOW command and returns its rows, each by its columns.
+func show(ctx context.Context, db *sql.DB, command string) ([]map[string]any, error) {
+	rows, err := db.QueryContext(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	var result []map[string]any
+	for rows.Next() {
+		values := make([]any, len(columns))
+		pointers := make([]any, len(columns))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, err
+		}
+		row := map[string]any{}
+		for i, column := range columns {
+			row[column] = values[i]
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
 }

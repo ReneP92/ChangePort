@@ -25,8 +25,9 @@ This document is the design; the decisions behind it are in
    [Cost](#cost)).
 3. **Run our SQL:** an account admin runs the SQL the console shows. It
    creates a role and a service user for the destination, with the public
-   half of a key pair Changeport generated and no password; gives the role
-   the warehouse, the schema and nothing else; and gives the user a network
+   half of a key pair Changeport generated and no password; lets the role
+   use the warehouse and the database and create tables in the schema, and
+   nothing else; and gives the user a network
    policy of its own that allows only Changeport's outbound IP addresses. A
    user's network policy takes the place of the account's for that user, so
    the account's, if it has one, stays as it is.
@@ -42,8 +43,7 @@ drops them. A destination that is deleted leaves them in place.
 ## Requirements on the customer's account
 
 - Any Snowflake edition, cloud and region.
-- An account admin, or a user with `SECURITYADMIN` and `SYSADMIN`, to run the
-  setup SQL once.
+- A user with `ACCOUNTADMIN` to run the setup SQL once.
 - A warehouse the role may use. Changeport's suggestion is one of its own,
   extra small, suspended after a minute without queries, so that its credits
   are plainly Changeport's.
@@ -90,11 +90,11 @@ drops them. A destination that is deleted leaves them in place.
      and records the next offset in the offsets table, the offset after the
      batch's last change (not its count of changes, as the markers of the
      source's transactions take offsets too):
-     `BEGIN; MERGE ...; MERGE INTO _CHANGEPORT_OFFSETS ...; COMMIT;`
-     The offsets table has a row per destination, table and partition, with
-     the topic's ID: a topic deleted and made again under the same name, as
-     when a table is removed from the source and added back, starts again at
-     offset 0, so a new ID resyncs the table rather than comparing its
+     `BEGIN; MERGE ...; MERGE INTO _CHANGEPORT_OFFSETS_<NAME>_<ID> ...; COMMIT;`
+     The destination's offsets table, one per destination, has a row per
+     table and partition, with the topic's ID: a topic deleted and made
+     again under the same name, as when a table is removed from the source
+     and added back, starts again at offset 0, so a new ID resyncs the table rather than comparing its
      offsets with the old topic's. The next offset only ever grows, so that a
      sink thought dead but still running cannot move it back.
   4. Once it commits, the sink commits the same offsets to its consumer
@@ -203,21 +203,27 @@ each destination (#222):
 ## Types
 
 How each Postgres type a source allows arrives, as Debezium writes it with
-the source's settings, and the Snowflake type it lands as, from the spike's
-decoded messages:
+the source's settings, and the Snowflake type it lands as
+(`internal/snowflake/types.go`). A batch reaches Snowflake as text, which
+each column turns into its type with formats given in full, so that no
+session setting of the customer's account changes how a value is read.
+`TestEachTypeLandsExactly` lands each type in the test account, from
+messages a source wrote on kind (`testdata/debezium-types.json`), and
+reads each value back:
 
 | Postgres | Arrives as | Snowflake |
 |---|---|---|
 | `smallint`, `integer`, `bigint` | int or long | `NUMBER(38,0)` |
 | `numeric(p,s)` | decimal at scale s | `NUMBER(p,s)`; above 38 digits, `TEXT` |
-| `numeric` without a precision | a value and its own scale per row (`VariableScaleDecimal`), 35 digits in the spike | `TEXT`, exact (see below) |
+| `numeric` without a precision | a value and its own scale per row (`VariableScaleDecimal`) | `TEXT`, exact (see below) |
 | `money` | decimal at scale 2 | `NUMBER(38,2)` |
-| `real`, `double precision` | float or double | `FLOAT` |
+| `real`, `double precision` | float or double, `NaN` and infinities too | `FLOAT` |
 | `boolean` | boolean | `BOOLEAN` |
 | `text`, `varchar`, `char(n)` | string; `char` keeps its padding | `TEXT` |
 | `bytea` | bytes | `BINARY` |
 | `date` | days since 1970 (`Date`) | `DATE` |
-| `time` | microseconds since midnight (`MicroTime`) | `TIME(6)` |
+| `time(0)` to `(3)` | milliseconds since midnight (`Time`) | `TIME(3)` |
+| `time`, `time(4)` to `(6)` | microseconds since midnight (`MicroTime`) | `TIME(6)` |
 | `timetz` | string, in UTC (`ZonedTime`) | `TIME(6)`, in UTC |
 | `timestamp`, `timestamp(4)` to `(6)` | microseconds since 1970 (`MicroTimestamp`) | `TIMESTAMP_NTZ(6)` |
 | `timestamp(0)` to `(3)` | milliseconds since 1970 (`Timestamp`) | `TIMESTAMP_NTZ(3)` |
@@ -225,26 +231,42 @@ decoded messages:
 | `interval` | microseconds (`MicroDuration`), a month taken as 365.25 / 12 days | `NUMBER(38,0)` of microseconds |
 | `uuid` | string (`Uuid`) | `TEXT` |
 | `json`, `jsonb` | string (`Json`) | `VARIANT`, parsed |
-| arrays, such as `int[]`, `text[]` | array | `ARRAY` |
+| arrays, such as `int[]`, `text[]`, `numeric(6,2)[]`, `date[]` | array | `ARRAY`, numbers exact, other elements as their column's text |
 | enums | string (`Enum`) | `TEXT` |
 | `inet`, `cidr`, `macaddr`, `xml`, `tsvector`, ranges | string | `TEXT` |
-| `bit(n)`, `varbit` | bytes (`Bits`) | `BINARY` |
-| `point` | x, y and its WKB (`geometry.Point`) | `GEOMETRY`, from the WKB |
+| `bit(n)`, `varbit` | bytes (`Bits`), least significant first | `TEXT` of 0s and 1s, as wide as a `bit(n)`; a `varbit`'s leading zeros, which Debezium drops, are lost |
+| `point`, PostGIS `geometry` | the WKB and the SRID (`geometry.Point`, `geometry.Geometry`) | `GEOMETRY`, with its SRID |
+| PostGIS `geography` | the WKB (`geometry.Geography`) | `GEOGRAPHY` |
 
 The names in parentheses are Debezium's semantic types, which the registry's
 schemas carry as `connect.name` and the sink reads to tell, for one, a
 `timestamp`'s microseconds from a `timestamp(3)`'s milliseconds: the Avro
-types alone are the same. Three choices to settle in #221:
+types alone are the same. Where Snowflake cannot hold a value exactly:
 
 - **`numeric` without a precision** can hold more digits than any Snowflake
   `NUMBER`, and a different scale in every row, so it lands as exact text
-  rather than rounded. The console's checks say so at setup, and that a
-  precision on the column makes it a number.
-- **`interval`** arrives as microseconds with months approximated; Debezium
-  can write ISO 8601 durations instead (`interval.handling.mode: string`),
-  exact, but that changes the source's topics for customers who read them.
-- **Size limits:** a value larger than Snowflake allows in a column stops
-  the table with the column and the row's key.
+  rather than rounded, and so does a `numeric(p,s)` of more than 38 digits,
+  or with a negative scale or one above its precision, as Postgres 15
+  allows.
+  The docs say so, and that a precision of 38 or fewer digits on the column
+  makes it a number.
+- **`NaN` in a `numeric`** arrives as null: Debezium writes no `NaN` for a
+  decimal. A `NaN` or an infinity in a `real` or `double precision` lands
+  as Snowflake's, but in an array as the text `"NaN"`, `"inf"` or `"-inf"`,
+  as JSON has no such numbers.
+- **`infinity` and `-infinity`** in dates and timestamps land as the last
+  and first moments Snowflake holds, 9999-12-31 23:59:59.999999 and
+  0001-01-01 00:00:00, and a `time` of 24:00:00 as 23:59:59.999999: the
+  nearest Snowflake has. Debezium writes them as particular values, which
+  the mapping knows.
+- **Years before 1 or after 9999,** which Snowflake does not hold, stop the
+  table with the column and the row's key, as do values larger than
+  Snowflake's 16 MB, or 8 MB for a binary value.
+- **`interval`** arrives as microseconds with months approximated, and lands
+  as them. Debezium can write ISO 8601 durations instead
+  (`interval.handling.mode: string`), exact, but that would change the
+  source's topics for the customers who read them; a customer who needs
+  exact months asks.
 
 ## Cost
 
@@ -281,14 +303,17 @@ cheaply.
 
 ## Keeping the customer's account safe
 
-- **Least privilege:** the role may use the one warehouse and own the one
-  schema, which lets it create and change tables, temporary tables and
-  temporary stages there. It has nothing else.
+- **Least privilege:** the role may use the one warehouse and the database,
+  and create tables in the one schema; it owns the tables it creates, so it
+  may change them, and nothing else. The temporary tables and stages the
+  sink loads batches through need no privilege but the schema's usage.
+  The role is granted to `SYSADMIN`, so that the account's administrators
+  see its tables.
 - **No password:** the user is a service user with a key pair, whose private
   half never leaves the cluster.
 - **Credits:** the sink resumes the warehouse only to load and merge a batch,
-  and the setup SQL suggests a resource monitor with a monthly cap for
-  Changeport's warehouse.
+  and the docs suggest a resource monitor with a monthly cap for a warehouse
+  of Changeport's own.
 - **Their data:** the sink holds a batch only until it commits; nothing is
   kept outside the customer's Kafka and the customer's Snowflake.
 
@@ -296,21 +321,47 @@ cheaply.
 
 Each with a plain-language reason when it fails (#221):
 
-- The account identifier names an account that answers.
-- The key signs in as the user, from Changeport's outbound addresses, so a
-  network policy that leaves them out fails here.
-- The user is no other destination's.
-- The role is the user's, may use the warehouse, and owns the schema.
-- The warehouse resumes.
-- The source's tables have no warehouse tables of another destination in the
-  schema.
+- **Reachable:** an account answers to the identifier.
+- **Network policy:** the user's network policy lets Changeport's address
+  in.
+- **Authentication:** Changeport's key signs in as the user.
+- **Role:** the user has the destination's role.
+- **Warehouse:** the role may use the warehouse, and it runs a query, which
+  a warehouse a resource monitor has suspended does not.
+- **Schema:** the role may use the database and the schema.
+- **Privileges:** the role may create the destination's offsets table there,
+  and temporary tables and stages.
+- **Tables:** no table of another role that the destination's role sees
+  takes a warehouse table's name. Snowflake lists a table to no role without
+  a privilege on it, yet creating one of its name fails: the sink finds such
+  a table when it creates the warehouse table, and stops that table with the
+  reason. A probe of creating and dropping a table would race with a sink
+  creating it.
+
+  A table an earlier destination of the source left, which went to the role
+  that dropped that destination's, fails the check too, which gives the
+  statements that hand it to the new destination's role:
+  `GRANT OWNERSHIP ON TABLE ... TO ROLE ... COPY CURRENT GRANTS`. The new
+  destination then resyncs the table, as its offsets are not the old one's
+  (#229).
+
+The checks sign in without the role or the warehouse first, as signing in
+with either fails without saying which, and take each on in turn, stopping
+at the first that fails. A user that is another destination's is the
+guardrails' to refuse, as the destination's resource knows the others.
 
 ## Guardrails
 
 - One destination per source per schema, and a Snowflake user per
   destination; two destinations may share an account.
-- A table's warehouse name is its Postgres name, upper case as Snowflake
-  keeps unquoted names, and two tables that would collide are refused.
+- A table's warehouse name is its Postgres name, without its schema. A name
+  Snowflake would take without quotes lands in upper case, as Snowflake
+  keeps unquoted names, so that `orders` is `ORDERS` and queries need no
+  quotes; any other name, such as `order-items`, lands exactly, and queries
+  quote it. Two tables that would share a name, such as `public.users` and
+  `auth.users`, are refused: one of them goes to another destination, in
+  another schema. So are names starting with `_CHANGEPORT_`, Changeport's
+  own. Columns follow the same rules.
 - A pace from about a minute to once a day.
 
 ## What the spike proved

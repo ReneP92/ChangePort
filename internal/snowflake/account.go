@@ -4,9 +4,11 @@
 package snowflake
 
 import (
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -47,6 +49,36 @@ func Open(account Account) *sql.DB {
 		Schema:        account.Schema,
 		Params:        map[string]*string{"LOCK_TIMEOUT": &lockTimeout},
 	}))
+}
+
+// keyBits is the size of the keys Changeport generates, as Snowflake asks.
+const keyBits = 2048
+
+// GenerateKey returns a new key pair for a destination's user, and its
+// private half in PKCS#8 PEM, for the destination's Secret.
+func GenerateKey() (*rsa.PrivateKey, []byte, error) {
+	key, err := rsa.GenerateKey(rand.Reader, keyBits)
+	if err != nil {
+		return nil, nil, err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+}
+
+// PublicKey is a public key as a Snowflake user's RSA_PUBLIC_KEY takes it:
+// the base64 of its DER, a PEM file without its BEGIN and END lines.
+func PublicKey(key *rsa.PublicKey) (string, error) {
+	if key == nil {
+		return "", errors.New("no public key")
+	}
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(der), nil
 }
 
 // ParsePrivateKey reads an unencrypted RSA key in PKCS#8 PEM, as

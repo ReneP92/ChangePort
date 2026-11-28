@@ -33,7 +33,7 @@ const (
 		_CHANGEPORT_OFFSET NUMBER(38,0) NOT NULL,
 		_CHANGEPORT_DELETED BOOLEAN NOT NULL,
 		_CHANGEPORT_SYNCED_AT TIMESTAMP_TZ NOT NULL)`
-	createOffsets = `CREATE TABLE _CHANGEPORT_OFFSETS (
+	createSpikeOffsets = `CREATE TABLE _CHANGEPORT_OFFSETS (
 		TOPIC TEXT NOT NULL, PARTITION NUMBER(10,0) NOT NULL, NEXT_OFFSET NUMBER(38,0) NOT NULL,
 		PRIMARY KEY (TOPIC, PARTITION))`
 	createBatch = `CREATE OR REPLACE TEMPORARY TABLE ORDERS_BATCH (
@@ -65,7 +65,7 @@ const (
 // setUpTables creates the warehouse table and the offsets table.
 func setUpTables(t *testing.T, db *sql.DB) {
 	t.Helper()
-	for _, statement := range []string{createTarget, createOffsets} {
+	for _, statement := range []string{createTarget, createSpikeOffsets} {
 		if _, err := db.ExecContext(t.Context(), statement); err != nil {
 			t.Fatal(err)
 		}
