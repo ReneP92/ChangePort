@@ -259,7 +259,7 @@ func (r *PostgresSourceReconciler) connectorState(ctx context.Context, source *v
 		return condition(v1alpha1.PhaseFailed, metav1.ConditionFalse, v1alpha1.SourceReasonFailed, Explain(trace, source, names)), connector
 	case state == "RUNNING":
 		return condition(v1alpha1.PhaseStreaming, metav1.ConditionTrue, v1alpha1.SourceReasonStreaming,
-			fmt.Sprintf("Changes stream from %d tables.", len(source.Spec.Tables))), connector
+			fmt.Sprintf("Changes stream from %s.", tables(len(source.Spec.Tables)))), connector
 	default:
 		return condition(v1alpha1.PhasePending, metav1.ConditionFalse, v1alpha1.SourceReasonStarting, "The connector is starting."), connector
 	}
@@ -297,7 +297,7 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		return ready
 	}
 	status.Phase = v1alpha1.PhaseSnapshotting
-	message := fmt.Sprintf("Copying the existing rows of %d of %d tables, while changes stream.", copying, len(status.Tables))
+	message := fmt.Sprintf("Copying the existing rows of %d of %s, while changes stream.", copying, tables(len(status.Tables)))
 	// The first table that waits says what for.
 	if i := slices.IndexFunc(status.Tables, func(t v1alpha1.TableStatus) bool {
 		return t.Snapshot == v1alpha1.SnapshotPending && t.Message != ""

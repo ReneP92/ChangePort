@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"database/sql"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,13 +123,17 @@ func statusStrings(statuses []Status) []string {
 	return s
 }
 
-// passing is the statuses of the checks when the first n pass and the next
-// fails, or all eight pass when n is 8.
-func passing(n int) []Status {
+// allPassing is every check passing.
+func allPassing() []Status { return failing("") }
+
+// failing is the checks before check passing, check failing and the rest
+// skipped; every check passing if check is none.
+func failing(check CheckID) []Status {
+	n := slices.Index(allChecks, check)
 	statuses := make([]Status, len(allChecks))
 	for i := range statuses {
 		switch {
-		case i < n:
+		case n < 0 || i < n:
 			statuses[i] = Pass
 		case i == n:
 			statuses[i] = Fail
@@ -142,7 +147,7 @@ func passing(n int) []Status {
 func TestTheSetupSQLLetsTheDestinationIn(t *testing.T) {
 	db, schema := testAccount(t)
 	d := setUpDestination(t, db, schema)
-	expect(t, d.target(t, "ORDERS", "CUSTOMERS"), passing(len(allChecks))...)
+	expect(t, d.target(t, "ORDERS", "CUSTOMERS"), allPassing()...)
 
 	// The setup SQL again, as a customer may run it twice, changes nothing.
 	setup, err := SetupSQL(d.names, d.place, &d.key.PublicKey, []netip.Prefix{d.address})
@@ -150,7 +155,7 @@ func TestTheSetupSQLLetsTheDestinationIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	runScript(t, db, setup, t.Context())
-	expect(t, d.target(t), passing(len(allChecks))...)
+	expect(t, d.target(t), allPassing()...)
 }
 
 func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
@@ -162,7 +167,7 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 	t.Run("an account of another identifier", func(t *testing.T) {
 		target := d.target(t)
 		target.Account.Identifier = "NOSUCHORGANIZATION-NOSUCHACCOUNT"
-		expect(t, target, passing(0)...)
+		expect(t, target, failing(Reachable)...)
 	})
 	t.Run("a network policy without Changeport's address", func(t *testing.T) {
 		other, err := AddressesSQL(d.names, []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")})
@@ -172,7 +177,7 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 		runScript(t, db, other, t.Context())
 		back, _ := AddressesSQL(d.names, []netip.Prefix{d.address})
 		defer runScript(t, db, back, context.WithoutCancel(t.Context()))
-		expect(t, d.target(t), passing(1)...)
+		expect(t, d.target(t), failing(NetworkPolicy)...)
 	})
 	t.Run("another key", func(t *testing.T) {
 		target := d.target(t)
@@ -181,7 +186,7 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 			t.Fatal(err)
 		}
 		target.Account.Key = other
-		expect(t, target, passing(2)...)
+		expect(t, target, failing(Authentication)...)
 	})
 	t.Run("a new key in the second slot", func(t *testing.T) {
 		key, _, err := GenerateKey()
@@ -197,8 +202,8 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 		// one does.
 		target := d.target(t)
 		target.Account.Key = key
-		expect(t, target, passing(len(allChecks))...)
-		expect(t, d.target(t), passing(len(allChecks))...)
+		expect(t, target, allPassing()...)
+		expect(t, d.target(t), allPassing()...)
 		unset, err := OldKeySQL(d.names, FirstKey)
 		if err != nil {
 			t.Fatal(err)
@@ -208,28 +213,28 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 			back, _ := NewKeySQL(d.names, FirstKey, &d.key.PublicKey)
 			runScript(t, db, back, context.WithoutCancel(t.Context()))
 		}()
-		expect(t, target, passing(len(allChecks))...)
-		expect(t, d.target(t), passing(2)...)
+		expect(t, target, allPassing()...)
+		expect(t, d.target(t), failing(Authentication)...)
 	})
 	t.Run("a user without the role", func(t *testing.T) {
 		execute(t, db, "REVOKE ROLE "+role+" FROM USER "+user)
 		defer execute(t, db, "GRANT ROLE "+role+" TO USER "+user)
-		expect(t, d.target(t), passing(3)...)
+		expect(t, d.target(t), failing(Role)...)
 	})
 	t.Run("a role without the warehouse", func(t *testing.T) {
 		execute(t, db, "REVOKE USAGE ON WAREHOUSE "+Identifier(testWarehouse)+" FROM ROLE "+role)
 		defer execute(t, db, "GRANT USAGE ON WAREHOUSE "+Identifier(testWarehouse)+" TO ROLE "+role)
-		expect(t, d.target(t), passing(4)...)
+		expect(t, d.target(t), failing(Warehouse)...)
 	})
 	t.Run("a role without the schema", func(t *testing.T) {
 		execute(t, db, "REVOKE USAGE ON SCHEMA "+schemaName+" FROM ROLE "+role)
 		defer execute(t, db, "GRANT USAGE ON SCHEMA "+schemaName+" TO ROLE "+role)
-		expect(t, d.target(t), passing(5)...)
+		expect(t, d.target(t), failing(Schema)...)
 	})
 	t.Run("a role that may not create tables", func(t *testing.T) {
 		execute(t, db, "REVOKE CREATE TABLE ON SCHEMA "+schemaName+" FROM ROLE "+role)
 		defer execute(t, db, "GRANT CREATE TABLE ON SCHEMA "+schemaName+" TO ROLE "+role)
-		expect(t, d.target(t), passing(6)...)
+		expect(t, d.target(t), failing(Privileges)...)
 	})
 	t.Run("tables of other roles", func(t *testing.T) {
 		// One the destination's role may see, and one it may not.
@@ -238,7 +243,7 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 		execute(t, db, "GRANT SELECT ON TABLE "+schemaName+".CUSTOMERS TO ROLE "+role)
 		defer execute(t, db, "DROP TABLE IF EXISTS "+schemaName+".ORDERS")
 		defer execute(t, db, "DROP TABLE IF EXISTS "+schemaName+".CUSTOMERS")
-		report := expect(t, d.target(t, "ORDERS", "CUSTOMERS", "ITEMS"), passing(7)...)
+		report := expect(t, d.target(t, "ORDERS", "CUSTOMERS", "ITEMS"), failing(Tables)...)
 		result, _ := report.Result(Tables)
 		grant := "GRANT OWNERSHIP ON TABLE " + schemaName + `."CUSTOMERS" TO ROLE ` + role + " COPY CURRENT GRANTS;"
 		if !strings.Contains(result.Message, "CUSTOMERS, owned by the role CHANGEPORT_TEST") || !strings.Contains(result.Message, grant) || strings.Contains(result.Message, "ORDERS") {
@@ -259,6 +264,6 @@ func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {
 		// SYSADMIN, so the test role takes it first.
 		execute(t, db, "GRANT ROLE "+role+" TO ROLE CHANGEPORT_TEST")
 		execute(t, db, grant)
-		expect(t, d.target(t, "CUSTOMERS", "ITEMS"), passing(len(allChecks))...)
+		expect(t, d.target(t, "CUSTOMERS", "ITEMS"), allPassing()...)
 	})
 }

@@ -39,6 +39,7 @@ import (
 	"github.com/ReneP92/changeport/internal/events"
 	"github.com/ReneP92/changeport/internal/mail"
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
 const usage = `Usage: provisioner <command> [flags]
@@ -426,6 +427,14 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 		SlotInterval: time.Minute,
 	}
 	if err := sources.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	destinations := &controller.SnowflakeDestinationReconciler{
+		Client:         mgr.GetClient(),
+		Warehouses:     snowflake.Checker{},
+		ResyncInterval: time.Minute,
+	}
+	if err := destinations.SetupWithManager(mgr); err != nil {
 		return err
 	}
 	routing := &controller.AlertRoutingReconciler{Client: mgr.GetClient(), ResyncInterval: 10 * time.Minute, DocsURL: *docsURL}

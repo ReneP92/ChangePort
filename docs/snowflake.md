@@ -166,23 +166,52 @@ drops them. A destination that is deleted leaves them in place.
 ### Destinations
 
 A namespaced `SnowflakeDestination` resource in `customer-<id>` describes
-each destination (#222):
+each destination (`api/v1alpha1`), and the destination controller in the
+provisioner readies it for the sink (`internal/controller`):
 
-- **Spec:** the source it reads; the account identifier, user, role,
-  warehouse, database and schema; the tables, each a table of the source;
-  the pace; and `state`, `Running` or `Paused`.
-- **Status:** per table, whether it is starting, catching up or current,
-  the rows merged, the latest change merged and how far behind the source
-  it is; and conditions.
+- **Spec:** an ID, which with the name makes the destination's Snowflake
+  names its own (`CHANGEPORT_<NAME>_<ID>`); the source it reads; the
+  account identifier, database, schema and warehouse, in the forms
+  `internal/snowflake` writes them; the tables, each a table of the source;
+  `deletes`, `Mark` only for now, which keeps deleted rows marked; the pace,
+  `intervalSeconds`, from a minute to a day, every 15 minutes by default;
+  and `state`, `Running` or `Stopped`, as a source's. The source, the
+  account, the database and the schema cannot change, as the destination's
+  offsets live in the schema; the tables, the warehouse, the pace and the
+  state may. The user and the role are not in the spec: their names follow
+  from the name and the ID.
+- **Status:** the key's public half; the last checks, each with its
+  message; per table, its warehouse table, its state (`Pending`, `Refused`,
+  `Creating`, `Loading`, `Merging` or `Stopped`), the rows merged and when
+  the latest change merged committed in Postgres, with why it is refused or
+  stopped; the phase (`Pending`, `Loading`, `Merging`, `Stopped` or
+  `Failed`); and the conditions `Checked` and `Ready`. The controller
+  writes `Pending` and `Refused`, and the sink the rest of each table's
+  progress (#223).
 - **The key:** generated in the cluster when the destination is created,
-  into a Secret only the sink and the provisioner's controller read. It
-  never leaves the cluster; the console shows only its public half, in the
-  setup SQL. The controller runs the destination's checks with it and
-  reports them in the status, which the console shows. A new key goes in
+  into a Secret of its own, `changeport-snowflake-key-<destination>`, which
+  the destination owns, so that it goes with the destination, and which
+  only the sink and the controller read. It never leaves the cluster; the
+  console shows only its public half, in the setup SQL. A destination made
+  again under a deleted one's name gets a key of its own. A new key goes in
   the user's second key slot: the console shows
   `ALTER USER ... SET RSA_PUBLIC_KEY_2 = '...'`, the controller checks the
   new key, the sink moves to it, and the console shows the statement that
   unsets the old one, so that the sink is never without a working key.
+- **The checks** (see [The console's checks](#the-consoles-checks)) run
+  with the key, from the cluster, for at most two minutes: when the
+  destination is created or changes, when its key does, when the console
+  asks (`changeport.io/check-requested`, once the customer has run the
+  setup SQL), and again while they fail, every minute for the first ten
+  minutes since the destination last changed or the console asked, every
+  five for the first hour, then every half hour. Passing checks do not run
+  again by themselves, nor any while the destination is stopped, as the
+  warehouse's check resumes it for a billed minute.
+- **Deleting a destination** stops it and deletes its key. The warehouse
+  tables stay, with their data, and so do the user, the role, the network
+  policy and the offsets table, which the console's cleanup SQL drops
+  (`snowflake.CleanupSQL`); dropping the warehouse tables too is the
+  customer's choice, with `DROP TABLE`.
 
 ### Changing tables
 
@@ -326,8 +355,6 @@ Each with a plain-language reason when it fails (#221):
   in.
 - **Authentication:** Changeport's key signs in as the user.
 - **Role:** the user has the destination's role.
-- **Warehouse:** the role may use the warehouse, and it runs a query, which
-  a warehouse a resource monitor has suspended does not.
 - **Schema:** the role may use the database and the schema.
 - **Privileges:** the role may create the destination's offsets table there,
   and temporary tables and stages.
@@ -344,6 +371,10 @@ Each with a plain-language reason when it fails (#221):
   `GRANT OWNERSHIP ON TABLE ... TO ROLE ... COPY CURRENT GRANTS`. The new
   destination then resyncs the table, as its offsets are not the old one's
   (#229).
+- **Warehouse:** the role may use the warehouse, and it runs a query, which
+  a warehouse a resource monitor has suspended does not. It comes last, as
+  the only check that resumes the warehouse: checks that fail before it cost
+  no credits, however often they run again.
 
 The checks sign in without the role or the warehouse first, as signing in
 with either fails without saying which, and take each on in turn, stopping
@@ -353,7 +384,12 @@ guardrails' to refuse, as the destination's resource knows the others.
 ## Guardrails
 
 - One destination per source per schema, and a Snowflake user per
-  destination; two destinations may share an account.
+  destination; two destinations may share an account. Of two destinations
+  of one source into one schema, the later is refused. Of two of different
+  sources that would deliver into one warehouse table, the one whose table
+  the sink has started keeps it, and otherwise the earlier; the other's
+  table is refused. A destination or table that is refused claims no
+  warehouse table, and a table the source does not sync is refused.
 - A table's warehouse name is its Postgres name, without its schema. A name
   Snowflake would take without quotes lands in upper case, as Snowflake
   keeps unquoted names, so that `orders` is `ORDERS` and queries need no
