@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -418,6 +419,43 @@ func TestDestinationRefusesTablesThatCannotLand(t *testing.T) {
 	}
 	if checked := strings.Join(d.warehouses.targets[0].Tables, ","); checked != "ORDERS,USERS" {
 		t.Errorf("checked the tables %s, want only those that land", checked)
+	}
+
+	// A table that landed, which the source then stops syncing, stops,
+	// its warehouse table kept.
+	landed := d.get(destinationName)
+	landed.Status.Tables[0].State, landed.Status.Tables[0].RowsMerged = v1alpha1.TableMerging, 7
+	if err := d.client.Status().Update(t.Context(), landed); err != nil {
+		t.Fatal(err)
+	}
+	withoutOrders := destinationSource()
+	var stored v1alpha1.PostgresSource
+	if err := d.client.Get(t.Context(), client.ObjectKeyFromObject(withoutOrders), &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Spec.Tables = slices.DeleteFunc(stored.Spec.Tables, func(t v1alpha1.PostgresTable) bool { return t.Name == "orders" })
+	if err := d.client.Update(t.Context(), &stored); err != nil {
+		t.Fatal(err)
+	}
+	// Every reconcile says the same.
+	for range 2 {
+		d.reconcile(destinationName)
+		orders := d.get(destinationName).Status.Tables[0]
+		if want := "The source app no longer syncs it, so it stopped; its warehouse table ORDERS keeps its rows."; orders.State != v1alpha1.TableRefused || orders.Message != want || orders.RowsMerged != 7 {
+			t.Errorf("orders, no longer synced: %+v", orders)
+		}
+	}
+	// Synced again, it missed the deletes made meanwhile, until resynced.
+	stored.Spec.Tables = append(stored.Spec.Tables, v1alpha1.PostgresTable{Schema: "public", Name: "orders"})
+	if err := d.client.Update(t.Context(), &stored); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		d.reconcile(destinationName)
+		orders := d.get(destinationName).Status.Tables[0]
+		if want := "The source app syncs it again, but it missed the changes made while it did not, such as deletes, which its warehouse table ORDERS does not have: resync the table."; orders.State != v1alpha1.TableRefused || orders.Message != want {
+			t.Errorf("orders, synced again: %+v", orders)
+		}
 	}
 
 	// A table the source starts to sync lands, leaving the sink's progress

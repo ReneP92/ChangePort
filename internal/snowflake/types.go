@@ -298,13 +298,17 @@ func primitiveColumn(schema *avro.PrimitiveSchema, semantic string) (Column, err
 		case debeziumDate:
 			return Column{Type: "DATE", Load: "TO_DATE(%s, 'YYYY-MM-DD')", text: dateText}, nil
 		case debeziumTime:
-			return timeColumn(3, time.Millisecond), nil
+			// Milliseconds land as microseconds, exactly, so that a time
+			// widened in Postgres changes nothing in Snowflake, which
+			// cannot widen a time's precision in place.
+			return timeColumn(6, time.Millisecond), nil
 		case debeziumMicroTime:
 			return timeColumn(6, time.Microsecond), nil
 		case debeziumNanoTime:
 			return timeColumn(9, time.Nanosecond), nil
 		case debeziumTimestamp:
-			return timestampColumn(3, time.Millisecond), nil
+			// As with times.
+			return timestampColumn(6, time.Millisecond), nil
 		case debeziumMicroTimestamp:
 			return timestampColumn(6, time.Microsecond), nil
 		case debeziumNanoTimestamp:

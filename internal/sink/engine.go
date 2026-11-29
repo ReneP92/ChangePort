@@ -115,6 +115,10 @@ type Engine struct {
 	// slots holds a token for each table catching up.
 	slots     chan struct{}
 	slotsOnce sync.Once
+	// verified are the columns each warehouse table was made sure to take,
+	// by destination and warehouse table.
+	verifiedMu sync.Mutex
+	verified   map[[2]string]*Table
 
 	// step, in tests, runs after each step of a batch; its error stops the
 	// catch-up there, as a sink killed there would stop.
@@ -126,6 +130,27 @@ type Engine struct {
 // encrypted, takes several times its 64 MiB, and the sink's container has
 // 1 GiB.
 const DefaultConcurrent = 2
+
+func (e *Engine) verifiedColumns(d Destination, t DestinationTable) *Table {
+	e.verifiedMu.Lock()
+	defer e.verifiedMu.Unlock()
+	return e.verified[[2]string{d.Name, t.Warehouse}]
+}
+
+func (e *Engine) verify(d Destination, t DestinationTable, columns *Table) {
+	e.verifiedMu.Lock()
+	defer e.verifiedMu.Unlock()
+	if e.verified == nil {
+		e.verified = map[[2]string]*Table{}
+	}
+	e.verified[[2]string{d.Name, t.Warehouse}] = columns
+}
+
+func (e *Engine) forgetColumns(d Destination, t DestinationTable) {
+	e.verifiedMu.Lock()
+	defer e.verifiedMu.Unlock()
+	delete(e.verified, [2]string{d.Name, t.Warehouse})
+}
 
 // acquire waits for a table's turn to catch up, and returns its release.
 func (e *Engine) acquire(ctx context.Context) (func(), error) {
@@ -242,12 +267,18 @@ func (e *Engine) CatchUp(ctx context.Context, db *sql.DB, d Destination) error {
 	if err != nil {
 		return fmt.Errorf("list the topics: %w", err)
 	}
+	// The columns added to each warehouse table, which its status names,
+	// for all of them at once.
+	added, err := session.addedColumns(ctx)
+	if err != nil {
+		return err
+	}
 	for i, t := range d.Tables {
 		release, err := e.acquire(ctx)
 		if err != nil {
 			return err
 		}
-		run := &tableRun{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]]}
+		run := &tableRun{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added[t.Warehouse]}
 		run.catchUp(ctx)
 		release()
 	}
@@ -301,8 +332,13 @@ type tableRun struct {
 
 	position Position
 	// merged says whether the table's changes have merged before.
-	merged   bool
-	created  bool
+	merged bool
+	// added are the columns the sink added to the warehouse table after
+	// creating it.
+	added []string
+	// columns are the columns the warehouse table takes, as the batch
+	// that last made sure of them has them.
+	columns  *Table
 	progress Progress
 }
 
@@ -313,12 +349,19 @@ func (r *tableRun) catchUp(ctx context.Context) {
 	for attempt := 1; ; attempt++ {
 		r.progress = Progress{Table: r.table.Table}
 		err := r.attempt(ctx)
+		if err != nil {
+			// The warehouse table may not be as the sink thought.
+			r.columns = nil
+			r.engine.forgetColumns(r.destination, r.table)
+		}
 		if err == nil || ctx.Err() != nil || errors.Is(err, errStepped) {
 			return
 		}
 		fault, reason := snowflake.Classify(err)
-		if errors.Is(err, ErrUndecodable) {
-			fault, reason = snowflake.TableFault, sentence(strings.ReplaceAll(err.Error(), ErrUndecodable.Error()+": ", ""))
+		for _, cannot := range []error{ErrUndecodable, ErrCannotEvolve} {
+			if errors.Is(err, cannot) {
+				fault, reason = snowflake.TableFault, sentence(strings.ReplaceAll(err.Error(), cannot.Error()+": ", ""))
+			}
 		}
 		r.engine.Metrics.failed(r.destination.Name, r.progress, fault)
 		if fault != snowflake.Transient {
@@ -361,6 +404,9 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	}
 	if !found {
 		r.position = Position{Topic: r.topic, TopicID: r.kafka.id, Next: 0, TruncatedAt: -1}
+	} else {
+		// Said while the table catches up, as each merge reports.
+		r.progress.Message = addedNote(r.added)
 	}
 	if r.position.Next < r.kafka.end {
 		if err := r.read(ctx); err != nil {
@@ -371,6 +417,8 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	r.progress.State, r.progress.caughtUp = r.state(), true
 	if !r.merged {
 		r.progress.Message = "Waiting for the table's first change."
+	} else {
+		r.progress.Message = addedNote(r.added)
 	}
 	r.engine.report(ctx, r.destination, r.progress)
 	return nil
@@ -492,14 +540,13 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 		return nil
 	}
 	table := batch[0].Table
-	if !r.created {
-		if !r.merged {
-			r.engine.report(ctx, r.destination, Progress{Table: r.table.Table, State: v1alpha1.TableCreating})
-		}
-		if err := r.session.CreateTable(ctx, r.table.Warehouse, table); err != nil {
+	if r.columns == nil || !r.columns.SameColumns(table) {
+		if err := r.takeColumns(ctx, table); err != nil {
 			return err
 		}
-		r.created = true
+		if err := r.engine.stepped("evolved"); err != nil {
+			return err
+		}
 	}
 	rows, err := Fold(table, batch)
 	if changeErr := (*ChangeError)(nil); errors.As(err, &changeErr) {
@@ -538,6 +585,43 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	return r.engine.stepped("reported")
 }
 
+// takeColumns makes sure the warehouse table takes a batch's columns: it
+// creates the table on its first change, and changes it as its source
+// table's columns change (docs/snowflake.md, Changing tables). Columns it
+// made sure of once it takes again without asking Snowflake, until a
+// catch-up of the table fails.
+func (r *tableRun) takeColumns(ctx context.Context, table *Table) error {
+	if verified := r.engine.verifiedColumns(r.destination, r.table); verified != nil && verified.SameColumns(table) {
+		r.columns = table
+		return nil
+	}
+	exists, err := r.session.exists(ctx, r.table.Warehouse)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if !r.merged {
+			r.engine.report(ctx, r.destination, Progress{Table: r.table.Table, State: v1alpha1.TableCreating})
+		}
+		if err := r.session.CreateTable(ctx, r.table.Warehouse, table); err != nil {
+			return err
+		}
+	}
+	// A table just created is checked too, which proves the type mapping
+	// reads back as it wrote.
+	warehouse, err := r.session.Evolve(ctx, r.table.Warehouse, table)
+	if err != nil {
+		return err
+	}
+	if added := slices.DeleteFunc(slices.Clone(warehouse.added), func(c string) bool { return slices.Contains(r.added, c) }); len(added) > 0 {
+		r.engine.logger().Info("added columns to a warehouse table", "destination", r.destination.Name, "table", r.table.Warehouse, "columns", added)
+	}
+	r.added, r.columns = warehouse.added, table
+	r.progress.Message = addedNote(r.added)
+	r.engine.verify(r.destination, r.table, table)
+	return nil
+}
+
 // truncate marks every row of the warehouse table deleted that a truncate
 // deleted, with the position after it.
 func (r *tableRun) truncate(ctx context.Context, change Change) error {
@@ -545,10 +629,10 @@ func (r *tableRun) truncate(ctx context.Context, change Change) error {
 	position.Next = max(change.Offset+1, r.position.Next)
 	// The warehouse table may not exist yet: none of the table's changes
 	// merged, only truncates. Then it holds none of the table's rows.
-	exists := r.created
+	exists := r.columns != nil
 	if !exists && r.merged {
 		var err error
-		if exists, err = r.session.TableExists(ctx, r.table.Warehouse); err != nil {
+		if exists, err = r.session.exists(ctx, r.table.Warehouse); err != nil {
 			return err
 		}
 	}
