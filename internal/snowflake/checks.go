@@ -153,7 +153,7 @@ func Check(ctx context.Context, target Target) Report {
 	for _, statement := range []string{
 		"CREATE TEMPORARY TABLE " + Identifier(metadataPrefix+"CHECK") + " (ID NUMBER)",
 		"CREATE TEMPORARY STAGE " + Identifier(metadataPrefix+"CHECK"),
-		fmt.Sprintf(createOffsets, schema+"."+Identifier(target.Names.Offsets)),
+		CreateOffsetsSQL(schema + "." + Identifier(target.Names.Offsets)),
 	} {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			report.fail(Privileges, "The role %s may not create the tables it needs in %s.%s: run the setup SQL, which grants CREATE TABLE on the schema (%s).", account.Role, account.Database, account.Schema, reason(err))
@@ -211,12 +211,16 @@ func TakenByAnotherRole(err error) bool {
 	return errors.As(err, &snowflake) && snowflake.Number == errorAlreadyExists
 }
 
-// createOffsets creates a destination's offsets table, named by %s: the next
-// offset of each of its tables' topics' partitions, by the topic's ID, so
-// that a topic made again under the same name is told from the old one.
-const createOffsets = `CREATE TABLE IF NOT EXISTS %s (
+// CreateOffsetsSQL creates a destination's offsets table, of the given
+// quoted name: the next offset of each of its tables' topics' partitions,
+// by the topic's ID, so that a topic made again under the same name is told
+// from the old one, and the offset of the table's latest truncate, before
+// which no change lands. The sink adds a row without a table, its lock.
+func CreateOffsetsSQL(name string) string {
+	return "CREATE TABLE IF NOT EXISTS " + name + ` (
   TABLE_NAME TEXT NOT NULL, TOPIC TEXT NOT NULL, TOPIC_ID TEXT NOT NULL, PARTITION NUMBER(10,0) NOT NULL,
-  NEXT_OFFSET NUMBER(38,0) NOT NULL, PRIMARY KEY (TABLE_NAME, PARTITION))`
+  NEXT_OFFSET NUMBER(38,0) NOT NULL, TRUNCATED_AT NUMBER(38,0) NOT NULL DEFAULT -1, PRIMARY KEY (TABLE_NAME, PARTITION))`
+}
 
 // tableOwners returns the owners of the tables of the session's schema that
 // the role may see, by name. SHOW TABLES needs no warehouse.

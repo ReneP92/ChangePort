@@ -59,8 +59,15 @@ drops them. A destination that is deleted leaves them in place.
   destination, and serves all of the customer's destinations and tables,
   each destination as a Snowflake user of its own, which nothing else signs
   in as but the destination's checks.
-  - One replica, replaced rather than rolled, so that two sinks never write
-    one table at once.
+  - One replica, replaced rather than rolled, so that two sinks seldom catch
+    one table up at once. When they do, as when a node cut off from the
+    cluster still runs its sink, the warehouse ends the same: the tests run
+    two at once.
+  - It reads the destinations from the Kubernetes API every 15 seconds, and
+    runs an engine for each that has passed its checks and is running, not
+    stopped, refused or waiting for its source. Each catch-up takes the
+    destination as it is then, its tables and whether its source is
+    copying their rows, so that the sink restarts for neither.
   - Our own engine in Go (`cmd/sink`), not Snowflake's Kafka connector. The
     connector lands raw rows in a table and cannot record the offsets it
     consumed in the transaction that merges them, so exactly-once results
@@ -68,7 +75,9 @@ drops them. A destination that is deleted leaves them in place.
 - **Reading:** as the mTLS user `changeport-sink`, which may read the topics
   of the source tables its destinations deliver, and use the consumer groups
   `changeport.sink.<destination>`, and nothing else.
-  - `read_committed`, as the source writes each poll in a transaction.
+  - `read_committed`, as the source writes each poll in a transaction, to
+    the end of what the source committed (the last stable offset), with the
+    transactions' markers, which take offsets too.
   - It decodes each change through the customer's schema registry, with the
     registry client the console's topic tail uses (`internal/tail`).
 - **Catching up:** at the destination's pace, the sink reads each of its
@@ -80,17 +89,20 @@ drops them. A destination that is deleted leaves them in place.
      any unchanged large value taken from an earlier change of the batch
      (see below). The batch goes into a temporary table: with bound arrays
      while it has fewer values (rows times columns) than gosnowflake's
-     threshold for binding through a stage of its own, which the server
-     sets (`CLIENT_STAGE_ARRAY_BINDING_THRESHOLD`), and beyond it as a file
+     threshold for binding through a stage of its own
+     (`CLIENT_STAGE_ARRAY_BINDING_THRESHOLD`, 65,280 by default), and from it
+     on as a file
      the sink writes, PUT on a temporary stage and COPYed, which the spike
      found faster than the driver's own stage at 100,000 rows.
   2. Any change to the warehouse table's columns comes first, on its own,
      as Snowflake commits DDL at once (see [Changing tables](#changing-tables)).
   3. One request, one transaction, MERGEs the batch into the warehouse table
-     and records the next offset in the offsets table, the offset after the
-     batch's last change (not its count of changes, as the markers of the
-     source's transactions take offsets too):
-     `BEGIN; MERGE ...; MERGE INTO _CHANGEPORT_OFFSETS_<NAME>_<ID> ...; COMMIT;`
+     and records the next offset in the offsets table, the offset of the
+     first record after the batch, change or marker, so that a topic ending
+     in a transaction's marker is not read again:
+     `BEGIN; UPDATE <offsets> ... ; MERGE ...; MERGE INTO <offsets> ...; COMMIT;`,
+     where `<offsets>` is `_CHANGEPORT_OFFSETS_<NAME>_<ID>` and the first
+     UPDATE takes the lock (see below).
      The destination's offsets table, one per destination, has a row per
      table and partition, with the topic's ID: a topic deleted and made
      again under the same name, as when a table is removed from the source
@@ -110,6 +122,15 @@ drops them. A destination that is deleted leaves them in place.
   - The whole transaction is one request, which Snowflake finishes even if
     the sink dies while it runs: the spike killed a sink midway, and found
     the batch and its offsets committed together seconds later.
+  - Snowflake enforces no primary key, and a MERGE reads its table as the
+    statement began, though it may then wait for another transaction's
+    lock: two sinks merging one batch at once both inserted its rows, which
+    the tests found. So each transaction first updates the offsets table's
+    lock row (the one without a table, `TABLE_NAME = ''`), which locks that
+    table until the transaction ends; the second sink waits there, and its
+    MERGE begins once the first's has committed, and finds its rows. An
+    INSERT takes no such lock, so the sink adds the lock row before any
+    transaction.
   - A statement that fails leaves its transaction open in the session,
     holding its locks, so the sink rolls back after any failure.
   - On start, the sink aborts the open transactions of each destination
@@ -134,10 +155,16 @@ drops them. A destination that is deleted leaves them in place.
   tombstone after each delete, for Kafka's compaction, is skipped. The
   warehouse's columns are nullable but for the key, whatever Postgres's
   constraints.
-- **Truncates:** Debezium skips a `TRUNCATE` by default, so it does not reach
-  the warehouse. #223 decides between having the source write them
-  (`skipped.operations: none`), so that the sink marks every row of the
-  table deleted, and saying so in the docs, with a resync to follow one.
+- **Truncates:** the source writes them: its publication publishes them,
+  which the source's checks require (a source made before says to run
+  `ALTER PUBLICATION ... SET (publish = 'insert, update, delete, truncate')`),
+  and Debezium does not skip them (`skipped.operations: none`). The sink
+  merges the changes before a truncate, then in one transaction marks every
+  row of the table that holds an older change deleted, with its last values,
+  and records the truncate's offset with the table's position. A MERGE
+  leaves out any change older than the table's latest truncate, so that a
+  second sink still merging older batches can bring back no row, not even
+  one the table never had.
 - **Unchanged large values:** Postgres keeps a large value (above about
   2 kB, such as a long text, JSON document or array) out of line, and an
   update that leaves it alone does not log it. Debezium writes
@@ -159,9 +186,31 @@ drops them. A destination that is deleted leaves them in place.
 - **Starting a table:** a source's topics keep its retention, 7 days by
   default, so a destination added later may find its tables' first rows
   gone. A new table starts from the topic's first offset when the topic
-  still holds everything the source wrote, and otherwise asks the source
-  for a new snapshot of it and starts there. Snapshot rows arrive at least
-  once; merging by key, the warehouse sees each once.
+  still holds everything the source wrote, and otherwise stops with the
+  reason, until #229 asks the source for a new snapshot of it and starts
+  it there. Snapshot rows arrive at least once; merging by key, the
+  warehouse sees each once.
+- **Creating a table:** the sink creates each warehouse table on the
+  table's first change, from the change's schema, with the type mapping
+  below and the columns Changeport adds; its primary key is the source's.
+  Its columns are named after the schema's fields, which are Postgres's
+  columns as Debezium makes them Avro names (`field.name.adjustment.mode:
+  avro`), in `snowflake.WarehouseName`'s way. A batch holds changes of one
+  schema; a change of the table's columns starts a new batch, which #224
+  adds to the warehouse table first.
+- **Failures:**
+  - Transient ones, of the network, Kafka, the registry or Snowflake
+    itself, are tried again after a second, then four, then at the next
+    catch-up.
+  - Those that need the customer, such as Changeport's key no longer
+    signing in, the role missing a privilege, or a resource monitor
+    suspending the warehouse, stop the table, with what to do in its
+    status (`snowflake.Classify`). Each catch-up tries again, and the table
+    resumes once it works.
+  - A change that cannot land, such as one that is not Debezium's, or of a
+    value Snowflake does not hold, or of a table without a primary key,
+    stops the table at it: the changes before it land first, so that the
+    table resumes from it once a resync or a fix lets it.
 
 ### Destinations
 
@@ -187,7 +236,8 @@ provisioner readies it for the sink (`internal/controller`):
   stopped; the phase (`Pending`, `Loading`, `Merging`, `Stopped` or
   `Failed`); and the conditions `Checked` and `Ready`. The controller
   writes `Pending` and `Refused`, and the sink the rest of each table's
-  progress (#223).
+  progress, with why it waits or stopped, but never a table the controller
+  refused; the controller works the phase out from the tables.
 - **The key:** generated in the cluster when the destination is created,
   into a Secret of its own, `changeport-snowflake-key-<destination>`, which
   the destination owns, so that it goes with the destination, and which
@@ -448,12 +498,22 @@ Against the Snowflake test account (#220), with the tests in
 
 ## Testing
 
-- **`internal/snowflake`'s tests** run against the Snowflake test account
-  (README.md, Snowflake), each in a schema of its own, `RUN_<time>_<random>`,
-  which the test drops; a test drops the schemas of runs that crashed, and
-  aborts their transactions, after an hour. `just snowflake-test` runs them
-  with the account in `.env`; `just test` skips them unless the environment
-  has the account, as CI's Go job does for the changes that need them.
+- **`internal/snowflake`'s and `internal/sink`'s tests** run against the
+  Snowflake test account (README.md, Snowflake), each in a schema of its
+  own, `RUN_<time>_<random>`, which the test drops; a test drops the
+  schemas of runs that crashed, and aborts their transactions, after an
+  hour. `just snowflake-test` runs them with the account in `.env`; `just
+  test` skips them unless the environment has the account, as CI's Go job
+  does for the changes that need them.
+- **The engine's** (`internal/sink`) read a simulated source on an
+  in-process Kafka (kfake), whose connector writes each poll in a
+  transaction, and land it in the test account: changes, an aborted
+  transaction, a truncate and changes delivered twice; a sink killed
+  between every two steps of a batch, each resuming where the last left
+  off; two sinks at once; tables whose changes are gone; changes that
+  cannot land; and a warehouse missing and then back. Each ends with the
+  warehouse table equal to the source's rows. Debezium's own messages, of
+  a table with a column of every type, land through the engine too.
 - **On kind:** the sink on kind reaches Snowflake over the internet, as on
   EKS, and a destination of the demo customer's source delivers the stand-in
   database's tables into the test account (#225, #230).

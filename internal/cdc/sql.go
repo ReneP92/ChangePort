@@ -172,11 +172,12 @@ func RoleSQL(p Provider, names Names, password string) (Script, error) {
 	return script, nil
 }
 
-// publish is what the publication publishes: every change to a row, but not
-// truncations, which Debezium skips. Changes to a partitioned table's
+// publish is what the publication publishes: every change to a row, and
+// truncations, which a Snowflake destination marks every row of its table
+// deleted at (docs/snowflake.md). Changes to a partitioned table's
 // partitions are published as the partitioned table's, so that they reach
 // its topic.
-const publish = "WITH (publish = 'insert, update, delete', publish_via_partition_root = true)"
+const publish = "WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true)"
 
 // TablesSQL is the second step: letting the role read the chosen tables and
 // publishing them. It is run as the tables' owner, since only an owner may

@@ -241,7 +241,7 @@ type DestinationTableStatus struct {
 	// +optional
 	LatestChangeAt *metav1.Time `json:"latestChangeAt,omitempty"`
 
-	// Message says why the table is refused or stopped.
+	// Message says why the table is refused, waits or stopped.
 	// +optional
 	Message string `json:"message,omitempty"`
 }

@@ -1,0 +1,239 @@
+package sink
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/snowflake"
+)
+
+const testNamespace = "customer-acme"
+
+// landingDestination is a destination that lands: running, checked and
+// ready, with a table the controller refused and one it did not.
+func landingDestination() *v1alpha1.SnowflakeDestination {
+	return &v1alpha1.SnowflakeDestination{
+		ObjectMeta: metav1.ObjectMeta{Name: "warehouse", Namespace: testNamespace, Generation: 1},
+		Spec: v1alpha1.SnowflakeDestinationSpec{
+			ID: "dest01", Source: "app", Account: "ORG-ACCOUNT", Database: "ANALYTICS", Schema: "APP", Warehouse: "LOADING",
+			Tables:          []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "taken"}},
+			IntervalSeconds: 60, State: v1alpha1.StateRunning,
+		},
+		Status: v1alpha1.SnowflakeDestinationStatus{
+			PublicKey: "MIIB",
+			Tables: []v1alpha1.DestinationTableStatus{
+				{Schema: "public", Name: "orders", WarehouseTable: "ORDERS", State: v1alpha1.TablePending},
+				{Schema: "public", Name: "taken", WarehouseTable: "TAKEN", State: v1alpha1.TableRefused},
+			},
+			Conditions: []metav1.Condition{
+				{Type: v1alpha1.ConditionChecked, Status: metav1.ConditionTrue, Reason: v1alpha1.DestinationReasonPassed},
+				{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: v1alpha1.DestinationReasonStarting},
+			},
+		},
+	}
+}
+
+func keySecret(t *testing.T) *corev1.Secret {
+	t.Helper()
+	_, pem, err := snowflake.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.SnowflakeKeySecretPrefix + "warehouse", Namespace: testNamespace},
+		Data:       map[string][]byte{v1alpha1.SnowflakePrivateKeyKey: pem},
+	}
+}
+
+// engines are the engines a supervisor ran, each with the destination it
+// last had.
+type engines struct {
+	mu      sync.Mutex
+	started int
+	live    map[string]func() (Destination, time.Duration)
+}
+
+func (e *engines) run(ctx context.Context, latest func() (Destination, time.Duration)) {
+	d, _ := latest()
+	e.mu.Lock()
+	e.started++
+	if e.live == nil {
+		e.live = map[string]func() (Destination, time.Duration){}
+	}
+	e.live[d.Name] = latest
+	e.mu.Unlock()
+	<-ctx.Done()
+	e.mu.Lock()
+	delete(e.live, d.Name)
+	e.mu.Unlock()
+}
+
+// latest is the destination a running engine has, once it runs.
+func (e *engines) latest(t *testing.T, name string) Destination {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		e.mu.Lock()
+		latest, ok := e.live[name]
+		e.mu.Unlock()
+		if ok {
+			d, _ := latest()
+			return d
+		}
+	}
+	t.Fatalf("no engine of %s runs", name)
+	return Destination{}
+}
+
+func newSupervisor(t *testing.T, objects ...client.Object) (*Supervisor, *engines, client.Client) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.SnowflakeDestination{}, &v1alpha1.PostgresSource{}).Build()
+	e := &engines{}
+	s := &Supervisor{Client: c, Namespace: testNamespace, Run: e.run, Resync: time.Minute, Logger: slog.New(slog.DiscardHandler)}
+	t.Cleanup(s.stopAll)
+	return s, e, c
+}
+
+func syncOnce(t *testing.T, s *Supervisor) {
+	t.Helper()
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheSupervisorRunsALandingDestinationsEngine(t *testing.T) {
+	source := &v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace},
+		Status: v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{
+			{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning},
+		}},
+	}
+	destination := landingDestination()
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+
+	d := e.latest(t, "warehouse")
+	if d.Account.Identifier != "ORG-ACCOUNT" || d.Account.User != "CHANGEPORT_WAREHOUSE_DEST01" || d.Account.Role != d.Account.User ||
+		d.Account.Warehouse != "LOADING" || d.Account.Database != "ANALYTICS" || d.Account.Schema != "APP" || d.Account.Key == nil {
+		t.Errorf("account %+v", d.Account)
+	}
+	// The refused table is not landed; the other loads while its source
+	// copies its rows.
+	if len(d.Tables) != 1 || d.Tables[0].Warehouse != "ORDERS" || !d.Tables[0].Snapshotting {
+		t.Errorf("tables %+v", d.Tables)
+	}
+
+	// The snapshot done, the running engine has it, without a restart.
+	source.Status.Tables[0].Snapshot = v1alpha1.SnapshotDone
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if d := e.latest(t, "warehouse"); len(d.Tables) != 1 || d.Tables[0].Snapshotting {
+		t.Errorf("after the snapshot, tables %+v", d.Tables)
+	}
+	if e.started != 1 {
+		t.Errorf("the engine started %d times", e.started)
+	}
+
+	// Stopped, the destination's engine stops.
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	destination.Spec.State = v1alpha1.StateStopped
+	if err := c.Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if s.isRunning("warehouse") {
+		t.Error("the stopped destination's engine runs")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.live) != 0 {
+		t.Error("the stopped engine did not end")
+	}
+}
+
+func TestOnlyDestinationsThatLandRun(t *testing.T) {
+	for name, change := range map[string]func(d *v1alpha1.SnowflakeDestination){
+		"stopped":         func(d *v1alpha1.SnowflakeDestination) { d.Spec.State = v1alpha1.StateStopped },
+		"without its key": func(d *v1alpha1.SnowflakeDestination) { d.Status.PublicKey = "" },
+		"unchecked":       func(d *v1alpha1.SnowflakeDestination) { d.Status.Conditions[0].Status = metav1.ConditionFalse },
+		"refused": func(d *v1alpha1.SnowflakeDestination) {
+			d.Status.Conditions[1].Reason = v1alpha1.DestinationReasonRefused
+		},
+		"of another source": func(d *v1alpha1.SnowflakeDestination) { d.Spec.Source = "billing" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := landingDestination()
+			change(d)
+			s, _, _ := newSupervisor(t, d, &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace}}, keySecret(t))
+			syncOnce(t, s)
+			if s.isRunning("warehouse") {
+				t.Error("its engine runs")
+			}
+		})
+	}
+
+	t.Run("its key Secret gone", func(t *testing.T) {
+		s, _, _ := newSupervisor(t, landingDestination(), &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace}})
+		syncOnce(t, s)
+		if s.isRunning("warehouse") {
+			t.Error("its engine runs")
+		}
+	})
+}
+
+func TestTheReporterWritesOnlyTheTablesItMay(t *testing.T) {
+	destination := landingDestination()
+	_, _, c := newSupervisor(t, destination)
+	r := &StatusReporter{Client: c, Namespace: testNamespace}
+	at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for _, progress := range []Progress{
+		{Table: tableNamed("orders"), State: v1alpha1.TableMerging, Merged: 5, LatestChangeAt: at},
+		{Table: tableNamed("orders"), State: v1alpha1.TableMerging, Merged: 2, LatestChangeAt: at.Add(-time.Hour)},
+		{Table: tableNamed("taken"), State: v1alpha1.TableMerging, Merged: 1},
+		{Table: tableNamed("unknown"), State: v1alpha1.TableMerging, Merged: 1},
+	} {
+		if err := r.Report(t.Context(), "warehouse", progress); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Report(t.Context(), "deleted", Progress{Table: tableNamed("orders"), State: v1alpha1.TableMerging}); err != nil {
+		t.Errorf("a deleted destination: %v", err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	orders, taken := destination.Status.Tables[0], destination.Status.Tables[1]
+	if orders.State != v1alpha1.TableMerging || orders.RowsMerged != 7 || orders.LatestChangeAt == nil || !orders.LatestChangeAt.Time.Equal(at) {
+		t.Errorf("orders %+v", orders)
+	}
+	if taken.State != v1alpha1.TableRefused || taken.RowsMerged != 0 {
+		t.Errorf("the refused table was written: %+v", taken)
+	}
+	if len(destination.Status.Tables) != 2 {
+		t.Errorf("tables %+v", destination.Status.Tables)
+	}
+}
+
+func tableNamed(name string) cdc.Table { return cdc.Table{Schema: "public", Name: name} }
