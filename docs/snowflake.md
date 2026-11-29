@@ -109,9 +109,9 @@ drops them. A destination that is deleted leaves them in place.
      UPDATE takes the lock (see below).
      The destination's offsets table, one per destination, has a row per
      table and partition, with the topic's ID: a topic deleted and made
-     again under the same name, as when a table is removed from the source
-     and added back, starts again at offset 0, so a new ID resyncs the table rather than comparing its
-     offsets with the old topic's. The next offset only ever grows, so that a
+     again under the same name, as when the customer deletes a table's
+     topic, starts again at offset 0, so a new ID resyncs the table rather
+     than comparing its offsets with the old topic's. The next offset only ever grows, so that a
      sink thought dead but still running cannot move it back.
   4. Once it commits, the sink commits the same offsets to its consumer
      group, as a copy, so that the agent's lag and the alerts see how far
@@ -200,8 +200,8 @@ drops them. A destination that is deleted leaves them in place.
   Its columns are named after the schema's fields, which are Postgres's
   columns as Debezium makes them Avro names (`field.name.adjustment.mode:
   avro`), in `snowflake.WarehouseName`'s way. A batch holds changes of one
-  schema; a change of the table's columns starts a new batch, which #224
-  adds to the warehouse table first.
+  schema; a change of the table's columns starts a new batch, which the
+  warehouse table takes first (see [Changing tables](#changing-tables)).
 - **Failures:**
   - Transient ones, of the network, Kafka, the registry or Snowflake
     itself, are tried again after a second, then four, then at the next
@@ -291,19 +291,80 @@ provisioner readies it for the sink (`internal/controller`):
 
 ### Changing tables
 
-- A column added to a source table is added to its warehouse table before the
-  next MERGE that carries it, in a statement of its own, which is a no-op
-  when it is there already. Postgres fills a column added with a default
-  without logging the rows, and the spike found no defaults in the
-  registry's schemas, so the warehouse's existing rows have it null; #224
-  finds whether Debezium can say so, and otherwise the console offers a
-  resync.
-- A type widened in Postgres is widened in Snowflake where Snowflake allows
-  it.
-- A column dropped stays in the warehouse, its new rows null.
-- What cannot change in place, such as a changed primary key or a narrowed
-  type, stops that table with a reason, and the console offers to resync it
-  (#229).
+The warehouse table follows its source table without the customer
+touching Snowflake (`internal/sink/evolve.go`). A change of the table's
+columns starts a new batch. Before that batch merges, the sink compares the
+warehouse table's columns and primary key, as `INFORMATION_SCHEMA` and
+`SHOW PRIMARY KEYS` have them then, with the batch's. Columns it made sure
+of once it takes again without asking, until a catch-up of the table fails,
+so a table whose columns do not change costs no such queries; each
+catch-up of a destination reads the comments below of all its tables in
+one query.
+
+- **A column added** to the source table is added to the warehouse table,
+  nullable. Snowflake commits DDL at once, outside the batch's transaction,
+  so a sink killed after adding it adds nothing the next time. A second
+  sink adding it at the same moment fails, reads the table again, finds the
+  column there and goes on.
+  - Its existing rows hold null in it, as Postgres fills an added column
+    without logging the rows. Debezium's schema cannot say what Postgres
+    gave them:
+    - a constant default arrives as itself;
+    - `now()`, `current_date`, `gen_random_uuid()` and `serial` arrive as
+      their type's zero value: 1970-01-01, the zero UUID or 0;
+    - an expression such as `(1 + 2)` arrives as no default;
+    - a column added without a default and given one later shows the
+      later default, though its existing rows are null.
+
+    A zero cannot be told from a real `DEFAULT 0` or `DEFAULT false`, so
+    using defaults would land wrong values. Null is never wrong.
+  - The column's comment in Snowflake says so. Every catch-up reads the
+    comments back, and the table's status says which columns its unchanged
+    rows hold null in, and that a resync fills them (#229).
+- **A type widened** in Postgres changes nothing where the warehouse's type
+  holds it already: every integer is a `NUMBER(38,0)`, every text a `TEXT`,
+  every float a `FLOAT`, and times and timestamps of any precision land as
+  microseconds (see [Types](#types)), as Snowflake changes no time's or
+  timestamp's precision in place. A `numeric` of more digits at the same
+  scale widens its `NUMBER` in place (`ALTER COLUMN ... SET DATA TYPE`).
+- **A type narrowed** to one the warehouse's holds, such as a `numeric` of
+  fewer digits, leaves the warehouse column as it is, wider, holding every
+  value exactly.
+- **A column dropped** stays in the warehouse table, its comment saying the
+  source dropped it. Rows changed since keep the value they had in it, and
+  new rows hold null. Added again, the column would have old values in the
+  rows unchanged since, where Postgres has none, so the table stops for a
+  resync instead.
+- **What cannot change in place stops the table,** with the change and
+  `resync the table` in its status, after the changes before it land:
+  - a changed primary key;
+  - a `numeric` of another scale, as Snowflake changes no number's scale;
+  - a type changed to another, such as a `numeric` to `text` or a
+    `timestamp` to `timestamptz`;
+  - a column dropped and added again.
+
+  Each catch-up finds the same and stays stopped, until the table is
+  resynced (#229), which makes the warehouse table anew.
+
+Snowflake's limits, checked on the test account: `ALTER COLUMN ... SET
+DATA TYPE` widens a `NUMBER`'s precision at the same scale, and refuses a
+change of scale, of a timestamp's or time's precision, or of one type to
+another.
+
+**Tables added and removed:**
+
+- A table added to the source and to the destination lands from the
+  start of its topic, the source's snapshot of it first, then its changes.
+  One added to the destination long after the source began to sync it
+  stops, if the topic's retention dropped its first changes, until it is
+  resynced (#229).
+- A table the source no longer syncs stops, refused, and its status says
+  why. Its warehouse table, the customer's, keeps its rows. Its topic stays
+  too, so a source that syncs it again copies its rows anew, but not the
+  deletes made meanwhile: a table that had landed stays refused, with
+  `resync the table` in its status, until it is resynced (#229).
+- A table removed from the destination is no longer landed. Its warehouse
+  table and its row in the offsets table stay.
 
 ## Types
 
@@ -327,11 +388,11 @@ reads each value back:
 | `text`, `varchar`, `char(n)` | string; `char` keeps its padding | `TEXT` |
 | `bytea` | bytes | `BINARY` |
 | `date` | days since 1970 (`Date`) | `DATE` |
-| `time(0)` to `(3)` | milliseconds since midnight (`Time`) | `TIME(3)` |
+| `time(0)` to `(3)` | milliseconds since midnight (`Time`) | `TIME(6)`, so that widening it changes nothing |
 | `time`, `time(4)` to `(6)` | microseconds since midnight (`MicroTime`) | `TIME(6)` |
 | `timetz` | string, in UTC (`ZonedTime`) | `TIME(6)`, in UTC |
 | `timestamp`, `timestamp(4)` to `(6)` | microseconds since 1970 (`MicroTimestamp`) | `TIMESTAMP_NTZ(6)` |
-| `timestamp(0)` to `(3)` | milliseconds since 1970 (`Timestamp`) | `TIMESTAMP_NTZ(3)` |
+| `timestamp(0)` to `(3)` | milliseconds since 1970 (`Timestamp`) | `TIMESTAMP_NTZ(6)`, so that widening it changes nothing |
 | `timestamptz` | ISO 8601 string in UTC (`ZonedTimestamp`) | `TIMESTAMP_TZ(6)` |
 | `interval` | microseconds (`MicroDuration`), a month taken as 365.25 / 12 days | `NUMBER(38,0)` of microseconds |
 | `uuid` | string (`Uuid`) | `TEXT` |

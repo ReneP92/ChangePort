@@ -189,14 +189,6 @@ func (s *Session) Position(ctx context.Context, warehouseTable string) (Position
 	return p, err == nil, err
 }
 
-// TableExists reports whether the destination's schema has a warehouse
-// table.
-func (s *Session) TableExists(ctx context.Context, warehouseTable string) (bool, error) {
-	var n int
-	err := s.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ?", warehouseTable).Scan(&n)
-	return n > 0, err
-}
-
 // CreateTable creates a warehouse table for a table's columns, with the
 // columns Changeport adds, if there is none. Every column is nullable but
 // the key's, whatever Postgres's constraints, as a deleted row keeps only

@@ -373,10 +373,22 @@ func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v
 		}
 		t.WarehouseTable = name.Name
 		problem := name.Problem
+		// Whether its changes ever merged, which its status keeps while it
+		// is refused.
+		landed := t.RowsMerged > 0 || t.LatestChangeAt != nil
+		inSource := source == nil || slices.Contains(source.Spec.Tables, v1alpha1.PostgresTable{Schema: name.Table.Schema, Name: name.Table.Name})
 		switch {
 		case problem != "":
-		case source != nil && !slices.Contains(source.Spec.Tables, v1alpha1.PostgresTable{Schema: name.Table.Schema, Name: name.Table.Name}):
+		case !inSource && landed:
+			// Its warehouse table, the customer's, stays.
+			problem = fmt.Sprintf("the source %s no longer syncs it, so it stopped; its warehouse table %s keeps its rows", source.Name, name.Name)
+		case !inSource:
 			problem = fmt.Sprintf("the source %s does not sync it; add it to the source first", source.Name)
+		case source != nil && t.State == v1alpha1.TableRefused && landed && missedChanges(t.Message):
+			// Synced again, its topic gets the table's rows as they are, but
+			// not the deletes made meanwhile, which its warehouse table
+			// would keep.
+			problem = fmt.Sprintf("the source %s syncs it again, but it missed the changes made while it did not, such as deletes, which its warehouse table %s does not have: resync the table", source.Name, name.Name)
 		default:
 			if c, ok := claimed[name.Name]; ok && c.beats(landing(t.State)) {
 				problem = fmt.Sprintf("the destination %s already delivers into its warehouse table %s.%s.%s",
@@ -392,6 +404,13 @@ func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v
 		synced[i] = t
 	}
 	status.Tables = synced
+}
+
+// missedChanges reports whether a table's message says it missed changes:
+// the source stopped syncing it once it had landed, which a resync (#229)
+// puts right.
+func missedChanges(message string) bool {
+	return strings.Contains(message, "no longer syncs it, so it stopped") || strings.Contains(message, "syncs it again, but it missed the changes")
 }
 
 // checksDue reports whether the destination's checks should run: when they

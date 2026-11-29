@@ -220,7 +220,7 @@ func TestASinkKilledBetweenAnyTwoStepsLandsTheSame(t *testing.T) {
 		t.Errorf("landed\n%s\nwant\n%s", got, want)
 	}
 	// Every step was killed after.
-	for _, step := range []string{"loaded", "merged", "copied", "reported"} {
+	for _, step := range []string{"evolved", "loaded", "merged", "copied", "reported"} {
 		if !strings.Contains(strings.Join(steps, " "), step) {
 			t.Errorf("no sink was killed after %s: %v", step, steps)
 		}
