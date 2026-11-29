@@ -68,6 +68,10 @@ drops them. A destination that is deleted leaves them in place.
     stopped, refused or waiting for its source. Each catch-up takes the
     destination as it is then, its tables and whether its source is
     copying their rows, so that the sink restarts for neither.
+  - Each destination's tables catch up one after another, and at most two
+    tables of all destinations at once, each holding a batch, which takes
+    several times its 64 MiB while it loads. That bounds its memory, 1 GiB,
+    however many destinations it runs.
   - Our own engine in Go (`cmd/sink`), not Snowflake's Kafka connector. The
     connector lands raw rows in a table and cannot record the offsets it
     consumed in the transaction that merges them, so exactly-once results
@@ -211,6 +215,28 @@ drops them. A destination that is deleted leaves them in place.
     value Snowflake does not hold, or of a table without a primary key,
     stops the table at it: the changes before it land first, so that the
     table resumes from it once a resync or a fix lets it.
+- **What it may reach** (the template's NetworkPolicy): DNS, the brokers'
+  internal listener, the schema registry, the Kubernetes API, and the
+  internet on 443 for Snowflake and on 80 for the OCSP responders that tell
+  its driver whether Snowflake's certificates are revoked. Only
+  VictoriaMetrics may reach it, for its metrics.
+- **What it may do in Kubernetes** (its Role): read the namespace's
+  destinations and sources, write the destinations' status, and read only
+  the destinations' key Secrets, by name. With no destination it would
+  read every Secret, so the template renders no sink then.
+- **Metrics:** each destination's tables' rows merged, latest change,
+  last catch-up, whether stopped, and failures by kind, scraped by
+  VictoriaMetrics with the customer's labels
+  ([metrics-labels.md](metrics-labels.md#snowflake-destinations)). The
+  agent reports the lag of each destination's consumer group, the copy of
+  its tables' positions, like any group's.
+- **Removing the last destination** removes all of the sink: its
+  Deployment, KafkaUser, NetworkPolicy, ServiceAccount, Role and
+  RoleBinding. A deleted destination's consumer group keeps its offsets
+  until Kafka expires them, seven days after its last commit, as for any
+  group without members. The customer's lag alerts leave out the
+  platform's groups, and a destination made again under the name resumes
+  from Snowflake's offsets, not the group's.
 
 ### Destinations
 
@@ -514,9 +540,15 @@ Against the Snowflake test account (#220), with the tests in
   cannot land; and a warehouse missing and then back. Each ends with the
   warehouse table equal to the source's rows. Debezium's own messages, of
   a table with a column of every type, land through the engine too.
-- **On kind:** the sink on kind reaches Snowflake over the internet, as on
-  EKS, and a destination of the demo customer's source delivers the stand-in
-  database's tables into the test account (#225, #230).
+- **On kind** (`hack/snowflake-sink-test.sh`, in the cdc suite): the sink
+  reaches Snowflake over the internet, as on EKS. A destination of a
+  source of the demo customer, set up with the setup SQL in a schema of
+  its own (`cmd/snowflakesql`), lands the stand-in database's tables,
+  their snapshot's repeats included, then inserts, updates and deletes,
+  each warehouse table ending equal to its Postgres table. The sink's
+  metrics and its group's lag reach VictoriaMetrics, the customer cannot
+  reach its group, and deleting the destination removes all of the sink.
+  Without the test account in the environment or `.env`, it skips.
 - **The destinations suite** (#230), on a kind cluster of its own in CI,
   compares each warehouse table with its source table row by row, while the
   sink, the Connect worker and a broker are killed.

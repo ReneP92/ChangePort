@@ -25,7 +25,8 @@
 # alerting pages, and the page resolves once it is back. The cdc suite takes a Postgres CDC source
 # of the demo customer from created through streaming and paused to deleted,
 # then makes the database lose a source's slot and recovers it as the
-# runbook says. The alerts suite sets the demo customer's source thresholds
+# runbook says, and lands a source's tables in a Snowflake destination of
+# the test account, where it has one (hack/snowflake-sink-test.sh). The alerts suite sets the demo customer's source thresholds
 # and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh). The chaos suite crashes a three-broker customer's active
 # controller, cuts one broker off the others, and takes down the Kafka agent,
 # the provisioning controller, the Strimzi operator and tiered storage's
@@ -74,7 +75,7 @@ core_suite() {
   log "Checking that every image was preloaded"
   missing=$(kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace}{range .spec.initContainers[*]}{" "}{.image}{end}{range .spec.containers[*]}{" "}{.image}{end}{"\n"}{end}' |
     awk '$1 != "kube-system" && $1 != "local-path-storage" { for (i = 2; i <= NF; i++) print $i }' | sort -u |
-    grep -vxF -f <(printf '%s\n' "${KIND_PRELOAD_IMAGES[@]}" "${KIND_CONTROL_PLANE_IMAGES[@]}" "$(content_tag "$KAFKA_IMAGE")" "$(content_tag "$AGENT_IMAGE")" "$(content_tag "$CONNECT_IMAGE")" "$(content_tag "$REGISTRY_GATEWAY_IMAGE")" "$(content_tag "$PROVISIONER_IMAGE")" "$(content_tag "$CONSOLE_IMAGE")") || true)
+    grep -vxF -f <(printf '%s\n' "${KIND_PRELOAD_IMAGES[@]}" "${KIND_CONTROL_PLANE_IMAGES[@]}" "$(content_tag "$KAFKA_IMAGE")" "$(content_tag "$AGENT_IMAGE")" "$(content_tag "$CONNECT_IMAGE")" "$(content_tag "$REGISTRY_GATEWAY_IMAGE")" "$(content_tag "$SINK_IMAGE")" "$(content_tag "$PROVISIONER_IMAGE")" "$(content_tag "$CONSOLE_IMAGE")") || true)
   [[ -z "$missing" ]] || die "pods run images that are not built or preloaded by hack/lib.sh:"$'\n'"$missing"
 
   if [[ ${KEEP:-0} != 1 ]]; then
@@ -110,6 +111,7 @@ fi
 if [[ $SUITE == cdc || $SUITE == all ]]; then
   "$ROOT/hack/cdc-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-recovery-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"

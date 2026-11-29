@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	sf "github.com/snowflakedb/gosnowflake"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -101,6 +103,7 @@ func TestTheEngineLandsTheSourcesRows(t *testing.T) {
 	s := newSource(t)
 	r := &reports{}
 	e, d := newEngine(s, r), notesDestination(account)
+	e.Metrics = NewMetrics(prometheus.NewRegistry())
 
 	// No change yet: the table waits.
 	catchUp(t, e, db, d)
@@ -140,6 +143,21 @@ func TestTheEngineLandsTheSourcesRows(t *testing.T) {
 	catchUp(t, e, db, d)
 	if r.merged != merged {
 		t.Errorf("a catch-up without changes merged %d rows", r.merged-merged)
+	}
+
+	// The metrics follow the table.
+	table := notesTable.String()
+	if got := testutil.ToFloat64(e.Metrics.merged.WithLabelValues("notes", table)); got != float64(r.merged) || got == 0 {
+		t.Errorf("rows merged %v, the status has %d", got, r.merged)
+	}
+	if got := testutil.ToFloat64(e.Metrics.latestChange.WithLabelValues("notes", table)); got != float64(s.at.Unix()) {
+		t.Errorf("the latest change committed at %v, want %d", got, s.at.Unix())
+	}
+	if got := testutil.ToFloat64(e.Metrics.caughtUp.WithLabelValues("notes", table)); time.Since(time.Unix(int64(got), 0)) > time.Minute {
+		t.Errorf("caught up at %v", got)
+	}
+	if got := testutil.ToFloat64(e.Metrics.stopped.WithLabelValues("notes", table)); got != 0 {
+		t.Errorf("stopped %v", got)
 	}
 }
 

@@ -160,30 +160,32 @@ func TestRenderCDCUsersCannotReadCustomerTopics(t *testing.T) {
 }
 
 func TestRenderCDCPlacementAndNetwork(t *testing.T) {
-	eks := Spec{CustomerID: "acme", Profile: ProductionProfile, Platform: EKSProdPlatform, Sources: sources, KubernetesAPI: eksAPIServer}
-	eks.Platform.ConnectImage = publishedConnectImage
+	eks := Spec{CustomerID: "acme", Profile: ProductionProfile, Platform: EKSProdPlatform, Sources: sources, Destinations: destinations, KubernetesAPI: eksAPIServer}
+	eks.Platform.ConnectImage, eks.Platform.SinkImage = publishedConnectImage, "changeport/sink@sha256:"+strings.Repeat("0", 64)
 	objects := renderSpec(t, eks)
 	if limit, _, _ := unstructured.NestedString(objectOfKind(t, objects, "NodePool").Object, "spec", "limits", "cpu"); limit != "10" {
 		t.Errorf("NodePool CPU limit = %q, want 10: three brokers, the CDC node and a replacement", limit)
 	}
-	connect := objectOfKind(t, objects, "KafkaConnect")
-	registry := objectNamed(t, objects, "Deployment", Registry)
-	for name, pod := range map[string][]string{
-		"KafkaConnect": {"spec", "template", "pod"},
-		"Deployment":   {"spec", "template", "spec"},
+	for _, placed := range []struct {
+		name string
+		obj  *unstructured.Unstructured
+		pod  []string
+	}{
+		{"KafkaConnect", objectOfKind(t, objects, "KafkaConnect"), []string{"spec", "template", "pod"}},
+		{Registry, objectNamed(t, objects, "Deployment", Registry), []string{"spec", "template", "spec"}},
+		{Sink, objectNamed(t, objects, "Deployment", Sink), []string{"spec", "template", "spec"}},
 	} {
-		obj := connect
-		if name == "Deployment" {
-			obj = registry
-		}
-		spec, _, _ := unstructured.NestedMap(obj.Object, pod...)
+		spec, _, _ := unstructured.NestedMap(placed.obj.Object, placed.pod...)
 		tolerations, _, _ := unstructured.NestedSlice(spec, "tolerations")
 		if len(tolerations) != 1 {
-			t.Errorf("%s tolerations = %v, want the tenant's taint", name, tolerations)
+			t.Errorf("%s tolerations = %v, want the tenant's taint", placed.name, tolerations)
+		}
+		if nodes, _, _ := unstructured.NestedMap(spec, "affinity", "nodeAffinity"); len(nodes) == 0 {
+			t.Errorf("%s may run off the tenant's nodes", placed.name)
 		}
 		anti, _, _ := unstructured.NestedSlice(spec, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution")
 		if len(anti) != 1 || !strings.Contains(strings.Join(mapStrings(anti[0]), " "), "dual-role") {
-			t.Errorf("%s may run on a broker's node: %v", name, anti)
+			t.Errorf("%s may run on a broker's node: %v", placed.name, anti)
 		}
 	}
 
@@ -263,7 +265,7 @@ func TestProvisionerMayPruneTheCDCRuntime(t *testing.T) {
 			}
 		}
 	}
-	resources := map[string]string{"KafkaUser": "kafkausers", "KafkaConnect": "kafkaconnects", "KafkaConnector": "kafkaconnectors", "KafkaTopic": "kafkatopics", "Deployment": "deployments", "Service": "services", "NetworkPolicy": "networkpolicies", "ConfigMap": "configmaps"}
+	resources := map[string]string{"KafkaUser": "kafkausers", "KafkaConnect": "kafkaconnects", "KafkaConnector": "kafkaconnectors", "KafkaTopic": "kafkatopics", "Deployment": "deployments", "Service": "services", "NetworkPolicy": "networkpolicies", "ConfigMap": "configmaps", "ServiceAccount": "serviceaccounts", "Role": "roles", "RoleBinding": "rolebindings"}
 	for _, kind := range prunedKinds {
 		resource, ok := resources[kind.Kind]
 		if !ok {
@@ -361,6 +363,26 @@ func TestReconcileReportsTheCDCRuntimeApart(t *testing.T) {
 	}
 	if progress, _ = p.Reconcile(t.Context(), spec); !progress.CDC.Ready || progress.CDC.Status != "Kafka Connect and the schema registry run for 2 sources" {
 		t.Errorf("CDC = %+v, want it ready", progress.CDC)
+	}
+
+	// A destination waits for the sink, user first.
+	spec.Destinations = []Destination{{Name: "warehouse", Source: "app"}}
+	if progress, _ = p.Reconcile(t.Context(), spec); progress.CDC.Ready || progress.CDC.Object != "KafkaUser customer-acme/changeport-sink" {
+		t.Errorf("CDC = %+v, want it waiting for the sink's user", progress.CDC)
+	}
+	cluster.setStatus(kafkaUserGVK, spec.Namespace(), Sink, readyTrue)
+	if progress, _ = p.Reconcile(t.Context(), spec); progress.CDC.Ready || progress.CDC.Object != "Deployment customer-acme/changeport-sink" {
+		t.Errorf("CDC = %+v, want it waiting for the sink", progress.CDC)
+	}
+	cluster.objects[fakeKey(deploymentGVK, spec.Namespace(), Sink)].Object["status"] = map[string]any{"observedGeneration": int64(0), "updatedReplicas": int64(1), "availableReplicas": int64(1)}
+	if progress, _ = p.Reconcile(t.Context(), spec); !progress.CDC.Ready || progress.CDC.Status != "Kafka Connect, the schema registry and the Snowflake sink run for 2 sources and 1 destination" {
+		t.Errorf("CDC = %+v, want it ready", progress.CDC)
+	}
+
+	// A platform without the sink's image says so, rather than seem ready.
+	spec.Platform.SinkImage = ""
+	if progress, _ = p.Reconcile(t.Context(), spec); progress.CDC.Ready || !strings.Contains(progress.CDC.Status, "has no sink image") {
+		t.Errorf("CDC = %+v, want it to say the platform has no sink image", progress.CDC)
 	}
 }
 
@@ -642,5 +664,135 @@ func TestRenderCustomerCannotTouchThePlatforms(t *testing.T) {
 		"Write,Create,Delete,Alter,AlterConfigs topic prefix app.", "Write,Create,Delete,Alter,AlterConfigs topic prefix billing.")
 	if got := denied(spec); !slices.Equal(got, want) {
 		t.Errorf("with sources, the customer's user is denied %v, want %v", got, want)
+	}
+}
+
+// The Snowflake sink runs while the customer has destinations as well as
+// sources, as its own user, which reads only the sources' topics and
+// commits only the destinations' groups, and may read only the
+// destinations' key Secrets.
+func TestRenderSnowflakeSink(t *testing.T) {
+	spec := Spec{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources, Destinations: []Destination{{Name: "warehouse", Source: "app"}}, KubernetesAPI: kindAPIServer}
+	objects := renderSpec(t, spec)
+	for _, kind := range []string{"KafkaUser", "ServiceAccount", "Role", "RoleBinding", "Deployment", "NetworkPolicy"} {
+		if labels := objectNamed(t, objects, kind, Sink).GetLabels(); labels[PartLabel] != PartCDC {
+			t.Errorf("%s %s is not pruned with the CDC runtime: %v", kind, Sink, labels)
+		}
+	}
+	rules, _, _ := unstructured.NestedSlice(objectNamed(t, objects, "Role", Sink).Object, "rules")
+	var secrets []string
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		if resources, _, _ := unstructured.NestedStringSlice(rule, "resources"); slices.Contains(resources, "secrets") {
+			secrets, _, _ = unstructured.NestedStringSlice(rule, "resourceNames")
+		}
+	}
+	if strings.Join(secrets, " ") != "changeport-snowflake-key-warehouse" {
+		t.Errorf("the sink may read the Secrets %v, want only the destination's key", secrets)
+	}
+	// Only the topics of the sources the destinations deliver, of those the
+	// customer has.
+	granted := func(spec Spec) string {
+		sinkACLs, _, _ := unstructured.NestedSlice(kafkaUser(t, renderSpec(t, spec), Sink).Object, "spec", "authorization", "acls")
+		var granted []string
+		for _, a := range sinkACLs {
+			acl, _ := a.(map[string]any)
+			name, _, _ := unstructured.NestedString(acl, "resource", "name")
+			operations, _, _ := unstructured.NestedStringSlice(acl, "operations")
+			granted = append(granted, name+" "+strings.Join(operations, ","))
+		}
+		return strings.Join(granted, "; ")
+	}
+	if got := granted(spec); got != "app. Describe,Read; changeport.sink. Describe,Read" {
+		t.Errorf("the sink's user may %s", got)
+	}
+	both := spec
+	both.Destinations = []Destination{{Name: "lake", Source: "billing"}, {Name: "warehouse", Source: "app"}, {Name: "mart", Source: "app"}}
+	if got := granted(both); got != "app. Describe,Read; billing. Describe,Read; changeport.sink. Describe,Read" {
+		t.Errorf("with destinations of both sources, the sink's user may %s", got)
+	}
+	gone := spec
+	gone.Destinations = []Destination{{Name: "warehouse", Source: "deleted"}}
+	if got := granted(gone); got != "changeport.sink. Describe,Read" {
+		t.Errorf("with a destination of a source the customer does not have, the sink's user may %s", got)
+	}
+	// The customer's user, denied the platform's groups, cannot move the
+	// sink's copies of its positions (#199).
+	adminACLs, _, _ := unstructured.NestedSlice(kafkaUser(t, objects, AdminUser).Object, "spec", "authorization", "acls")
+	denied := slices.ContainsFunc(adminACLs, func(a any) bool {
+		acl, _ := a.(map[string]any)
+		kind, _, _ := unstructured.NestedString(acl, "type")
+		resource, _, _ := unstructured.NestedString(acl, "resource", "type")
+		name, _, _ := unstructured.NestedString(acl, "resource", "name")
+		return kind == "deny" && resource == "group" && strings.HasPrefix(SinkGroupPrefix, name)
+	})
+	if !denied {
+		t.Errorf("the customer's user may use the sink's groups %s*", SinkGroupPrefix)
+	}
+	containers, _, _ := unstructured.NestedSlice(objectNamed(t, objects, "Deployment", Sink).Object, "spec", "template", "spec", "containers")
+	args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
+	if want := "-namespace=customer-acme -bootstrap=acme-kafka-bootstrap.customer-acme.svc:9093 -registry-url=http://changeport-registry:8080"; strings.Join(args, " ") != want {
+		t.Errorf("sink args = %v", args)
+	}
+
+	// Without destinations, or the sink's image, there is no sink: a Role
+	// without the destinations' Secrets would let it read every Secret.
+	withoutDestinations := spec
+	withoutDestinations.Destinations = nil
+	withoutImage := spec
+	withoutImage.Platform.SinkImage = ""
+	for name, s := range map[string]Spec{"without destinations": withoutDestinations, "without the image": withoutImage} {
+		for _, obj := range renderSpec(t, s) {
+			if obj.GetName() == Sink {
+				t.Errorf("%s renders %s %s", name, obj.GetKind(), obj.GetName())
+			}
+		}
+	}
+}
+
+func TestSpecRefusesDestinationsNoSecretCanBeNamedFor(t *testing.T) {
+	for _, destinations := range [][]Destination{
+		{{Name: "Warehouse", Source: "app"}},
+		{{Name: "warehouse", Source: "app"}, {Name: "warehouse", Source: "billing"}},
+		{{Name: "", Source: "app"}},
+		{{Name: "warehouse"}},
+	} {
+		spec := Spec{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources, Destinations: destinations}
+		if err := spec.Validate(); err == nil {
+			t.Errorf("destinations %v are valid", destinations)
+		}
+	}
+}
+
+// Removing the last destination removes all of the sink, and nothing else of
+// the CDC runtime.
+func TestReconcilePrunesTheSinkWithTheLastDestination(t *testing.T) {
+	cluster := newFakeCluster()
+	addKubernetesAPI(cluster, "172.19.0.5")
+	p := testProvisioner(cluster)
+	spec := acme
+	spec.Sources, spec.Destinations = sources, []Destination{{Name: "lake", Source: "billing"}, {Name: "warehouse", Source: "app"}}
+	provision(t, p, spec)
+
+	// One destination fewer narrows the Secrets the sink may read.
+	spec.Destinations = []Destination{{Name: "warehouse", Source: "app"}}
+	provision(t, p, spec)
+	if len(cluster.deleted) != 0 {
+		t.Errorf("removing one of two destinations deleted %v", cluster.deleted)
+	}
+	rules, _, _ := unstructured.NestedSlice(cluster.objects[fakeKey(roleGVK, spec.Namespace(), Sink)].Object, "rules")
+	if names, _, _ := unstructured.NestedStringSlice(rules[len(rules)-1].(map[string]any), "resourceNames"); !slices.Equal(names, []string{"changeport-snowflake-key-warehouse"}) {
+		t.Errorf("the sink may read %v", names)
+	}
+
+	spec.Destinations = nil
+	provision(t, p, spec)
+	slices.Sort(cluster.deleted)
+	want := []string{
+		"Deployment:customer-acme/changeport-sink", "KafkaUser:customer-acme/changeport-sink", "NetworkPolicy:customer-acme/changeport-sink",
+		"Role:customer-acme/changeport-sink", "RoleBinding:customer-acme/changeport-sink", "ServiceAccount:customer-acme/changeport-sink",
+	}
+	if !slices.Equal(cluster.deleted, want) {
+		t.Errorf("deleted %v, want %v", cluster.deleted, want)
 	}
 }

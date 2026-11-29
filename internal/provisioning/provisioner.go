@@ -28,6 +28,9 @@ var (
 	serviceGVK     = schema.GroupVersionKind{Version: "v1", Kind: "Service"}
 	policyGVK      = schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}
 	sliceGVK       = schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}
+	accountGVK     = schema.GroupVersionKind{Version: "v1", Kind: "ServiceAccount"}
+	roleGVK        = schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}
+	bindingGVK     = schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"}
 	connectorGVK   = schema.GroupVersionKind{Group: "kafka.strimzi.io", Version: "v1", Kind: "KafkaConnector"}
 	topicGVK       = schema.GroupVersionKind{Group: "kafka.strimzi.io", Version: "v1", Kind: "KafkaTopic"}
 	sourceGVK      = schema.GroupVersionKind{Group: "changeport.io", Version: "v1alpha1", Kind: "PostgresSource"}
@@ -37,7 +40,7 @@ var (
 // prunedKinds are the kinds of the template's optional parts
 // (PartLabel): Reconcile deletes such objects of a customer that the
 // template no longer renders.
-var prunedKinds = []schema.GroupVersionKind{kafkaUserGVK, connectGVK, connectorGVK, topicGVK, deploymentGVK, serviceGVK, policyGVK, configMapGVK}
+var prunedKinds = []schema.GroupVersionKind{kafkaUserGVK, connectGVK, connectorGVK, topicGVK, deploymentGVK, serviceGVK, policyGVK, configMapGVK, accountGVK, roleGVK, bindingGVK}
 
 // The marks Deprovision leaves on a customer's volumes. Where the storage
 // class retains volumes, as in production, they outlive the namespace, and
@@ -261,11 +264,22 @@ func (p *Provisioner) observeCDC(ctx context.Context, spec Spec, objects []*unst
 			return readiness, err
 		}
 	}
-	sources := fmt.Sprintf("%d sources", len(spec.Sources))
-	if len(spec.Sources) == 1 {
-		sources = "1 source"
+	sources := count(len(spec.Sources), "source")
+	switch {
+	case len(spec.Destinations) == 0:
+		return Readiness{Ready: true, Status: "Kafka Connect and the schema registry run for " + sources}, nil
+	case !spec.Sink():
+		return Readiness{Status: fmt.Sprintf("Snowflake destinations do not run on platform %s yet: it has no sink image", spec.Platform.Name)}, nil
 	}
-	return Readiness{Ready: true, Status: "Kafka Connect and the schema registry run for " + sources}, nil
+	return Readiness{Ready: true, Status: fmt.Sprintf("Kafka Connect, the schema registry and the Snowflake sink run for %s and %s", sources, count(len(spec.Destinations), "destination"))}, nil
+}
+
+// count says how many things there are, such as "1 source" or "2 sources".
+func count(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
 }
 
 // prunedSelector selects the objects of the template's optional parts that

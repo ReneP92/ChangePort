@@ -1337,8 +1337,8 @@ spec:
 ---
 # Only the Connect worker reaches the registry, the source controller, which
 # decodes the snapshot notifications with its schemas, the console, which
-# decodes the messages it shows admins, and the registry gateway; the
-# registry reaches only DNS and the brokers.
+# decodes the messages it shows admins, the registry gateway and the
+# Snowflake sink; the registry reaches only DNS and the brokers.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1358,6 +1358,10 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .ConsoleNamespace }}}}
           podSelector: {matchLabels: {app.kubernetes.io/name: changeport-console}}
 {{- with .CDC.Gateway }}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
+{{- end }}
+{{- with .CDC.Sink }}
+        # The Snowflake sink, which decodes the changes it lands.
         - podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
 {{- end }}
       ports:
@@ -1502,5 +1506,226 @@ spec:
         - podSelector: {{ template "registry-selector" $ }}
       ports:
         - {protocol: TCP, port: {{ $.CDC.RegistryPort }}}
+{{- end }}
+{{- with .CDC.Sink }}
+---
+# The Snowflake sink's user on the internal listener (docs/snowflake.md): it
+# reads the topics of the sources the destinations deliver, with their
+# transactions' markers, and commits
+# each destination's consumer group, a copy of the offsets its tables have
+# merged up to in Snowflake. It writes no topic.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+    strimzi.io/cluster: {{ quote $.ClusterName }}
+{{- template "cdc-labels" $ }}
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+{{- range .Sources }}
+      - resource:
+          type: topic
+          name: {{ quote (printf "%s." .) }}
+          patternType: prefix
+        operations: [Describe, Read]
+{{- end }}
+      - resource:
+          type: group
+          name: {{ quote .GroupPrefix }}
+          patternType: prefix
+        operations: [Describe, Read]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+{{- template "cdc-labels" $ }}
+---
+# The sink reads the destinations and their sources, writes the progress of
+# the destinations' tables into their status, and reads only the
+# destinations' key Secrets, by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+{{- template "cdc-labels" $ }}
+rules:
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations, postgressources]
+    verbs: [get, list]
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations/status]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+{{- range .KeySecrets }}
+      - {{ . }}
+{{- end }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+{{- template "cdc-labels" $ }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Name }}
+    namespace: {{ $.Namespace }}
+---
+# The Snowflake sink (cmd/sink) lands the sources' changes in the customer's
+# Snowflake destinations, each table's MERGEd with the offsets it reaches
+# in one transaction. It is replaced rather than rolled, so that two sinks
+# seldom catch one table up at once; when they do, the second changes
+# nothing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Name }}
+{{- template "cdc-labels" $ }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Name }}
+        changeport.io/tenant: {{ quote $.Tenant }}
+        changeport.io/kafka-cluster: {{ quote $.ClusterName }}
+    spec:
+      serviceAccountName: {{ .Name }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+{{- template "cdc-placement" $ }}
+      containers:
+        - name: sink
+          image: {{ .Image }}
+          args:
+            - "-namespace={{ $.Namespace }}"
+            - "-bootstrap={{ $.ClusterName }}-kafka-bootstrap.{{ $.Namespace }}.svc:{{ $.InternalPort }}"
+            - "-registry-url=http://{{ $.CDC.Registry }}:{{ $.CDC.RegistryPort }}"
+          env:
+            # Go collects garbage harder as it nears the memory limit, below
+            # it, rather than letting the heap double between collections.
+            - name: GOMEMLIMIT
+              value: 900MiB
+          ports:
+            - name: metrics
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 30
+          resources:
+            # Two tables catch up at once (sink.DefaultConcurrent), each
+            # holding a batch of up to 64 MiB of changes, which takes
+            # several times that while it loads.
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: sink-user
+              mountPath: /etc/changeport/sink-user
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /etc/changeport/cluster-ca
+              readOnly: true
+      volumes:
+        # The certificate of the sink's KafkaUser, from the User Operator.
+        - name: sink-user
+          secret:
+            secretName: {{ .Name }}
+        - name: cluster-ca
+          secret:
+            secretName: {{ $.ClusterCASecret }}
+---
+# The sink takes connections only from VictoriaMetrics, which scrapes its
+# metrics, and reaches only DNS, the brokers, the registry, the Kubernetes
+# API and Snowflake on the internet: over HTTPS, and HTTP for the OCSP
+# responders that tell its driver whether Snowflake's certificates are
+# revoked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+{{- template "cdc-labels" $ }}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.MetricsNamespace }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: victoria-metrics}}
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector: {matchLabels: {strimzi.io/cluster: {{ quote $.ClusterName }}, strimzi.io/kind: Kafka}}
+      ports:
+        - {protocol: TCP, port: {{ $.InternalPort }}}
+    - to:
+        - podSelector: {{ template "registry-selector" $ }}
+      ports:
+        - {protocol: TCP, port: {{ $.CDC.RegistryPort }}}
+{{- range $.CDC.KubernetesAPI }}
+    - to:
+        - ipBlock: {cidr: {{ .CIDR }}}
+      ports:
+        - {protocol: TCP, port: {{ .Port }}}
+{{- end }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+{{- range $.CDC.PrivateRanges }}
+              - {{ . }}
+{{- end }}
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 80}
 {{- end }}
 {{- end }}

@@ -122,6 +122,7 @@ type platformFlags struct {
 	agentImage   string
 	connectImage string
 	gatewayImage string
+	sinkImage    string
 }
 
 func (p *platformFlags) register(fs *flag.FlagSet) {
@@ -130,6 +131,7 @@ func (p *platformFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&p.agentImage, "agent-image", "", "Kafka agent image to use instead of the platform's")
 	fs.StringVar(&p.connectImage, "connect-image", "", "Kafka Connect image to use instead of the platform's")
 	fs.StringVar(&p.gatewayImage, "registry-gateway-image", "", "registry gateway image to use instead of the platform's")
+	fs.StringVar(&p.sinkImage, "sink-image", "", "Snowflake sink image to use instead of the platform's")
 }
 
 func (p *platformFlags) resolve() (provisioning.Platform, error) {
@@ -148,6 +150,9 @@ func (p *platformFlags) resolve() (provisioning.Platform, error) {
 	}
 	if p.gatewayImage != "" {
 		platform.RegistryGatewayImage = p.gatewayImage
+	}
+	if p.sinkImage != "" {
+		platform.SinkImage = p.sinkImage
 	}
 	return platform, nil
 }
@@ -311,6 +316,7 @@ func runRender(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	customer := fs.String("customer", "", "customer ID, for example acme (required)")
 	sources := fs.String("sources", "", "comma-separated names of Postgres CDC sources the customer has, for example app,billing")
+	destinations := fs.String("destinations", "", "comma-separated Snowflake destinations the customer has, each name:source, for example warehouse:app")
 	var cluster clusterFlags
 	cluster.register(fs)
 	if err := fs.Parse(args); err != nil {
@@ -323,6 +329,15 @@ func runRender(args []string, stdout, stderr io.Writer) error {
 	if *sources != "" {
 		for name := range strings.SplitSeq(*sources, ",") {
 			spec.Sources = append(spec.Sources, provisioning.Source{Name: name})
+		}
+	}
+	if *destinations != "" {
+		for destination := range strings.SplitSeq(*destinations, ",") {
+			name, source, ok := strings.Cut(destination, ":")
+			if !ok {
+				return fmt.Errorf("destination %q is not name:source", destination)
+			}
+			spec.Destinations = append(spec.Destinations, provisioning.Destination{Name: name, Source: source})
 		}
 	}
 	rendered, err := provisioning.RenderYAML(spec)

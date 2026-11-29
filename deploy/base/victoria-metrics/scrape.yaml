@@ -71,6 +71,24 @@ scrape_configs:
         target_label: cluster
       - source_labels: [__meta_kubernetes_pod_name]
         target_label: instance
+  # The Snowflake sink of every customer with Snowflake destinations
+  # (docs/snowflake.md), whose metrics are each of a destination's table.
+  - job_name: changeport-sink
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_port_name]
+        regex: changeport-sink;metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_changeport_io_tenant]
+        regex: .+
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_changeport_io_tenant]
+        target_label: tenant
+      - source_labels: [__meta_kubernetes_pod_label_changeport_io_kafka_cluster]
+        target_label: cluster
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: instance
   # The Kafka Connect worker of every customer with Postgres CDC sources:
   # Debezium's and Connect's metrics from its JMX exporter on port 9404,
   # each labelled with its source. On dedicated clusters the Kafka cluster

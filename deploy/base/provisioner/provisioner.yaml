@@ -106,11 +106,16 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get, create, patch, list, watch, delete]
-  # The console's access to the Secrets it needs in each customer namespace.
-  # Granting it needs no more than the controller holds itself.
+  # The console's access to the Secrets it needs in each customer namespace,
+  # and the Snowflake sink's to the destinations and their key Secrets, as
+  # which it runs. Granting it needs no more than the controller holds
+  # itself. The sink's go once a customer has no destination left.
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, rolebindings]
-    verbs: [get, create, patch]
+    verbs: [get, create, patch, list, delete]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create, patch, list, delete]
   - apiGroups: [cert-manager.io]
     resources: [certificates]
     verbs: [get, create, patch]

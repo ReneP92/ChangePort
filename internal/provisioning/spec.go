@@ -59,6 +59,9 @@ const (
 	// (deploy/base/victoria-logs), which every platform runs at this address
 	// and each customer's Kafka agent records its cluster's changes into.
 	EventsURL = "http://victoria-logs.metrics.svc:9428"
+	// MetricsNamespace is where VictoriaMetrics runs, which scrapes the
+	// customers' components (deploy/base/victoria-metrics).
+	MetricsNamespace = "metrics"
 	// ConsoleServiceAccount is who the console runs as; each customer
 	// namespace lets it read the Secrets in Spec.ConsoleSecrets.
 	ConsoleServiceAccount = "changeport-console"
@@ -96,9 +99,13 @@ const (
 	RegistryUser = "changeport-registry"
 	// RegistryPort is the port of the registry's REST API inside the cluster.
 	RegistryPort = 8080
-	// SinkGroupPrefix prefixes the consumer groups the Snowflake sink
-	// commits each destination's offsets to, as a copy of those in
-	// Snowflake (docs/snowflake.md).
+	// Sink names the Snowflake sink's Deployment, its ServiceAccount, Role
+	// and NetworkPolicy, and its KafkaUser on the internal mTLS listener,
+	// which reads the sources' topics and commits the destinations'
+	// consumer groups (docs/snowflake.md).
+	Sink = "changeport-sink"
+	// SinkGroupPrefix prefixes the consumer groups the sink commits each
+	// destination's offsets to, as a copy of those in Snowflake.
 	SinkGroupPrefix = "changeport.sink."
 	// SnapshotChunkSize is how many rows a source's snapshot copies at a
 	// time, Debezium's default; the source controller counts progress in
@@ -142,6 +149,11 @@ type Spec struct {
 	// Sources are the customer's Postgres CDC sources, by name. While there
 	// are any, the template renders what they run on.
 	Sources []Source
+	// Destinations are the customer's Snowflake destinations. While there
+	// are any, besides sources, the template renders the sink that lands
+	// their changes, which may read only their key Secrets and their
+	// sources' topics.
+	Destinations []Destination
 	// KubernetesAPI are the addresses of the Kubernetes API server, as
 	// host:port, which the Connect worker reads its certificates from
 	// through Strimzi's config provider. The provisioner looks them up when
@@ -319,13 +331,40 @@ func (s Spec) Validate() error {
 			}
 		}
 	}
+	for i, destination := range s.Destinations {
+		// The CRD keeps destinations' names shorter; here each only needs
+		// to make a name its key Secret can have.
+		if problems := validation.IsDNS1123Label(destination.Name); len(problems) > 0 {
+			return fmt.Errorf("destination %q: %s", destination.Name, strings.Join(problems, "; "))
+		}
+		if destination.Source == "" {
+			return fmt.Errorf("destination %q has no source", destination.Name)
+		}
+		if slices.ContainsFunc(s.Destinations[:i], func(d Destination) bool { return d.Name == destination.Name }) {
+			return fmt.Errorf("destination %q is listed twice", destination.Name)
+		}
+	}
 	return nil
+}
+
+// Destination is a Snowflake destination of the customer's, as the
+// template renders the sink for it.
+type Destination struct {
+	Name string
+	// Source is the name of the Postgres CDC source it delivers, whose
+	// topics the sink may read while the source exists.
+	Source string
 }
 
 // CDC reports whether the template renders the runtime of the customer's
 // Postgres CDC sources: when they have any, on a platform with a Connect
 // image.
 func (s Spec) CDC() bool { return len(s.Sources) > 0 && s.Platform.ConnectImage != "" }
+
+// Sink reports whether the template renders the Snowflake sink: with the
+// CDC runtime, when the customer has destinations, on a platform with a
+// sink image.
+func (s Spec) Sink() bool { return s.CDC() && len(s.Destinations) > 0 && s.Platform.SinkImage != "" }
 
 // RegistryHost is the public name customers reach their schema registry at,
 // through the registry gateway.
@@ -550,6 +589,10 @@ type Platform struct {
 	// registry from the internet. Empty means no gateway: on EKS until the
 	// image is first published.
 	RegistryGatewayImage string
+	// SinkImage is the Snowflake sink's image (images/sink), which lands
+	// the sources' changes in Snowflake destinations. Empty means no sink:
+	// on EKS until the image is first published.
+	SinkImage string
 	// SourceDatabaseNamespace, when set, is a namespace of this Kubernetes
 	// cluster whose databases the Connect worker may reach, besides public
 	// addresses: on kind, where a Postgres stands in for customers'
@@ -711,6 +754,7 @@ var KindPlatform = Platform{
 	AgentImage:           "changeport/agent:local",
 	ConnectImage:         "changeport/connect:local",
 	RegistryGatewayImage: "changeport/registry-gateway:local",
+	SinkImage:            "changeport/sink:local",
 	// By tag, as hack/lib.sh preloads it: kind's nodes do not keep the
 	// digest of the multi-platform index.
 	RegistryImage:     strings.Split(registryImage, "@")[0],
@@ -812,6 +856,7 @@ var EKSDevPlatform = Platform{
 	ConnectImage:         eksImages.Connect,
 	RegistryImage:        registryImage,
 	RegistryGatewayImage: eksImages.RegistryGateway,
+	SinkImage:            eksImages.Sink,
 	StorageClass:         "gp3",
 	Zones:                3,
 	RackLabel:            eksZoneIDLabel,
@@ -832,6 +877,7 @@ var EKSProdPlatform = Platform{
 	ConnectImage:         eksImages.Connect,
 	RegistryImage:        registryImage,
 	RegistryGatewayImage: eksImages.RegistryGateway,
+	SinkImage:            eksImages.Sink,
 	StorageClass:         "gp3",
 	Zones:                3,
 	RackLabel:            eksZoneIDLabel,

@@ -3,6 +3,7 @@
   "connect": "",
   "agent": "",
   "registry-gateway": "",
+  "sink": "",
   "provisioner": "",
   "console": ""
 }

@@ -166,6 +166,27 @@ JVM's own:
 | `kafka_connect_source_record_poll_total`, `kafka_connect_source_record_write_total` | Records the task has read from Debezium and written to Kafka |
 | `kafka_connect_task_record_errors_total`, `kafka_connect_task_record_failures_total` | Records the task could not handle |
 
+## Snowflake destinations
+
+The Snowflake sink of a customer with destinations (docs/snowflake.md)
+exports each destination's tables' series, with `tenant`, `cluster`, `env`,
+`instance`, `destination`, the destination's name, and `table`, the source
+table as `<schema>.<name>`; the `changeport-sink` job scrapes them. A
+destination's series go once its engine stops, as when it is stopped or
+deleted, and a table's once the destination no longer lands it.
+
+| Metric | Meaning |
+| --- | --- |
+| `changeport_sink_rows_merged_total` | Rows of the warehouse table the table's changes inserted, updated or marked deleted |
+| `changeport_sink_latest_change_timestamp_seconds` | When the latest change merged into the warehouse table committed in Postgres. Its age grows while nothing changes the table in Postgres, so it tells how fresh the data is, not whether the sink keeps up |
+| `changeport_sink_caught_up_timestamp_seconds` | When the table last caught up with everything its topic held; it moves every catch-up, at the destination's pace, while the sink keeps up, and stops while the table is stopped or failing |
+| `changeport_sink_table_stopped` | 1 while the table is stopped, with why in the destination's status |
+| `changeport_sink_failures_total` | Failed catch-ups of the table, by `kind`: `transient`, tried again; `customer`, which needs the customer; or `table`, of a change that cannot land |
+
+The sink's consumer group of each destination, `changeport.sink.<destination>`,
+gets the agent's lag series like any group, as the sink copies each table's
+position there.
+
 ## Client telemetry
 
 Kafka clients push their own metrics to a broker (KIP-714): Java clients

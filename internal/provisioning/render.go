@@ -16,6 +16,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+
+	"github.com/ReneP92/changeport/api/v1alpha1"
 )
 
 //go:embed templates/customer-cluster.yaml.tmpl
@@ -78,6 +80,7 @@ type templateValues struct {
 	AdminUser              string
 	AgentUser              string
 	EventsURL              string
+	MetricsNamespace       string
 	ConsoleUser            string
 	TailUser               string
 	OffsetsUser            string
@@ -136,6 +139,23 @@ type cdcValues struct {
 	RegistryGatewayPort int
 	// Gateway is the registry gateway, when the platform has its image.
 	Gateway *gatewayValues
+	// Sink is the Snowflake sink, when the customer has destinations and
+	// the platform has its image.
+	Sink *sinkValues
+}
+
+// sinkValues are the template's values for the Snowflake sink.
+type sinkValues struct {
+	Name  string
+	Image string
+	// KeySecrets are the destinations' key Secrets, the only Secrets the
+	// sink may read.
+	KeySecrets []string
+	// Sources are the sources the destinations deliver, of those the
+	// customer has, whose topics the sink may read.
+	Sources []string
+	// GroupPrefix prefixes the destinations' consumer groups.
+	GroupPrefix string
 }
 
 // gatewayValues are the template's values for the registry gateway.
@@ -204,6 +224,17 @@ func RenderYAML(spec Spec) ([]byte, error) {
 				Sources: strings.Join(names, ","),
 			}
 		}
+		if spec.Sink() {
+			cdc.Sink = &sinkValues{Name: Sink, Image: spec.Platform.SinkImage, GroupPrefix: SinkGroupPrefix}
+			for _, destination := range spec.Destinations {
+				cdc.Sink.KeySecrets = append(cdc.Sink.KeySecrets, v1alpha1.SnowflakeKeySecretPrefix+destination.Name)
+			}
+			for _, source := range spec.Sources {
+				if slices.ContainsFunc(spec.Destinations, func(d Destination) bool { return d.Source == source.Name }) {
+					cdc.Sink.Sources = append(cdc.Sink.Sources, source.Name)
+				}
+			}
+		}
 		for _, endpoint := range spec.KubernetesAPI {
 			prefix := netip.PrefixFrom(endpoint.Addr(), endpoint.Addr().BitLen())
 			cdc.KubernetesAPI = append(cdc.KubernetesAPI, apiEndpoint{CIDR: prefix.String(), Port: endpoint.Port()})
@@ -233,6 +264,7 @@ func RenderYAML(spec Spec) ([]byte, error) {
 		AdminUser:              AdminUser,
 		AgentUser:              AgentUser,
 		EventsURL:              EventsURL,
+		MetricsNamespace:       MetricsNamespace,
 		ConsoleUser:            ConsoleUser,
 		TailUser:               TailUser,
 		OffsetsUser:            OffsetsUser,

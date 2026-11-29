@@ -20,6 +20,7 @@ build_kafka_image
 build_agent_image
 build_connect_image
 build_registry_gateway_image
+build_sink_image
 build_provisioner_image
 build_console_image
 check_docker_disk

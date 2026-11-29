@@ -87,9 +87,12 @@ func (r *CustomerReconciler) now() time.Time {
 func (r *CustomerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Customer{}).
-		Watches(&v1alpha1.PostgresSource{}, handler.EnqueueRequestsFromMapFunc(customerOfSource), builder.WithPredicates(sourceChanged)).
+		Watches(&v1alpha1.PostgresSource{}, handler.EnqueueRequestsFromMapFunc(customerOfObject), builder.WithPredicates(sourceChanged)).
+		// The sink runs while the customer has Snowflake destinations, and
+		// reads their key Secrets: only their coming and going counts.
+		Watches(&v1alpha1.SnowflakeDestination{}, handler.EnqueueRequestsFromMapFunc(customerOfObject), builder.WithPredicates(destinationCameOrWent)).
 		// A customer's alert settings set its alerts' thresholds.
-		Watches(&v1alpha1.AlertSettings{}, handler.EnqueueRequestsFromMapFunc(customerOfSource)).
+		Watches(&v1alpha1.AlertSettings{}, handler.EnqueueRequestsFromMapFunc(customerOfObject)).
 		Named("customer").
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
@@ -112,8 +115,14 @@ var sourceChanged = predicate.Funcs{
 	},
 }
 
-// customerOfSource is the Customer whose namespace a source is in.
-func customerOfSource(_ context.Context, source client.Object) []ctrl.Request {
+// destinationCameOrWent lets through a destination's creation and deletion,
+// not its every status update.
+var destinationCameOrWent = predicate.Funcs{
+	UpdateFunc: func(event.UpdateEvent) bool { return false },
+}
+
+// customerOfObject is the Customer whose namespace an object is in.
+func customerOfObject(_ context.Context, source client.Object) []ctrl.Request {
 	id, ok := strings.CutPrefix(source.GetNamespace(), provisioning.NamespacePrefix)
 	if !ok {
 		return nil
@@ -157,6 +166,9 @@ func (r *CustomerReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	recordAlertThresholds(customer.Name, settings)
 	if spec.Sources, err = r.sources(ctx, spec); err != nil {
+		return ctrl.Result{}, err
+	}
+	if spec.Destinations, err = r.destinations(ctx, spec); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensureMetadata(ctx, &customer); err != nil {
@@ -405,6 +417,21 @@ func (r *CustomerReconciler) sources(ctx context.Context, spec provisioning.Spec
 	}
 	slices.SortFunc(sources, func(a, b provisioning.Source) int { return strings.Compare(a.Name, b.Name) })
 	return sources, nil
+}
+
+// destinations lists the names of the customer's Snowflake destinations,
+// for the sink, which may read their key Secrets.
+func (r *CustomerReconciler) destinations(ctx context.Context, spec provisioning.Spec) ([]provisioning.Destination, error) {
+	var list v1alpha1.SnowflakeDestinationList
+	if err := r.Client.List(ctx, &list, client.InNamespace(spec.Namespace())); err != nil {
+		return nil, fmt.Errorf("list the Snowflake destinations of customer %s: %w", spec.CustomerID, err)
+	}
+	destinations := make([]provisioning.Destination, len(list.Items))
+	for i, destination := range list.Items {
+		destinations[i] = provisioning.Destination{Name: destination.Name, Source: destination.Spec.Source}
+	}
+	slices.SortFunc(destinations, func(a, b provisioning.Destination) int { return strings.Compare(a.Name, b.Name) })
+	return destinations, nil
 }
 
 // connector is a source's Debezium connector: none until the source
