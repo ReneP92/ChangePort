@@ -1,0 +1,258 @@
+package sink
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/hamba/avro/v2"
+)
+
+// schemas is a registry of the schemas a test gives, by ID.
+type schemas map[uint32]avro.Schema
+
+func (s schemas) Schema(_ context.Context, id uint32) (avro.Schema, error) {
+	schema, ok := s[id]
+	if !ok {
+		return nil, fmt.Errorf("no schema %d", id)
+	}
+	return schema, nil
+}
+
+// captured are the messages of testdata/debezium-types.json, with a
+// registry of their schemas: the captured value schema and the key's,
+// which the capture left out, under the IDs the messages name.
+type captured struct {
+	registry schemas
+	messages []struct {
+		Offset int64  `json:"offset"`
+		Key    string `json:"key"`
+		Value  string `json:"value"`
+	}
+}
+
+func loadCaptured(t *testing.T) captured {
+	t.Helper()
+	raw, err := os.ReadFile("../snowflake/testdata/debezium-types.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		References []struct {
+			Subject string          `json:"subject"`
+			Schema  json.RawMessage `json:"schema"`
+		} `json:"references"`
+		Envelope json.RawMessage `json:"envelope"`
+		Messages []struct {
+			Offset int64  `json:"offset"`
+			Key    string `json:"key"`
+			Value  string `json:"value"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	cache := &avro.SchemaCache{}
+	for _, reference := range file.References {
+		if _, err := avro.ParseBytesWithCache(reference.Schema, "", cache); err != nil {
+			t.Fatalf("schema %s: %v", reference.Subject, err)
+		}
+	}
+	envelope, err := avro.ParseBytesWithCache(file.Envelope, "", cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := avro.MustParse(`{"type": "record", "name": "Key", "namespace": "types_7031.public.spike_types", "fields": [{"name": "id", "type": "int"}]}`)
+	c := captured{registry: schemas{}, messages: file.Messages}
+	for _, message := range file.Messages {
+		k, v := decodeBase64(t, message.Key), decodeBase64(t, message.Value)
+		c.registry[binary.BigEndian.Uint32(k[1:5])] = key
+		if v != nil {
+			c.registry[binary.BigEndian.Uint32(v[1:5])] = envelope
+		}
+	}
+	return c
+}
+
+func decodeBase64(t *testing.T, s string) []byte {
+	t.Helper()
+	if s == "" {
+		return nil
+	}
+	data, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// changes decodes the captured messages.
+func (c captured) changes(t *testing.T) []Change {
+	t.Helper()
+	decoder := &Decoder{Schemas: c.registry}
+	var changes []Change
+	for _, message := range c.messages {
+		change, ok, err := decoder.Decode(t.Context(), message.Offset, decodeBase64(t, message.Key), decodeBase64(t, message.Value))
+		if err != nil {
+			t.Fatalf("offset %d: %v", message.Offset, err)
+		}
+		if ok {
+			changes = append(changes, change)
+		}
+	}
+	return changes
+}
+
+func TestDecodeDebeziumsChanges(t *testing.T) {
+	changes := loadCaptured(t).changes(t)
+	var got []string
+	for _, change := range changes {
+		got = append(got, fmt.Sprintf("%d %c id=%v", change.Offset, change.Op, change.Row["id"]))
+		if change.CommittedAt.IsZero() || change.CommittedAt.Year() != 2026 {
+			t.Errorf("offset %d committed at %v", change.Offset, change.CommittedAt)
+		}
+	}
+	// The snapshot's rows, an update, a delete with its tombstone, which
+	// is no change, and an insert.
+	want := "0 r id=1, 1 r id=2, 2 r id=4, 3 r id=5, 4 r id=6, 6 u id=1, 7 d id=2, 9 c id=3"
+	if strings.Join(got, ", ") != want {
+		t.Errorf("changes %s\nwant %s", strings.Join(got, ", "), want)
+	}
+	table := changes[0].Table
+	if len(table.Columns) != 40 || table.Columns[0].Name != "ID" || len(table.Key) != 1 || table.Key[0] != 0 {
+		t.Errorf("table of %d columns, key %v", len(table.Columns), table.Key)
+	}
+	// One table for the changes of one schema.
+	for _, change := range changes {
+		if change.Table != table {
+			t.Errorf("offset %d has a table of its own", change.Offset)
+		}
+	}
+}
+
+func TestDecodeRefusesWhatIsNoChange(t *testing.T) {
+	c := loadCaptured(t)
+	decoder := &Decoder{Schemas: c.registry}
+	value := decodeBase64(t, c.messages[0].Value)
+	for name, message := range map[string]struct{ key, value []byte }{
+		"JSON":                 {nil, []byte(`{"id": 1}`)},
+		"cut short":            {decodeBase64(t, c.messages[0].Key), value[:40]},
+		"a key of no schema":   {[]byte{0, 0, 0, 0, 9, 2}, value},
+		"a value of no schema": {nil, []byte{0, 0, 0, 0, 9, 2}},
+	} {
+		_, _, err := decoder.Decode(t.Context(), 0, message.key, message.value)
+		if err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+		if name != "a key of no schema" && name != "a value of no schema" && !errors.Is(err, ErrUndecodable) {
+			t.Errorf("%s: %v, want it undecodable", name, err)
+		}
+	}
+}
+
+// texts writes rows as their IDs, offsets, deleted marks and the columns
+// they leave unchanged.
+func texts(rows []Row) string {
+	var lines []string
+	for _, row := range rows {
+		lines = append(lines, fmt.Sprintf("%s @%d deleted=%t unchanged=%v", *row.Texts[0], row.Offset, row.Deleted, row.Unchanged))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestFoldKeepsEachKeysLatestChange(t *testing.T) {
+	changes := loadCaptured(t).changes(t)
+	table := changes[0].Table
+	big := columnIndex(t, table, "big")
+
+	// Row 5's year is outside Snowflake's, which stops the table.
+	if _, err := Fold(table, changes); err == nil || err.Error() != "the change at offset 3: column TS3: the year -4712 is outside Snowflake's, 1 to 9999" {
+		t.Fatalf("Fold() = %v, want row 5's year refused", err)
+	}
+	changes = append(changes[:3:3], changes[4:]...)
+	rows, err := Fold(table, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Row 1's update did not log its large value, which its snapshot row
+	// gives; row 2's delete keeps the snapshot's values.
+	want := "1 @6 deleted=false unchanged=[]\n2 @7 deleted=true unchanged=[]\n4 @2 deleted=false unchanged=[]\n" +
+		"6 @4 deleted=false unchanged=[]\n3 @9 deleted=false unchanged=[]"
+	if got := texts(rows); got != want {
+		t.Fatalf("rows\n%s\nwant\n%s", got, want)
+	}
+	if text := rows[0].Texts[big]; text == nil || len(*text) < 1000 {
+		t.Errorf("row 1's large value is not its snapshot's")
+	}
+	if i4 := rows[0].Texts[columnIndex(t, table, "i4")]; i4 == nil || *i4 != "2147483646" {
+		t.Errorf("row 1's i4 is %v, want the update's", *i4)
+	}
+
+	// Without the earlier changes, the update leaves the large value as the
+	// warehouse has it, and the delete every column but the key.
+	rows, err = Fold(table, changes[4:6])
+	if err != nil {
+		t.Fatal(err)
+	}
+	others := make([]string, 0, len(table.Columns)-1)
+	for _, column := range table.Columns[1:] {
+		others = append(others, column.Name)
+	}
+	want = fmt.Sprintf("1 @6 deleted=false unchanged=[BIG]\n2 @7 deleted=true unchanged=%v", others)
+	if got := texts(rows); got != want {
+		t.Errorf("rows\n%s\nwant\n%s", got, want)
+	}
+	if rows[0].Texts[big] != nil {
+		t.Errorf("the unchanged large value has a text")
+	}
+}
+
+func columnIndex(t *testing.T, table *Table, field string) int {
+	t.Helper()
+	for i, f := range table.Fields {
+		if f == field {
+			return i
+		}
+	}
+	t.Fatalf("no column %s", field)
+	return -1
+}
+
+func TestUnavailableValues(t *testing.T) {
+	numbers := make([]any, len(placeholder))
+	for i := range len(placeholder) {
+		numbers[i] = map[string]any{"int": int32(placeholder[i])}
+	}
+	for name, value := range map[string]any{
+		"text":               placeholder,
+		"text in a union":    map[string]any{"string": placeholder},
+		"bytes":              []byte(placeholder),
+		"text[]":             map[string]any{"array": []any{map[string]any{"string": placeholder}}},
+		"bytea[]":            []any{[]byte(placeholder)},
+		"uuid[]":             []any{"b68a35a7-17ad-35b3-af2a-ae46edb4545a"}, // Java's, by jshell
+		"int[] as its bytes": numbers,
+		"hstore as a map":    map[string]any{"map": map[string]any{placeholder: placeholder}},
+	} {
+		if !unavailable(value) {
+			t.Errorf("%s: %v is not unavailable", name, value)
+		}
+	}
+	for name, value := range map[string]any{
+		"another text":       "__debezium",
+		"a one-number array": []any{int64(95)},
+		"another array":      []any{"a", "b"},
+		"null":               nil,
+		"a number":           int64(95),
+		"an hstore":          map[string]any{"a": "b"},
+	} {
+		if unavailable(value) {
+			t.Errorf("%s: %v is unavailable", name, value)
+		}
+	}
+}

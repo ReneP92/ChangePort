@@ -102,7 +102,7 @@ CREATE PUBLICATION "changeport_app_x1y2z3" FOR TABLE
   "public"."orders",
   "Sales"."Order Lines",
   "public"."customers"
-  WITH (publish = 'insert, update, delete', publish_via_partition_root = true);
+  WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true);
 `
 	if script.SQL != want {
 		t.Errorf("TablesSQL() =\n%s\nwant\n%s", script.SQL, want)

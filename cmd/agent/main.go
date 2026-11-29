@@ -9,8 +9,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,7 +17,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -31,6 +28,7 @@ import (
 
 	"github.com/ReneP92/changeport/internal/agent"
 	"github.com/ReneP92/changeport/internal/events"
+	"github.com/ReneP92/changeport/internal/kafkatls"
 )
 
 func main() {
@@ -83,7 +81,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 
-	tlsConfig, err := clientTLS(o.cert, o.key, o.ca)
+	tlsConfig, err := kafkatls.Config(o.cert, o.key, o.ca)
 	if err != nil {
 		return err
 	}
@@ -173,31 +171,6 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-// clientTLS trusts the cluster CA and presents the agent's client
-// certificate, read again on every handshake so that certificates the
-// Strimzi User Operator renews take effect without a restart.
-func clientTLS(certFile, keyFile, caFile string) (*tls.Config, error) {
-	caPEM, err := os.ReadFile(filepath.Clean(caFile))
-	if err != nil {
-		return nil, fmt.Errorf("read cluster CA: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("no certificates in %s", caFile)
-	}
-	if _, err := tls.LoadX509KeyPair(certFile, keyFile); err != nil {
-		return nil, fmt.Errorf("load client certificate: %w", err)
-	}
-	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		RootCAs:    roots,
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-			return &cert, err
-		},
-	}, nil
 }
 
 // health reports the agent ready once a reconciliation has succeeded, and

@@ -9,6 +9,7 @@
 /hostgateway
 /provisioner
 /registry-gateway
+/sink
 
 # Downloaded and checksum-verified from deploy/upstream-files.txt
 /deploy/base/*/upstream/

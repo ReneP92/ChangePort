@@ -346,7 +346,8 @@ spec:
                       format: date-time
                       type: string
                     message:
-                      description: Message says why the table is refused or stopped.
+                      description: Message says why the table is refused, waits or
+                        stopped.
                       type: string
                     name:
                       description: Name is the source table's name.

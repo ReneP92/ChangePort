@@ -31,8 +31,8 @@ it are in [PROJECT_PLAN.md](PROJECT_PLAN.md).
    publication for them.
 5. **Verify and start:** the console checks everything below, then starts
    the source. Each table gets the topic `<source>.<schema>.<table>`. The
-   existing rows arrive first, then every insert, update and delete as it
-   happens.
+   existing rows arrive first, then every insert, update, delete and
+   truncate as it happens.
 
 Messages are Avro. Their schemas live in the customer's schema registry at
 `https://registry.<customer>.<domain>`, which takes the customer's Kafka
@@ -263,7 +263,10 @@ include, so `Ready` keeps meaning that clients can connect.
   - one partition per table, keyed by primary key;
   - replicated and tiered like every topic;
   - the source's retention;
-  - a deleted row becomes a tombstone.
+  - a deleted row becomes a tombstone;
+  - a truncate is an event of its own (`op` `t`), without a key, which
+    Debezium would skip but for `skipped.operations: none`: a Snowflake
+    destination marks the table's rows deleted at it (snowflake.md).
 
 ### Schema registry
 
@@ -500,8 +503,10 @@ it failed, what to do. The checks:
     numeric, text, varchar, char, uuid and date work. Tables partitioned by
     time usually have a timestamp in their key, and wait for a later
     version. These types were each tried on kind;
-- the publication: inserts, updates and deletes, partitioned tables published
-  as themselves, and every chosen table in it;
+- the publication: inserts, updates, deletes and truncates, partitioned
+  tables published as themselves, and every chosen table in it. A source
+  made before truncates were published fails this check until the customer
+  runs the `ALTER PUBLICATION` it shows;
 - `max_slot_wal_keep_size`, which only warns.
 
 They only connect to public addresses. The console resolves the host once,

@@ -351,6 +351,21 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	admin(t, port, certs, tablesSQL.SQL)
 	expect(t, "after the tables' SQL", local.Check(t.Context(), target), map[CheckID]Status{WALKeepSize: keepSize})
 
+	// A publication of a source made before truncates were published.
+	admin(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert, update, delete')")
+	report = local.Check(t.Context(), target)
+	want := "The publication " + names.Publication + " does not publish truncates. Run ALTER PUBLICATION \"" + names.Publication +
+		"\" SET (publish = 'insert, update, delete, truncate')."
+	if got := message(t, report, Publication); got != want {
+		t.Errorf("publication message = %q, want %q", got, want)
+	}
+	admin(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert')")
+	if got := message(t, local.Check(t.Context(), target), Publication); !strings.Contains(got, "does not publish deletes, truncates and updates.") {
+		t.Errorf("publication message = %q", got)
+	}
+	admin(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert, update, delete, truncate')")
+	expect(t, "after publishing truncates", local.Check(t.Context(), target), map[CheckID]Status{WALKeepSize: keepSize})
+
 	// Adding and removing tables.
 	add, err := AddTablesSQL(names, []Table{invoices})
 	if err != nil {

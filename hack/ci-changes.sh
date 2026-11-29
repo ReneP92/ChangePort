@@ -65,9 +65,9 @@ while IFS= read -r file; do
   # suite's console test run on.
   hack/bun.sh | hack/playwright-install.sh) mark "$file" site web go console e2e_core ;;
   terraform/* | hack/terraform.sh) mark "$file" terraform ;;
-  # The Snowflake destination's code, the driver it is built on, and the
-  # scripts that run its tests.
-  internal/snowflake/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" console images ;;
+  # The Snowflake destination's code and its sink's, the driver it is built
+  # on, and the scripts that run its tests.
+  internal/snowflake/* | internal/sink/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" console images ;;
   # The Kafka and Connect images run in every cluster on kind.
   images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" console ;;
   images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" console ;;

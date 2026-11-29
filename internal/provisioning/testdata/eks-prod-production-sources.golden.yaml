@@ -969,6 +969,10 @@ spec:
     message.prefix.exclude.list: changeport-heartbeat
     topic.heartbeat.prefix: changeport.cdc.heartbeat
     tombstones.on.delete: true
+    # Truncates are events too, which a Snowflake destination marks every
+    # row of its table deleted at (docs/snowflake.md); Debezium skips them
+    # by default.
+    skipped.operations: none
     # Avro names allow fewer characters than Postgres's.
     schema.name.adjustment.mode: avro
     field.name.adjustment.mode: avro

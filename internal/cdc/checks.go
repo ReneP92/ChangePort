@@ -120,7 +120,7 @@ const (
 	// ReadAccess: the role may read each chosen table.
 	ReadAccess CheckID = "read_access"
 	// Publication: the source's publication exists and publishes inserts,
-	// updates and deletes, partitioned tables as themselves.
+	// updates, deletes and truncates, partitioned tables as themselves.
 	Publication CheckID = "publication"
 	// Published: the publication has each chosen table.
 	Published CheckID = "published"
@@ -724,7 +724,7 @@ func keyed(identity string, primaryKey bool, types []string) (bool, string) {
 
 // publicationState is the source's publication.
 type publicationState struct {
-	insert, update, delete, viaRoot, allTables bool
+	insert, update, delete, truncate, viaRoot, allTables bool
 }
 
 // checkTables runs the checks of the chosen tables and the publication.
@@ -773,8 +773,8 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 	}
 
 	var pub publicationState
-	err = conn.QueryRow(ctx, `SELECT pubinsert, pubupdate, pubdelete, pubviaroot, puballtables FROM pg_publication WHERE pubname = $1`,
-		target.Names.Publication).Scan(&pub.insert, &pub.update, &pub.delete, &pub.viaRoot, &pub.allTables)
+	err = conn.QueryRow(ctx, `SELECT pubinsert, pubupdate, pubdelete, pubtruncate, pubviaroot, puballtables FROM pg_publication WHERE pubname = $1`,
+		target.Names.Publication).Scan(&pub.insert, &pub.update, &pub.delete, &pub.truncate, &pub.viaRoot, &pub.allTables)
 	if errors.Is(err, pgx.ErrNoRows) {
 		report.add(Publication, Fail, "The publication %s does not exist. Run the second step's SQL.", target.Names.Publication)
 		report.skip(tableChecks, "Skipped until the publication exists.")
@@ -786,7 +786,7 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 		return
 	}
 	var unpublished []string
-	for operation, published := range map[string]bool{"inserts": pub.insert, "updates": pub.update, "deletes": pub.delete} {
+	for operation, published := range map[string]bool{"inserts": pub.insert, "updates": pub.update, "deletes": pub.delete, "truncates": pub.truncate} {
 		if !published {
 			unpublished = append(unpublished, operation)
 		}
@@ -794,13 +794,13 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 	slices.Sort(unpublished)
 	switch {
 	case len(unpublished) > 0:
-		report.add(Publication, Fail, "The publication %s does not publish %s. Run ALTER PUBLICATION %s SET (publish = 'insert, update, delete').",
-			target.Names.Publication, strings.Join(unpublished, " and "), identifier(target.Names.Publication))
+		report.add(Publication, Fail, "The publication %s does not publish %s. Run ALTER PUBLICATION %s SET (publish = 'insert, update, delete, truncate').",
+			target.Names.Publication, joinAnd(unpublished), identifier(target.Names.Publication))
 	case partitioned && !pub.viaRoot:
 		report.add(Publication, Fail, "The publication %s publishes partitioned tables as their partitions. Run ALTER PUBLICATION %s SET (publish_via_partition_root = true).",
 			target.Names.Publication, identifier(target.Names.Publication))
 	default:
-		report.add(Publication, Pass, "The publication %s publishes inserts, updates and deletes.", target.Names.Publication)
+		report.add(Publication, Pass, "The publication %s publishes inserts, updates, deletes and truncates.", target.Names.Publication)
 	}
 
 	if pub.allTables {
@@ -843,4 +843,12 @@ func reportPublished(report *Report, target Target, published []Table) {
 	default:
 		report.add(Published, Pass, "The publication %s publishes all %d tables.", target.Names.Publication, len(target.Tables))
 	}
+}
+
+// joinAnd joins words as a sentence lists them: "a", "a and b", "a, b and c".
+func joinAnd(words []string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }

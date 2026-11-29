@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"time"
 
 	sf "github.com/snowflakedb/gosnowflake"
 )
@@ -38,7 +39,7 @@ type Account struct {
 // transaction, fails the statement rather than stalling it for half a day.
 func Open(account Account) *sql.DB {
 	lockTimeout := "300"
-	return sql.OpenDB(sf.NewConnector(sf.SnowflakeDriver{}, sf.Config{
+	db := sql.OpenDB(sf.NewConnector(sf.SnowflakeDriver{}, sf.Config{
 		Account:       account.Identifier,
 		User:          account.User,
 		Authenticator: sf.AuthTypeJwt,
@@ -49,6 +50,12 @@ func Open(account Account) *sql.DB {
 		Schema:        account.Schema,
 		Params:        map[string]*string{"LOCK_TIMEOUT": &lockTimeout},
 	}))
+	// Snowflake ends a session idle for four hours, or as little as five
+	// minutes under a customer's session policy, and gosnowflake does not
+	// tell database/sql that such a connection is dead: a sink that catches
+	// up hourly or daily would reuse it, and fail, forever.
+	db.SetConnMaxIdleTime(4 * time.Minute)
+	return db
 }
 
 // keyBits is the size of the keys Changeport generates, as Snowflake asks.

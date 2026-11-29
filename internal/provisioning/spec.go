@@ -96,6 +96,10 @@ const (
 	RegistryUser = "changeport-registry"
 	// RegistryPort is the port of the registry's REST API inside the cluster.
 	RegistryPort = 8080
+	// SinkGroupPrefix prefixes the consumer groups the Snowflake sink
+	// commits each destination's offsets to, as a copy of those in
+	// Snowflake (docs/snowflake.md).
+	SinkGroupPrefix = "changeport.sink."
 	// SnapshotChunkSize is how many rows a source's snapshot copies at a
 	// time, Debezium's default; the source controller counts progress in
 	// chunks of it.
