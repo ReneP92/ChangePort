@@ -55,12 +55,14 @@ func run(args []string) error {
 			images.Agent = reference
 		case "registry-gateway":
 			images.RegistryGateway = reference
+		case "sink":
+			images.Sink = reference
 		case "provisioner":
 			images.Provisioner = reference
 		case "console":
 			images.Console = reference
 		default:
-			return fmt.Errorf("unknown image %q: kafka, connect, agent, registry-gateway, provisioner or console", name)
+			return fmt.Errorf("unknown image %q: kafka, connect, agent, registry-gateway, sink, provisioner or console", name)
 		}
 	}
 	data, err = json.MarshalIndent(images, "", "  ")

@@ -190,13 +190,16 @@ func TestReconcileReportsAReadyCluster(t *testing.T) {
 
 // The customer's sources reach the template, and their runtime has a
 // condition of its own, which Ready does not wait for.
-func TestReconcileRendersTheSourcesAndReportsCDCApart(t *testing.T) {
+func TestReconcileRendersTheSourcesAndDestinationsAndReportsCDCApart(t *testing.T) {
 	sources := []client.Object{newCustomer()}
 	for _, name := range []string{"billing", "app"} {
 		sources = append(sources, &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: name}})
 	}
 	// A source of another customer is not acme's.
 	sources = append(sources, &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-globex", Name: "crm"}})
+	for _, d := range []struct{ namespace, name, source string }{{"customer-acme", "warehouse", "app"}, {"customer-acme", "lake", "billing"}, {"customer-globex", "crm", "crm"}} {
+		sources = append(sources, &v1alpha1.SnowflakeDestination{ObjectMeta: metav1.ObjectMeta{Namespace: d.namespace, Name: d.name}, Spec: v1alpha1.SnowflakeDestinationSpec{Source: d.source}})
+	}
 	progress := allReady
 	progress.CDC = provisioning.Readiness{Object: "KafkaConnect customer-acme/changeport-connect", Status: "NotReady=True (Creating)"}
 	provisioner := &fakeProvisioner{progress: progress}
@@ -207,6 +210,9 @@ func TestReconcileRendersTheSourcesAndReportsCDCApart(t *testing.T) {
 	}
 	if want := []provisioning.Source{{Name: "app"}, {Name: "billing"}}; !slices.Equal(provisioner.last.Sources, want) {
 		t.Errorf("sources = %v, want %v, by name", provisioner.last.Sources, want)
+	}
+	if want := []provisioning.Destination{{Name: "lake", Source: "billing"}, {Name: "warehouse", Source: "app"}}; !slices.Equal(provisioner.last.Destinations, want) {
+		t.Errorf("destinations = %v, want %v, by name", provisioner.last.Destinations, want)
 	}
 	if result.RequeueAfter != pollInterval {
 		t.Errorf("requeue after %v, want %v while the CDC runtime is not ready", result.RequeueAfter, pollInterval)
@@ -221,13 +227,16 @@ func TestReconcileRendersTheSourcesAndReportsCDCApart(t *testing.T) {
 	}
 }
 
-func TestCustomerOfSource(t *testing.T) {
-	requests := customerOfSource(t.Context(), &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "app"}})
+func TestCustomerOfObject(t *testing.T) {
+	requests := customerOfObject(t.Context(), &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "app"}})
 	if len(requests) != 1 || requests[0].Name != "acme" || requests[0].Namespace != "" {
-		t.Errorf("customerOfSource(customer-acme/app) = %v, want Customer acme", requests)
+		t.Errorf("customerOfObject(customer-acme/app) = %v, want Customer acme", requests)
 	}
-	if requests := customerOfSource(t.Context(), &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app"}}); len(requests) != 0 {
-		t.Errorf("customerOfSource(default/app) = %v, want none", requests)
+	if requests := customerOfObject(t.Context(), &v1alpha1.SnowflakeDestination{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "warehouse"}}); len(requests) != 1 || requests[0].Name != "acme" {
+		t.Errorf("customerOfObject(customer-acme/warehouse) = %v, want Customer acme", requests)
+	}
+	if requests := customerOfObject(t.Context(), &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app"}}); len(requests) != 0 {
+		t.Errorf("customerOfObject(default/app) = %v, want none", requests)
 	}
 }
 

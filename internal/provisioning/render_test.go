@@ -71,14 +71,19 @@ var (
 const (
 	publishedConnectImage = "123456789012.dkr.ecr.us-east-1.amazonaws.com/changeport/connect@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	publishedGatewayImage = "123456789012.dkr.ecr.us-east-1.amazonaws.com/changeport/registry-gateway@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	publishedSinkImage    = "123456789012.dkr.ecr.us-east-1.amazonaws.com/changeport/sink@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 )
+
+// destinations are the Snowflake destinations of the golden files with
+// sources, whose sink reads their key Secrets.
+var destinations = []Destination{{Name: "lake", Source: "billing"}, {Name: "warehouse", Source: "app"}}
 
 func withSourcesGoldenSpecs() []Spec {
 	eks := EKSProdPlatform
-	eks.ConnectImage, eks.RegistryGatewayImage = publishedConnectImage, publishedGatewayImage
+	eks.ConnectImage, eks.RegistryGatewayImage, eks.SinkImage = publishedConnectImage, publishedGatewayImage, publishedSinkImage
 	return []Spec{
-		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources, KubernetesAPI: kindAPIServer},
-		{CustomerID: "acme", Profile: ProductionProfile, Platform: eks, Sources: sources, KubernetesAPI: eksAPIServer, DeletionProtection: true},
+		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources, Destinations: destinations, KubernetesAPI: kindAPIServer},
+		{CustomerID: "acme", Profile: ProductionProfile, Platform: eks, Sources: sources, Destinations: destinations, KubernetesAPI: eksAPIServer, DeletionProtection: true},
 	}
 }
 

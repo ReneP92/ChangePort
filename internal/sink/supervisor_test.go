@@ -2,11 +2,14 @@ package sink
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -237,3 +240,58 @@ func TestTheReporterWritesOnlyTheTablesItMay(t *testing.T) {
 }
 
 func tableNamed(name string) cdc.Table { return cdc.Table{Schema: "public", Name: name} }
+
+func TestAStoppedDestinationsMetricsGo(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	m := NewMetrics(registry)
+	for _, destination := range []string{"warehouse", "lake"} {
+		m.observe(destination, Progress{Table: tableNamed("orders"), State: v1alpha1.TableMerging, Merged: 3, caughtUp: true})
+		m.failed(destination, Progress{Table: tableNamed("orders")}, snowflake.Customer)
+	}
+	// A table the destination no longer lands loses its series, its others
+	// keep theirs.
+	m.observe("lake", Progress{Table: tableNamed("customers"), State: v1alpha1.TableStopped, Merged: 1})
+	m.keep("lake", []DestinationTable{{Table: tableNamed("orders")}})
+	if n := testutil.CollectAndCount(m.stopped); n != 2 {
+		t.Errorf("%d tables stopped or not, want orders of both destinations", n)
+	}
+	m.forget("warehouse")
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "destination" && label.GetValue() != "lake" {
+					t.Errorf("%s has a series of %s", family.GetName(), label.GetValue())
+				}
+			}
+		}
+	}
+	if len(families) != 4 {
+		t.Errorf("%d families, want lake's 4 without a change's commit time", len(families))
+	}
+}
+
+// However many destinations run, only Concurrent tables hold a batch at
+// once.
+func TestOnlySoManyTablesCatchUpAtOnce(t *testing.T) {
+	e := &Engine{Concurrent: 2}
+	first, err := e.acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waiting, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := e.acquire(waiting); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a third table caught up beside two: %v", err)
+	}
+	first()
+	if _, err := e.acquire(t.Context()); err != nil {
+		t.Fatalf("a table waits after another finished: %v", err)
+	}
+}

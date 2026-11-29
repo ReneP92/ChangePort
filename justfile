@@ -129,6 +129,11 @@ connect-image:
 registry-gateway-image:
     @source hack/lib.sh && build_registry_gateway_image
 
+# Build the Snowflake sink image (images/sink) for this machine as changeport/sink:local
+[group('Images')]
+sink-image:
+    @source hack/lib.sh && build_sink_image
+
 # Build the Kafka agent image (images/agent) for this machine as changeport/agent:local
 [group('Images')]
 agent-image:
@@ -253,6 +258,11 @@ cdc-test customer="demo":
 [group('Local development (kind + Strimzi)')]
 cdc-recovery-test customer="demo":
     hack/cdc-recovery-test.sh {{customer}}
+
+# Land a Postgres CDC source's tables in a Snowflake destination of the test account, then delete it
+[group('Local development (kind + Strimzi)')]
+snowflake-sink-test customer="demo":
+    hack/snowflake-sink-test.sh {{customer}}
 
 # Tune a Postgres CDC source's alerts as the customer, then stall the source until they fire
 [group('Local development (kind + Strimzi)')]

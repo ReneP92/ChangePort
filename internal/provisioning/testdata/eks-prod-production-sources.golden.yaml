@@ -1258,8 +1258,8 @@ spec:
 ---
 # Only the Connect worker reaches the registry, the source controller, which
 # decodes the snapshot notifications with its schemas, the console, which
-# decodes the messages it shows admins, and the registry gateway; the
-# registry reaches only DNS and the brokers.
+# decodes the messages it shows admins, the registry gateway and the
+# Snowflake sink; the registry reaches only DNS and the brokers.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1281,6 +1281,8 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: changeport}}
           podSelector: {matchLabels: {app.kubernetes.io/name: changeport-console}}
         - podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry-gateway}}
+        # The Snowflake sink, which decodes the changes it lands.
+        - podSelector: {matchLabels: {app.kubernetes.io/name: changeport-sink}}
       ports:
         - {protocol: TCP, port: 8080}
   egress:
@@ -1431,3 +1433,254 @@ spec:
         - podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry}}
       ports:
         - {protocol: TCP, port: 8080}
+---
+# The Snowflake sink's user on the internal listener (docs/snowflake.md): it
+# reads the topics of the sources the destinations deliver, with their
+# transactions' markers, and commits
+# each destination's consumer group, a copy of the offsets its tables have
+# merged up to in Snowflake. It writes no topic.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-sink
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "app."
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: topic
+          name: "billing."
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: group
+          name: "changeport.sink."
+          patternType: prefix
+        operations: [Describe, Read]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: changeport-sink
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+---
+# The sink reads the destinations and their sources, writes the progress of
+# the destinations' tables into their status, and reads only the
+# destinations' key Secrets, by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: changeport-sink
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+rules:
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations, postgressources]
+    verbs: [get, list]
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations/status]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - changeport-snowflake-key-lake
+      - changeport-snowflake-key-warehouse
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: changeport-sink
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: changeport-sink
+subjects:
+  - kind: ServiceAccount
+    name: changeport-sink
+    namespace: customer-acme
+---
+# The Snowflake sink (cmd/sink) lands the sources' changes in the customer's
+# Snowflake destinations, each table's MERGEd with the offsets it reaches
+# in one transaction. It is replaced rather than rolled, so that two sinks
+# seldom catch one table up at once; when they do, the second changes
+# nothing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: changeport-sink
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/name: changeport-sink
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: changeport-sink
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: changeport-sink
+        changeport.io/tenant: "acme"
+        changeport.io/kafka-cluster: "acme"
+    spec:
+      serviceAccountName: changeport-sink
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: changeport.io/tenant, operator: In, values: ["acme"]}]}]}}
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/pool-name: dual-role}}
+      tolerations: [{key: changeport.io/tenant, operator: Equal, value: "acme", effect: NoSchedule}]
+      containers:
+        - name: sink
+          image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/changeport/sink@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+          args:
+            - "-namespace=customer-acme"
+            - "-bootstrap=acme-kafka-bootstrap.customer-acme.svc:9093"
+            - "-registry-url=http://changeport-registry:8080"
+          env:
+            # Go collects garbage harder as it nears the memory limit, below
+            # it, rather than letting the heap double between collections.
+            - name: GOMEMLIMIT
+              value: 900MiB
+          ports:
+            - name: metrics
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 30
+          resources:
+            # Two tables catch up at once (sink.DefaultConcurrent), each
+            # holding a batch of up to 64 MiB of changes, which takes
+            # several times that while it loads.
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: sink-user
+              mountPath: /etc/changeport/sink-user
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /etc/changeport/cluster-ca
+              readOnly: true
+      volumes:
+        # The certificate of the sink's KafkaUser, from the User Operator.
+        - name: sink-user
+          secret:
+            secretName: changeport-sink
+        - name: cluster-ca
+          secret:
+            secretName: acme-cluster-ca-cert
+---
+# The sink takes connections only from VictoriaMetrics, which scrapes its
+# metrics, and reaches only DNS, the brokers, the registry, the Kubernetes
+# API and Snowflake on the internet: over HTTPS, and HTTP for the OCSP
+# responders that tell its driver whether Snowflake's certificates are
+# revoked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: changeport-sink
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: changeport-sink}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: metrics}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: victoria-metrics}}
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/kind: Kafka}}
+      ports:
+        - {protocol: TCP, port: 9093}
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry}}
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - ipBlock: {cidr: 10.0.31.17/32}
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - ipBlock: {cidr: 10.0.88.204/32}
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/3
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 80}

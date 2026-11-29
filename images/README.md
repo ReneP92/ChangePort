@@ -32,6 +32,14 @@ just agent-image
 just registry-gateway-image
 ```
 
+- `sink/`: the Snowflake sink (`cmd/sink`), which lands the changes of a
+  customer's Postgres CDC sources in their Snowflake destinations
+  (docs/snowflake.md). Built like the agent.
+
+```bash
+just sink-image
+```
+
 `just kafka-image` builds `changeport/kafka:local` for this machine, and
 `just dev-up` builds it and loads it into kind. `just kafka-image-test` starts
 a single broker from it with tiered storage configured and creates a tiered

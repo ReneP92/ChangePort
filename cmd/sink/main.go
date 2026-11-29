@@ -4,7 +4,7 @@
 // listener as the changeport-sink KafkaUser, decodes them with the schemas
 // of the customer's registry, and MERGEs each table's changes into its
 // warehouse table, with the offsets they reach, exactly once. It serves
-// its health on -listen.
+// its metrics and health on -listen.
 package main
 
 import (
@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	sf "github.com/snowflakedb/gosnowflake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -68,7 +70,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.StringVar(&o.ca, "ca", "/etc/changeport/cluster-ca/ca.crt", "the Kafka cluster's CA certificate")
 	fs.StringVar(&o.registryURL, "registry-url", "", "the customer's schema registry, such as http://changeport-registry.customer-acme.svc:8080 (required)")
 	fs.DurationVar(&o.resync, "resync", 15*time.Second, "how often to read the destinations again")
-	fs.StringVar(&o.listen, "listen", ":8080", "address to serve /healthz and /readyz on")
+	fs.StringVar(&o.listen, "listen", ":8080", "address to serve /metrics, /healthz and /readyz on")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -102,10 +104,12 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
+	registry := prometheus.NewRegistry()
 	engine := &sink.Engine{
 		Kafka:    []kgo.Opt{kgo.SeedBrokers(o.bootstrap), kgo.DialTLSConfig(tlsConfig)},
 		Decoder:  &sink.Decoder{Schemas: &tail.Registry{URL: o.registryURL}},
 		Reporter: &sink.StatusReporter{Client: kube, Namespace: o.namespace},
+		Metrics:  sink.NewMetrics(registry),
 		Logger:   logger,
 	}
 	health := &health{started: time.Now(), stale: 10 * o.resync}
@@ -113,10 +117,10 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		Client: kube, Namespace: o.namespace, Run: engine.Run, Resync: o.resync, Logger: logger,
 		Synced: health.succeeded,
 	}
-	server := &http.Server{Addr: o.listen, Handler: health.routes(), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: o.listen, Handler: health.routes(registry), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("serving health failed", "error", err)
+			logger.Error("serving metrics and health failed", "error", err)
 		}
 	}()
 	logger.Info("sink started", "namespace", o.namespace, "bootstrap", o.bootstrap)
@@ -137,8 +141,9 @@ type health struct {
 
 func (h *health) succeeded() { h.lastSynced.Store(time.Now().UnixNano()) }
 
-func (h *health) routes() http.Handler {
+func (h *health) routes(registry *prometheus.Registry) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if h.lastSynced.Load() == 0 {
 			http.Error(w, "the destinations have not been read yet", http.StatusServiceUnavailable)

@@ -34,6 +34,9 @@ AGENT_IMAGE=changeport/agent:local
 # The registry gateway's image from images/registry-gateway, as named by
 # internal/provisioning.KindPlatform. dev-up builds it and loads it into kind.
 REGISTRY_GATEWAY_IMAGE=changeport/registry-gateway:local
+# The Snowflake sink's image from images/sink, as named by
+# internal/provisioning.KindPlatform. dev-up builds it and loads it into kind.
+SINK_IMAGE=changeport/sink:local
 # The provisioner's image from images/provisioner, as named by
 # deploy/base/provisioner. dev-up builds it and loads it into kind.
 PROVISIONER_IMAGE=changeport/provisioner:local
@@ -392,6 +395,13 @@ build_registry_gateway_image() {
   tag_content "$REGISTRY_GATEWAY_IMAGE"
 }
 
+build_sink_image() {
+  log "Building $SINK_IMAGE"
+  # shellcheck disable=SC2046 # the cache arguments are separate words
+  retry_network docker buildx build --load --quiet $(build_cache_args sink) -t "$SINK_IMAGE" -f images/sink/Dockerfile . >/dev/null || return
+  tag_content "$SINK_IMAGE"
+}
+
 build_provisioner_image() {
   log "Building $PROVISIONER_IMAGE"
   # shellcheck disable=SC2046 # the cache arguments are separate words
@@ -411,17 +421,18 @@ KIND_LOCAL_OVERLAY="$ROOT/deploy/overlays/kind-local"
 
 # Writes KIND_LOCAL_OVERLAY: the kind overlay with the locally built images.
 # The provisioner and the console run the content tags of their images, and
-# the provisioner gives customers those of the Kafka, agent, Connect and
-# registry gateway images, so that every pod rolls when its image is rebuilt.
+# the provisioner gives customers those of the Kafka, agent, Connect,
+# registry gateway and sink images, so that every pod rolls when its image is rebuilt.
 kind_local_overlay() {
-  local image kafka agent connect gateway provisioner console
-  for image in "$KAFKA_IMAGE" "$AGENT_IMAGE" "$CONNECT_IMAGE" "$REGISTRY_GATEWAY_IMAGE" "$PROVISIONER_IMAGE" "$CONSOLE_IMAGE"; do
+  local image kafka agent connect gateway sink provisioner console
+  for image in "$KAFKA_IMAGE" "$AGENT_IMAGE" "$CONNECT_IMAGE" "$REGISTRY_GATEWAY_IMAGE" "$SINK_IMAGE" "$PROVISIONER_IMAGE" "$CONSOLE_IMAGE"; do
     docker image inspect "$image" >/dev/null 2>&1 || die "$image has not been built; run just dev-up"
   done
   kafka=$(content_tag "$KAFKA_IMAGE")
   agent=$(content_tag "$AGENT_IMAGE")
   connect=$(content_tag "$CONNECT_IMAGE")
   gateway=$(content_tag "$REGISTRY_GATEWAY_IMAGE")
+  sink=$(content_tag "$SINK_IMAGE")
   provisioner=$(content_tag "$PROVISIONER_IMAGE")
   console=$(content_tag "$CONSOLE_IMAGE")
   mkdir -p "$KIND_LOCAL_OVERLAY"
@@ -453,6 +464,9 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: -registry-gateway-image=$gateway
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -sink-image=$sink
 KUSTOMIZATION
 }
 
@@ -463,7 +477,7 @@ cluster_exists() { kind get clusters 2>/dev/null | grep -x "$CLUSTER_NAME" >/dev
 # Kubernetes version. Then preloads KIND_PRELOAD_IMAGES into its workers,
 # KIND_CONTROL_PLANE_IMAGES and PROVISIONER_IMAGE into its control plane, and
 # the content tags of KAFKA_IMAGE, AGENT_IMAGE, CONNECT_IMAGE,
-# REGISTRY_GATEWAY_IMAGE, PROVISIONER_IMAGE and CONSOLE_IMAGE once they have
+# REGISTRY_GATEWAY_IMAGE, SINK_IMAGE, PROVISIONER_IMAGE and CONSOLE_IMAGE once they have
 # been built.
 ensure_kind_cluster() {
   if cluster_exists; then
@@ -492,7 +506,7 @@ ensure_kind_cluster() {
   kind_load "$workers" "${KIND_PRELOAD_IMAGES[@]}"
   kind_load "$control_plane" "${KIND_CONTROL_PLANE_IMAGES[@]}"
   local image
-  for image in "$KAFKA_IMAGE" "$AGENT_IMAGE" "$CONNECT_IMAGE" "$REGISTRY_GATEWAY_IMAGE" "$PROVISIONER_IMAGE" "$CONSOLE_IMAGE"; do
+  for image in "$KAFKA_IMAGE" "$AGENT_IMAGE" "$CONNECT_IMAGE" "$REGISTRY_GATEWAY_IMAGE" "$SINK_IMAGE" "$PROVISIONER_IMAGE" "$CONSOLE_IMAGE"; do
     if docker image inspect "$image" >/dev/null 2>&1; then
       # A build interrupted before it tagged its image leaves it untagged.
       tag_content "$image"

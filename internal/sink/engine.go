@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -64,6 +65,8 @@ type Progress struct {
 	LatestChangeAt time.Time
 	// Message says why the table waits or stopped.
 	Message string
+	// caughtUp says the table caught up with everything its topic held.
+	caughtUp bool
 }
 
 // Reporter writes tables' progress into their destination's status.
@@ -95,17 +98,44 @@ type Engine struct {
 	Kafka    []kgo.Opt
 	Decoder  *Decoder
 	Reporter Reporter
-	Logger   *slog.Logger
+	// Metrics, if set, are the tables' metrics.
+	Metrics *Metrics
+	Logger  *slog.Logger
 	// BatchChanges and BatchBytes bound a batch; DefaultBatchChanges and
 	// DefaultBatchBytes by default.
 	BatchChanges, BatchBytes int
 	// Backoff is how long a table waits before it is tried again after a
 	// transient failure; a second by default, and longer each time.
 	Backoff time.Duration
+	// Concurrent is how many tables, of all destinations, catch up at once,
+	// each holding a batch; DefaultConcurrent by default. It bounds the
+	// sink's memory however many destinations it runs.
+	Concurrent int
+
+	// slots holds a token for each table catching up.
+	slots     chan struct{}
+	slotsOnce sync.Once
 
 	// step, in tests, runs after each step of a batch; its error stops the
 	// catch-up there, as a sink killed there would stop.
 	step func(name string) error
+}
+
+// DefaultConcurrent is how many tables catch up at once by default: a
+// batch decoded, as text and as the file the sink PUTs, compressed and
+// encrypted, takes several times its 64 MiB, and the sink's container has
+// 1 GiB.
+const DefaultConcurrent = 2
+
+// acquire waits for a table's turn to catch up, and returns its release.
+func (e *Engine) acquire(ctx context.Context) (func(), error) {
+	e.slotsOnce.Do(func() { e.slots = make(chan struct{}, cmp.Or(e.Concurrent, DefaultConcurrent)) })
+	select {
+	case e.slots <- struct{}{}:
+		return func() { <-e.slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Run catches a destination's tables up every interval, until ctx ends,
@@ -116,10 +146,12 @@ type Engine struct {
 func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration)) {
 	var db *sql.DB
 	var account snowflake.Account
+	name := ""
 	defer func() {
 		if db != nil {
 			_ = db.Close()
 		}
+		e.Metrics.forget(name)
 	}()
 	aborted := false
 	wait := time.Duration(0)
@@ -130,6 +162,8 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		case <-time.After(wait):
 		}
 		d, interval := latest()
+		name = d.Name
+		e.Metrics.keep(d.Name, d.Tables)
 		if db == nil || !sameAccount(account, d.Account) {
 			if db != nil {
 				_ = db.Close()
@@ -178,10 +212,15 @@ func (e *Engine) CatchUp(ctx context.Context, db *sql.DB, d Destination) error {
 		err = session.CreateOffsets(ctx)
 	}
 	if err != nil {
-		if fault, reason := snowflake.Classify(err); fault != snowflake.Transient {
-			for _, t := range d.Tables {
-				e.report(ctx, d, Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason})
+		fault, reason := snowflake.Classify(err)
+		for _, t := range d.Tables {
+			progress := Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason}
+			e.Metrics.failed(d.Name, progress, fault)
+			if fault != snowflake.Transient {
+				e.report(ctx, d, progress)
 			}
+		}
+		if fault != snowflake.Transient {
 			return nil
 		}
 		return err
@@ -204,8 +243,13 @@ func (e *Engine) CatchUp(ctx context.Context, db *sql.DB, d Destination) error {
 		return fmt.Errorf("list the topics: %w", err)
 	}
 	for i, t := range d.Tables {
+		release, err := e.acquire(ctx)
+		if err != nil {
+			return err
+		}
 		run := &tableRun{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]]}
 		run.catchUp(ctx)
+		release()
 	}
 	return nil
 }
@@ -276,6 +320,7 @@ func (r *tableRun) catchUp(ctx context.Context) {
 		if errors.Is(err, ErrUndecodable) {
 			fault, reason = snowflake.TableFault, sentence(strings.ReplaceAll(err.Error(), ErrUndecodable.Error()+": ", ""))
 		}
+		r.engine.Metrics.failed(r.destination.Name, r.progress, fault)
 		if fault != snowflake.Transient {
 			r.progress.State, r.progress.Message = v1alpha1.TableStopped, reason
 			r.engine.report(ctx, r.destination, r.progress)
@@ -323,7 +368,7 @@ func (r *tableRun) attempt(ctx context.Context) error {
 		}
 	}
 	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, r.kafka.end)
-	r.progress.State = r.state()
+	r.progress.State, r.progress.caughtUp = r.state(), true
 	if !r.merged {
 		r.progress.Message = "Waiting for the table's first change."
 	}
@@ -552,6 +597,7 @@ func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destina
 }
 
 func (e *Engine) report(ctx context.Context, d Destination, progress Progress) {
+	e.Metrics.observe(d.Name, progress)
 	if e.Reporter == nil {
 		return
 	}
