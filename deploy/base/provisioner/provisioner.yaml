@@ -45,6 +45,18 @@ rules:
   - apiGroups: [changeport.io]
     resources: [postgressources/finalizers]
     verbs: [update]
+  # The Snowflake destinations in customers' namespaces
+  # (docs/snowflake.md). Each owns its key Secret, which the controller
+  # creates with blockOwnerDeletion, and so needs the finalizers.
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations]
+    verbs: [get, list, watch]
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations/status]
+    verbs: [get, patch, update]
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations/finalizers]
+    verbs: [update]
   # Server-side apply creates and changes objects with patch, and needs
   # create for objects that do not exist yet.
   - apiGroups: [""]

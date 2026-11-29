@@ -15,7 +15,9 @@ import (
 // CheckID names a check of a destination's account.
 type CheckID string
 
-// The checks, in the order they run.
+// The checks, in the order they run. The warehouse's comes last, as the
+// only one that resumes the warehouse, which bills a minute: checks run
+// again while they fail cost nothing until everything else passes.
 const (
 	// Reachable: an account of the identifier answers.
 	Reachable CheckID = "reachable"
@@ -26,8 +28,6 @@ const (
 	Authentication CheckID = "authentication"
 	// Role: the user has the destination's role.
 	Role CheckID = "role"
-	// Warehouse: the role may use the warehouse, and it runs queries.
-	Warehouse CheckID = "warehouse"
 	// Schema: the role may use the database and the schema.
 	Schema CheckID = "schema"
 	// Privileges: the role may create the tables the sink needs in the
@@ -36,9 +36,11 @@ const (
 	// Tables: no table of another role, that the role may see, takes a
 	// warehouse table's name.
 	Tables CheckID = "tables"
+	// Warehouse: the role may use the warehouse, and it runs queries.
+	Warehouse CheckID = "warehouse"
 )
 
-var allChecks = []CheckID{Reachable, NetworkPolicy, Authentication, Role, Warehouse, Schema, Privileges, Tables}
+var allChecks = []CheckID{Reachable, NetworkPolicy, Authentication, Role, Schema, Privileges, Tables, Warehouse}
 
 // Status is a check's outcome.
 type Status string
@@ -139,19 +141,6 @@ func Check(ctx context.Context, target Target) Report {
 	}
 	report.add(Role, Pass, "The user has the role %s.", account.Role)
 
-	if _, err := conn.ExecContext(ctx, "USE WAREHOUSE "+Identifier(account.Warehouse)); err != nil {
-		report.fail(Warehouse, "The role %s may not use the warehouse %s, or there is none of that name: run the setup SQL, which grants it (%s).", account.Role, account.Warehouse, reason(err))
-		return report
-	}
-	// A query that reads a table, which only a running warehouse answers;
-	// Snowflake reuses no result of a query that calls RANDOM.
-	var count int
-	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 10)) WHERE RANDOM() IS NOT NULL").Scan(&count); err != nil {
-		report.fail(Warehouse, "The warehouse %s does not run queries, as when a resource monitor has suspended it (%s).", account.Warehouse, reason(err))
-		return report
-	}
-	report.add(Warehouse, Pass, "The warehouse %s runs queries.", account.Warehouse)
-
 	schema := place.schema()
 	if _, err := conn.ExecContext(ctx, "USE SCHEMA "+schema); err != nil {
 		report.fail(Schema, "The role %s may not use the schema %s.%s, or there is none of that name: run the setup SQL, which creates it and grants it (%s).", account.Role, account.Database, account.Schema, reason(err))
@@ -191,8 +180,27 @@ func Check(ctx context.Context, target Target) Report {
 		return report
 	}
 	report.add(Tables, Pass, "No table the role sees of another role takes the names of the destination's tables.")
+
+	if _, err := conn.ExecContext(ctx, "USE WAREHOUSE "+Identifier(account.Warehouse)); err != nil {
+		report.fail(Warehouse, "The role %s may not use the warehouse %s, or there is none of that name: run the setup SQL, which grants it (%s).", account.Role, account.Warehouse, reason(err))
+		return report
+	}
+	// A query that reads a table, which only a running warehouse answers;
+	// Snowflake reuses no result of a query that calls RANDOM.
+	var count int
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 10)) WHERE RANDOM() IS NOT NULL").Scan(&count); err != nil {
+		report.fail(Warehouse, "The warehouse %s does not run queries, as when a resource monitor has suspended it (%s).", account.Warehouse, reason(err))
+		return report
+	}
+	report.add(Warehouse, Pass, "The warehouse %s runs queries.", account.Warehouse)
 	return report
 }
+
+// Checker runs the checks, for the controller, which tests give another.
+type Checker struct{}
+
+// Check runs Check.
+func (Checker) Check(ctx context.Context, target Target) Report { return Check(ctx, target) }
 
 // TakenByAnotherRole reports whether creating a warehouse table failed as a
 // table of its name exists that the destination's role may not see: Snowflake

@@ -1,0 +1,314 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// The ways a SnowflakeDestination lands a deleted row.
+const (
+	// DeletesMark keeps the row, with its last values, marked
+	// _CHANGEPORT_DELETED = TRUE, so that a change older than the delete
+	// cannot bring it back (docs/snowflake.md, Deletes).
+	DeletesMark = "Mark"
+)
+
+// The phases of a SnowflakeDestination.
+const (
+	// DestinationPhaseLoading: the first rows of some tables are landing,
+	// while the others merge their changes.
+	DestinationPhaseLoading = "Loading"
+	// DestinationPhaseMerging: every table merges its changes, at the
+	// destination's pace.
+	DestinationPhaseMerging = "Merging"
+)
+
+// The states of a SnowflakeDestination's table. The destination controller
+// sets Pending and Refused, and the sink the rest.
+const (
+	// TablePending: the table waits for the checks and the sink.
+	TablePending = "Pending"
+	// TableRefused: the table cannot land, as its message says, such as
+	// when another table of the destination would share its warehouse
+	// table; the sink leaves it alone.
+	TableRefused = "Refused"
+	// TableCreating: the sink is creating the warehouse table.
+	TableCreating = "Creating"
+	// TableLoading: the table's first rows are landing.
+	TableLoading = "Loading"
+	// TableMerging: the table merges its changes.
+	TableMerging = "Merging"
+	// TableStopped: the sink stopped the table, as its message says, such
+	// as when its changes fell behind the topic's retention.
+	TableStopped = "Stopped"
+)
+
+// ConditionChecked is True when the destination's checks of the customer's
+// Snowflake account passed (docs/snowflake.md, The console's checks).
+const ConditionChecked = "Checked"
+
+// The reasons of a SnowflakeDestination's Checked condition.
+const (
+	// DestinationReasonChecking: the checks have not run yet.
+	DestinationReasonChecking = "Checking"
+	// DestinationReasonPassed: every check passed.
+	DestinationReasonPassed = "Passed"
+	// DestinationReasonChecksFailed: a check failed; the message is its.
+	DestinationReasonChecksFailed = "ChecksFailed"
+)
+
+// The reasons of a SnowflakeDestination's Ready condition.
+const (
+	// DestinationReasonWaitingForSource: the source the destination reads
+	// does not exist.
+	DestinationReasonWaitingForSource = "WaitingForSource"
+	// DestinationReasonRefused: the destination breaks a guardrail, as its
+	// message says, such as another destination delivering into its schema.
+	DestinationReasonRefused = "Refused"
+	// DestinationReasonNotChecked: the checks have not passed; Checked says
+	// why.
+	DestinationReasonNotChecked = "NotChecked"
+	// DestinationReasonStarting: the sink has not started the tables yet.
+	DestinationReasonStarting = "Starting"
+	// DestinationReasonLoading: the first rows of some tables are landing.
+	// Ready is True.
+	DestinationReasonLoading = "Loading"
+	// DestinationReasonMerging: every table merges its changes. Ready is
+	// True.
+	DestinationReasonMerging = "Merging"
+	// DestinationReasonStopped: the destination is stopped.
+	DestinationReasonStopped = "Stopped"
+	// DestinationReasonTablesStopped: no table lands; each table's message
+	// says why.
+	DestinationReasonTablesStopped = "TablesStopped"
+)
+
+// CheckRequestAnnotation asks the destination controller to run the
+// destination's checks again, such as once the customer has run the setup
+// SQL. Its value is the request's time, which status.checks.requestedAt
+// then answers.
+const CheckRequestAnnotation = "changeport.io/check-requested"
+
+// SnowflakeKeySecretPrefix starts the name of the Secret that holds a
+// destination's private key, SnowflakeKeySecretPrefix + <destination>.
+// The destination controller generates the key, and only it and the sink
+// read the Secret.
+const SnowflakeKeySecretPrefix = "changeport-snowflake-key-"
+
+// SnowflakeKeySecretType is the type of a destination's key Secret.
+const SnowflakeKeySecretType = "changeport.io/snowflake-key"
+
+// SnowflakePrivateKeyKey is the key of the private key, in PKCS#8 PEM, in a
+// destination's key Secret.
+const SnowflakePrivateKeyKey = "private-key.pem"
+
+// SnowflakeDestinationSpec is where in a customer's Snowflake account the
+// tables of one of their Postgres sources land.
+type SnowflakeDestinationSpec struct {
+	// ID makes the names the destination leaves in the customer's account
+	// unique to it: its user, role and network policy are
+	// CHANGEPORT_<NAME>_<ID>, and its offsets table
+	// _CHANGEPORT_OFFSETS_<NAME>_<ID>. The console chooses it, and it
+	// cannot change.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]{6}$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the ID cannot change"
+	ID string `json:"id"`
+
+	// Source is the PostgresSource in the destination's namespace whose
+	// tables it delivers. It cannot change.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the source cannot change"
+	Source string `json:"source"`
+
+	// Account is the Snowflake account's identifier, ORGANIZATION-ACCOUNT,
+	// as snowflake.NormalizeAccount writes it. It cannot change: the
+	// destination's offsets are in the account.
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:Pattern=`^[A-Z0-9]+-[A-Z0-9_]+$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the account cannot change"
+	Account string `json:"account"`
+
+	// Database is the database the tables land in, as snowflake.ObjectName
+	// writes it. It cannot change.
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:Pattern=`^[A-Z_][A-Z0-9_$]*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the database cannot change"
+	Database string `json:"database"`
+
+	// Schema is the schema the tables land in, as snowflake.ObjectName
+	// writes it. It cannot change: the destination's offsets table is in it.
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:Pattern=`^[A-Z_][A-Z0-9_$]*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the schema cannot change"
+	Schema string `json:"schema"`
+
+	// Warehouse is the warehouse that loads and merges the tables, as
+	// snowflake.ObjectName writes it.
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:Pattern=`^[A-Z_][A-Z0-9_$]*$`
+	Warehouse string `json:"warehouse"`
+
+	// Tables are the source's tables the destination delivers, each into
+	// a warehouse table of its own.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=200
+	// +listType=map
+	// +listMapKey=schema
+	// +listMapKey=name
+	Tables []PostgresTable `json:"tables"`
+
+	// Deletes is how a deleted row lands: Mark keeps it, marked deleted.
+	// +kubebuilder:validation:Enum=Mark
+	// +kubebuilder:default=Mark
+	// +optional
+	Deletes string `json:"deletes,omitempty"`
+
+	// IntervalSeconds is how often the tables catch up, one of the paces
+	// from a minute to a day, which decide the warehouse's credits
+	// (docs/snowflake.md, Cost).
+	// +kubebuilder:validation:Enum=60;300;900;3600;21600;86400
+	// +kubebuilder:default=900
+	// +optional
+	IntervalSeconds int32 `json:"intervalSeconds,omitempty"`
+
+	// State is Running, or Stopped to pause the destination: its tables and
+	// offsets stay, and it catches up when it runs again, while the source's
+	// topics still hold its changes.
+	// +kubebuilder:validation:Enum=Running;Stopped
+	// +kubebuilder:default=Running
+	// +optional
+	State string `json:"state,omitempty"`
+}
+
+// DestinationCheck is one check's outcome, as snowflake.Result.
+type DestinationCheck struct {
+	// Check names the check.
+	Check string `json:"check"`
+
+	// Status is pass, fail or skipped.
+	// +kubebuilder:validation:Enum=pass;fail;skipped
+	Status string `json:"status"`
+
+	// Message says what was found and, when the check failed, what to do.
+	Message string `json:"message"`
+}
+
+// DestinationChecks are the outcome of the destination's last checks.
+type DestinationChecks struct {
+	// Generation is the destination's generation the checks ran for.
+	Generation int64 `json:"generation"`
+
+	// RequestedAt is the value of CheckRequestAnnotation the checks answer.
+	// +optional
+	RequestedAt string `json:"requestedAt,omitempty"`
+
+	// CheckedAt is when they ran.
+	CheckedAt metav1.Time `json:"checkedAt"`
+
+	// FailingSince is when they first failed, while they fail.
+	// +optional
+	FailingSince *metav1.Time `json:"failingSince,omitempty"`
+
+	// Results are each check's outcome, in the order they ran.
+	// +optional
+	Results []DestinationCheck `json:"results,omitempty"`
+}
+
+// DestinationTableStatus is how far one of a destination's tables is.
+type DestinationTableStatus struct {
+	// Schema is the source table's schema.
+	Schema string `json:"schema"`
+
+	// Name is the source table's name.
+	Name string `json:"name"`
+
+	// WarehouseTable is the warehouse table it lands in, in the
+	// destination's schema.
+	// +optional
+	WarehouseTable string `json:"warehouseTable,omitempty"`
+
+	// State is Pending, Refused, Creating, Loading, Merging or Stopped.
+	// +kubebuilder:validation:Enum=Pending;Refused;Creating;Loading;Merging;Stopped
+	State string `json:"state"`
+
+	// RowsMerged is how many rows the table's changes have merged.
+	// +optional
+	RowsMerged int64 `json:"rowsMerged,omitempty"`
+
+	// LatestChangeAt is when the latest change merged committed in
+	// Postgres.
+	// +optional
+	LatestChangeAt *metav1.Time `json:"latestChangeAt,omitempty"`
+
+	// Message says why the table is refused or stopped.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// SnowflakeDestinationStatus is how far the destination is.
+type SnowflakeDestinationStatus struct {
+	// ObservedGeneration is the generation of the destination the status
+	// describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Phase is Pending, Loading, Merging, Stopped or Failed.
+	// +kubebuilder:validation:Enum=Pending;Loading;Merging;Stopped;Failed
+	// +optional
+	Phase string `json:"phase,omitempty"`
+
+	// PublicKey is the public half of the destination's key, as the setup
+	// SQL gives it to the user: the base64 of its DER.
+	// +optional
+	PublicKey string `json:"publicKey,omitempty"`
+
+	// Checks are the outcome of the destination's last checks.
+	// +optional
+	Checks *DestinationChecks `json:"checks,omitempty"`
+
+	// Tables is how far each table is.
+	// +listType=map
+	// +listMapKey=schema
+	// +listMapKey=name
+	// +optional
+	Tables []DestinationTableStatus `json:"tables,omitempty"`
+
+	// Conditions are Checked and Ready.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// SnowflakeDestination delivers tables of one of a customer's Postgres
+// sources into their Snowflake account, each merged by primary key into a
+// table of its own (docs/snowflake.md). It lives in the customer's
+// namespace, and its name follows the rules of snowflake.ValidateName.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=sfdest
+// +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.source`
+// +kubebuilder:printcolumn:name="Account",type=string,JSONPath=`.spec.account`
+// +kubebuilder:printcolumn:name="Schema",type=string,JSONPath=`.spec.schema`
+// +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.spec.state`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="the name is in the destination's Snowflake names: at most 40 lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit"
+type SnowflakeDestination struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   SnowflakeDestinationSpec   `json:"spec"`
+	Status SnowflakeDestinationStatus `json:"status,omitempty"`
+}
+
+// SnowflakeDestinationList is a list of SnowflakeDestinations.
+//
+// +kubebuilder:object:root=true
+type SnowflakeDestinationList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []SnowflakeDestination `json:"items"`
+}
