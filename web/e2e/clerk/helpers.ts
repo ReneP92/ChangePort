@@ -1,8 +1,104 @@
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { clerk } from "@clerk/testing/playwright";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Browser,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { env, kubectl, skipWelcome, type UserFixture } from "./fixtures";
+
+/** A user signed in, in a browser context of their own. */
+export interface SignedIn {
+  /** A session token as the web app sends it, fresh: one lasts a minute. */
+  token(): Promise<string>;
+  close(): Promise<void>;
+}
+
+/** Signs user in, in a browser context of their own, which stays open. */
+export async function signedIn(browser: Browser, user: UserFixture): Promise<SignedIn> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await skipWelcome(page);
+  await page.goto("/");
+  await clerk.signIn({ page, emailAddress: user.email });
+  await page.goto("/");
+  // The app has loaded the session once it shows the signed-in sidebar.
+  await expect(page.getByRole("button", { name: "Workspace menu" })).toBeVisible();
+  return {
+    async token() {
+      const token = await page.evaluate(async () => {
+        const window = globalThis as unknown as {
+          Clerk: { session: { getToken(): Promise<string | null> } | null };
+        };
+        return (await window.Clerk.session?.getToken()) ?? null;
+      });
+      if (!token) {
+        throw new Error(`${user.email} has no session token`);
+      }
+      return token;
+    },
+    close: () => context.close(),
+  };
+}
+
+/**
+ * Signs user in, in a browser context of their own, and returns their session
+ * token as the web app sends it, which lasts a minute.
+ */
+export async function sessionToken(browser: Browser, user: UserFixture): Promise<string> {
+  const session = await signedIn(browser, user);
+  try {
+    return await session.token();
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * Calls the console's API as a user, with their token or a fresh one of
+ * theirs, returning the status and the body.
+ */
+export async function callAPI(
+  request: APIRequestContext,
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  path: string,
+  user: string | SignedIn,
+  body?: unknown,
+): Promise<{ status: number; body: unknown }> {
+  const token = typeof user === "string" ? user : await user.token();
+  const response = await request.fetch(path, {
+    method,
+    headers: { Authorization: `Bearer ${token}` },
+    data: body,
+  });
+  const text = await response.text();
+  return { status: response.status(), body: text ? (JSON.parse(text) as unknown) : {} };
+}
+
+/**
+ * Runs SQL on the Snowflake test account as its test user (cmd/snowflakesql,
+ * README.md, Snowflake), each statement ending with a semicolon at the end
+ * of a line, and returns the last one's rows.
+ */
+export function snowflake(sql: string): string {
+  return execFileSync("go", ["run", "./cmd/snowflakesql", "-step", "run"], {
+    cwd: path.join(import.meta.dirname, "..", "..", ".."),
+    input: sql,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "inherit"],
+  }).trim();
+}
+
+/** Whether the Snowflake test account is available to this run. */
+export const snowflakeAvailable = [
+  "SNOWFLAKE_ACCOUNT",
+  "SNOWFLAKE_TEST_USER",
+  "SNOWFLAKE_TEST_PRIVATE_KEY",
+].every((name) => !!process.env[name]);
 
 /** Signs user in and opens the overview of their ready cluster. */
 export async function openOverview(page: Page, user: UserFixture): Promise<void> {

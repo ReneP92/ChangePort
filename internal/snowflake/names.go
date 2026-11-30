@@ -127,6 +127,8 @@ func NormalizeAccount(input string) (string, error) {
 	switch {
 	case account == "":
 		return "", errors.New("enter the account identifier")
+	case len(account) > maxIdentifierLength:
+		return "", fmt.Errorf("use at most %d characters", maxIdentifierLength)
 	case !accountIdentifier.MatchString(account):
 		return "", errors.New("enter the account identifier as ORGANIZATION-ACCOUNT, as Snowsight shows it under your account's details; an account locator, such as XY12345.us-east-1, does not work")
 	}

@@ -19,8 +19,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rsa"
-	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -74,7 +72,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var script snowflake.Script
 	switch *step {
 	case "setup":
-		key, err := parsePublicKey(*publicKey)
+		key, err := snowflake.ParsePublicKey(*publicKey)
 		if err != nil {
 			return err
 		}
@@ -96,24 +94,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	_, err = io.WriteString(stdout, script.SQL)
 	return err
-}
-
-// parsePublicKey reads the public half of a key as a destination's status
-// holds it: base64 DER, as snowflake.PublicKey writes it.
-func parsePublicKey(value string) (*rsa.PublicKey, error) {
-	der, err := base64.StdEncoding.DecodeString(value)
-	if err != nil {
-		return nil, fmt.Errorf("-public-key is not base64: %w", err)
-	}
-	key, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return nil, fmt.Errorf("-public-key: %w", err)
-	}
-	rsaKey, ok := key.(*rsa.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("-public-key is a %T, not an RSA key", key)
-	}
-	return rsaKey, nil
 }
 
 // runSQL runs each statement of in as the test user and prints the last

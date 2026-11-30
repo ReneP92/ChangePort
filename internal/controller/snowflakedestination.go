@@ -137,6 +137,15 @@ func (r *SnowflakeDestinationReconciler) reconcile(ctx context.Context, req ctrl
 		status.Checks = nil
 	}
 	status.PublicKey = public
+	if destination.Status.PublicKey != public {
+		// The console shows the setup SQL, which holds the key, as soon as
+		// the destination is created: the key is written before the checks,
+		// which take up to minutes against a slow or mistyped account.
+		destination.Status.PublicKey, destination.Status.Checks = public, status.Checks
+		if err := r.Client.Status().Update(ctx, &destination); err != nil {
+			return ctrl.Result{}, fmt.Errorf("write the public key: %w", err)
+		}
+	}
 
 	source, missing, err := r.source(ctx, &destination)
 	if err != nil {

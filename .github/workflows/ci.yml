@@ -351,12 +351,19 @@ jobs:
     steps:
       - id: clerk
         name: Check for the Clerk test instance
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
+          SNOWFLAKE_TEST_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_TEST_PRIVATE_KEY }}
         run: |
           if [ -z "$CLERK_SECRET_KEY" ] || [ -z "$CLERK_PUBLISHABLE_KEY" ] || [ -z "$CHANGEPORT_STAFF_ORG_ID" ]; then
             echo "::notice title=Console end to end skipped::The Clerk test instance is not available to this run, so the signed-in console tests did not run."
             echo "available=false" >> "$GITHUB_OUTPUT"
           else
             echo "available=true" >> "$GITHUB_OUTPUT"
+            if [ -z "$SNOWFLAKE_ACCOUNT" ] || [ -z "$SNOWFLAKE_TEST_USER" ] || [ -z "$SNOWFLAKE_TEST_PRIVATE_KEY" ]; then
+              echo "::notice title=Snowflake destinations skipped::The Snowflake test account is not available to this run, so the console's destination tests skip."
+            fi
           fi
       - if: steps.clerk.outputs.available == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -400,8 +407,14 @@ jobs:
         run: just dev-up
         env:
           DEMO_CUSTOMER: ""
+      # The destinations' tests land a source in the Snowflake test account,
+      # and skip without it.
       - if: steps.clerk.outputs.available == 'true'
         run: just ui-e2e --shard=${{ matrix.shard }}
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
+          SNOWFLAKE_TEST_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_TEST_PRIVATE_KEY }}
       - name: Collect diagnostics
         if: failure() && steps.clerk.outputs.available == 'true'
         run: hack/diagnostics.sh diagnostics

@@ -35,6 +35,12 @@ CLERK_SECRET_KEY=$(dotenv_value CLERK_SECRET_KEY)
 CHANGEPORT_STAFF_ORG_ID=$(dotenv_value CHANGEPORT_STAFF_ORG_ID)
 [[ -n $CLERK_SECRET_KEY && -n $CHANGEPORT_STAFF_ORG_ID ]] || die ".env lacks the Clerk secret key or the staff organization ID"
 export CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY CHANGEPORT_STAFF_ORG_ID
+# The Snowflake test account, for the destinations' tests, which skip
+# without it (README.md, Snowflake).
+for name in SNOWFLAKE_ACCOUNT SNOWFLAKE_TEST_USER SNOWFLAKE_TEST_PRIVATE_KEY; do
+  value=${!name:-$(dotenv_value "$name")}
+  [[ -z $value ]] || export "$name=$value"
+done
 # The tests create and delete customers with the pinned kubectl.
 export KUBECTL=$KUBECTL_BIN KUBE_CONTEXT
 export PLAYWRIGHT_BASE_URL="http://localhost:$CONSOLE_PORT"

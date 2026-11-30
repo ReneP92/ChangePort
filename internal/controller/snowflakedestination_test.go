@@ -26,10 +26,15 @@ import (
 type fakeWarehouses struct {
 	failing snowflake.CheckID
 	targets []snowflake.Target
+	// checking runs as each check starts.
+	checking func()
 }
 
 func (f *fakeWarehouses) Check(_ context.Context, target snowflake.Target) snowflake.Report {
 	f.targets = append(f.targets, target)
+	if f.checking != nil {
+		f.checking()
+	}
 	var report snowflake.Report
 	failed := false
 	for _, check := range []snowflake.CheckID{
@@ -718,5 +723,30 @@ func TestDestinationOfASourceBeingDeleted(t *testing.T) {
 	}
 	if got.Status.Tables[2].State != v1alpha1.TableRefused {
 		t.Errorf("a table the source does not sync while it is deleted: %+v", got.Status.Tables[2])
+	}
+}
+
+// The console shows the setup SQL, which holds the key, before the checks,
+// which may take minutes, have run: the key is in the status as they start.
+func TestTheKeyIsInTheStatusBeforeTheChecks(t *testing.T) {
+	d := newDestinationTest(t, newDestination(), destinationSource())
+	var seen []string
+	d.warehouses.checking = func() { seen = append(seen, d.get(destinationName).Status.PublicKey) }
+	d.reconcile(destinationName)
+	if want := d.get(destinationName).Status.PublicKey; len(seen) != 1 || want == "" || seen[0] != want {
+		t.Errorf("the key as the checks started %q, want %q", seen, want)
+	}
+	// A new key is too, and the old key's checks are gone.
+	if err := d.client.Delete(t.Context(), d.keySecret()); err != nil {
+		t.Fatal(err)
+	}
+	var checks []*v1alpha1.DestinationChecks
+	d.warehouses.checking = func() {
+		destination := d.get(destinationName)
+		seen, checks = append(seen, destination.Status.PublicKey), append(checks, destination.Status.Checks)
+	}
+	d.reconcile(destinationName)
+	if want := d.get(destinationName).Status.PublicKey; len(seen) != 2 || seen[1] != want || seen[0] == want || checks[0] != nil {
+		t.Errorf("the keys as the checks started %q, with checks %+v; want the new key %q, without the old checks", seen, checks, want)
 	}
 }

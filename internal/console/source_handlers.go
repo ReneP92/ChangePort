@@ -628,9 +628,11 @@ func toSpecTables(tables []cdc.Table) []v1alpha1.PostgresTable {
 	return out
 }
 
-func specTables(source *v1alpha1.PostgresSource) []cdc.Table {
-	out := make([]cdc.Table, len(source.Spec.Tables))
-	for i, t := range source.Spec.Tables {
+func specTables(source *v1alpha1.PostgresSource) []cdc.Table { return cdcTables(source.Spec.Tables) }
+
+func cdcTables(tables []v1alpha1.PostgresTable) []cdc.Table {
+	out := make([]cdc.Table, len(tables))
+	for i, t := range tables {
 		out[i] = cdc.Table{Schema: t.Schema, Name: t.Name}
 	}
 	return out

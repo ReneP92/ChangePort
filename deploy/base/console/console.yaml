@@ -23,6 +23,12 @@ rules:
   - apiGroups: [changeport.io]
     resources: [postgressources]
     verbs: [get, list, create, update, patch, delete]
+  # Customers' Snowflake destinations, in their namespaces; their key
+  # Secrets are the destination controller's, which the console never
+  # reads (deploy/base/console/write-once-secrets.yaml).
+  - apiGroups: [changeport.io]
+    resources: [snowflakedestinations]
+    verbs: [get, list, create, update, patch, delete]
   # Customers' alert settings (docs/alerts.md), in their namespaces.
   - apiGroups: [changeport.io]
     resources: [alertsettings]
@@ -88,10 +94,11 @@ spec:
               value: ""
             - name: CHANGEPORT_METRICS_URL
               value: http://victoria-metrics.metrics.svc:8428
-            # The addresses customers' databases see Changeport connect
-            # from, which they allowlist: the NAT gateways' (Terraform's
-            # nat_public_ips), which hack/platform-apply.sh writes into the
-            # ConfigMap changeport-egress. None on kind.
+            # The addresses customers' databases and Snowflake accounts see
+            # Changeport connect from, which they allowlist: the NAT
+            # gateways' (Terraform's nat_public_ips), which
+            # hack/platform-apply.sh writes into the ConfigMap
+            # changeport-egress; on kind, the machine's public address.
             - name: CHANGEPORT_EGRESS_IPS
               valueFrom:
                 configMapKeyRef: { name: changeport-egress, key: addresses, optional: true }

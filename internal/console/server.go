@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"path"
 	"regexp"
 	"slices"
@@ -121,6 +122,9 @@ type Server struct {
 	metrics       Metrics
 	sources       Sources
 	databases     Databases
+	destinations  Destinations
+	// keyWait is how long creating a destination waits for its key.
+	keyWait       time.Duration
 	alerts        Alerts
 	alertSettings AlertSettingsStore
 	receivers     Receivers
@@ -144,8 +148,11 @@ type Server struct {
 	// egress are the addresses Changeport connects to customers' databases
 	// from, which they allowlist.
 	egress []string
-	ui     fs.FS
-	logger *slog.Logger
+	// egressNetworks are the egress addresses as a destination's network
+	// policy allows them, none if they are not all IPv4 addresses.
+	egressNetworks []netip.Prefix
+	ui             fs.FS
+	logger         *slog.Logger
 	// producerMemory keeps the producers of each customer as the
 	// diagnoses last saw them.
 	producerMemory *producerMemory
@@ -176,6 +183,11 @@ type Options struct {
 	// checks their databases.
 	Sources   Sources
 	Databases Databases
+	// Destinations keeps the customers' Snowflake destinations, and
+	// KeyWait is how long creating one waits for the destination
+	// controller to generate its key; the default is 10 seconds.
+	Destinations Destinations
+	KeyWait      time.Duration
 	// Alerts reads the customers' active alerts, AlertSettings keeps their
 	// settings, and Receivers checks where they send them.
 	Alerts        Alerts
@@ -222,6 +234,8 @@ func New(config Config, options Options) (*Server, error) {
 		metrics:        options.Metrics,
 		sources:        options.Sources,
 		databases:      options.Databases,
+		destinations:   options.Destinations,
+		keyWait:        options.KeyWait,
 		alerts:         options.Alerts,
 		alertSettings:  options.AlertSettings,
 		receivers:      options.Receivers,
@@ -239,6 +253,15 @@ func New(config Config, options Options) (*Server, error) {
 		egress:         options.EgressAddresses,
 		ui:             options.UI,
 		logger:         options.Logger,
+	}
+	networks, err := egressPrefixes(s.egress)
+	switch {
+	case err != nil:
+		s.logger.Error("the console's egress addresses are not addresses, so destinations get no setup SQL", "egress", s.egress, "error", err.Error())
+	case len(networks) == 0:
+		s.logger.Warn("the console has no egress addresses, so destinations get no setup SQL")
+	default:
+		s.egressNetworks = networks
 	}
 	if missing := config.missing(); len(missing) > 0 {
 		s.logger.Warn("the console is not configured and refuses every API call", "missing", strings.Join(missing, ", "))

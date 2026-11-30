@@ -154,6 +154,7 @@ func run(ctx context.Context, args []string) error {
 		Metrics:       metricsClient,
 		Sources:       console.KubeSources{Client: kube},
 		Databases:     cdc.Checker{Guard: cdc.Guard{AllowPrivate: *allowPrivateDatabases}},
+		Destinations:  console.KubeDestinations{Client: kube},
 		Alerts: console.AlertmanagerAlerts{
 			URL: *alertmanagerURL, HTTP: &http.Client{Timeout: 10 * time.Second},
 		},

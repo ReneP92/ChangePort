@@ -88,6 +88,24 @@ func PublicKey(key *rsa.PublicKey) (string, error) {
 	return base64.StdEncoding.EncodeToString(der), nil
 }
 
+// ParsePublicKey reads a public key as PublicKey writes it, such as from a
+// destination's status.
+func ParsePublicKey(value string) (*rsa.PublicKey, error) {
+	der, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, fmt.Errorf("the public key is not base64: %w", err)
+	}
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("parse the public key: %w", err)
+	}
+	rsaKey, ok := key.(*rsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("the public key is a %T, not an RSA key", key)
+	}
+	return rsaKey, nil
+}
+
 // ParsePrivateKey reads an unencrypted RSA key in PKCS#8 PEM, as
 // `openssl pkcs8 -topk8 -nocrypt` writes it.
 func ParsePrivateKey(data []byte) (*rsa.PrivateKey, error) {
