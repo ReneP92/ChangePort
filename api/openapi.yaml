@@ -675,6 +675,204 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/NotConfigured"
+  /api/customer/destination-options:
+    get:
+      operationId: getDestinationOptions
+      summary: What a new Snowflake destination may be, and where Changeport signs in from
+      responses:
+        "200":
+          description: The options
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationOptions"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /api/customer/destination-tables:
+    get:
+      operationId: listDestinationTables
+      summary: The tables of a source a destination may deliver, each with its warehouse table
+      parameters:
+        - name: source
+          in: query
+          required: true
+          description: The source whose tables to list
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The source's tables, in its order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationTableList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /api/customer/destinations:
+    get:
+      operationId: listDestinations
+      summary: The customer's Snowflake destinations
+      responses:
+        "200":
+          description: The destinations, by name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+    post:
+      operationId: createDestination
+      summary: Creates a destination, with its key and the setup SQL that lets it in; for organization admins
+      description: |
+        The destination controller generates the destination's key in the
+        cluster. The answer waits a few seconds for its public half, so that
+        it holds the setup SQL; should the key take longer, the destination
+        has it shortly after.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewDestination"
+      responses:
+        "201":
+          description: The destination is created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /api/customer/destinations/{destination}:
+    parameters:
+      - $ref: "#/components/parameters/DestinationName"
+    get:
+      operationId: getDestination
+      summary: A destination, with its checks, its setup SQL and each table's progress
+      responses:
+        "200":
+          description: The destination
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+    patch:
+      operationId: changeDestination
+      summary: Changes a destination's tables, warehouse, pace or state, for organization admins
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DestinationChange"
+      responses:
+        "200":
+          description: The destination as changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+    delete:
+      operationId: deleteDestination
+      summary: Deletes a destination, leaving its warehouse tables; for organization admins
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The destination's name, typed again
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The destination is deleted, with the SQL that removes what it left in the account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationDeleted"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /api/customer/destinations/{destination}/checks:
+    parameters:
+      - $ref: "#/components/parameters/DestinationName"
+    post:
+      operationId: checkDestination
+      summary: Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
+      responses:
+        "202":
+          description: The destination, whose checks answer the request once checking is false
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
   /api/customer/alerts:
     get:
       operationId: listAlerts
@@ -1749,6 +1947,15 @@ components:
         type: string
         pattern: "^[a-z]([-a-z0-9]*[a-z0-9])?$"
         maxLength: 40
+    DestinationName:
+      name: destination
+      in: path
+      required: true
+      description: The destination's name, which its Snowflake user's name holds
+      schema:
+        type: string
+        pattern: "^[a-z]([-a-z0-9]*[a-z0-9])?$"
+        maxLength: 40
     TrialRequestID:
       name: trialRequestID
       in: path
@@ -2573,6 +2780,235 @@ components:
           format: date-time
         deleting:
           type: boolean
+    Pace:
+      type: object
+      required: [intervalSeconds, label, creditsPerMonth]
+      properties:
+        intervalSeconds:
+          type: integer
+          format: int32
+        label:
+          type: string
+          description: How often the tables catch up, such as "Every 15 minutes"
+        creditsPerMonth:
+          type: number
+          description: About how many credits an extra-small warehouse of Changeport's own uses a month at the pace, for a destination of a few tables
+    DestinationOptions:
+      type: object
+      required: [paces, defaultIntervalSeconds, maxTables, maxNameLength, egressAddresses]
+      properties:
+        paces:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pace"
+        defaultIntervalSeconds:
+          type: integer
+          format: int32
+        maxTables:
+          type: integer
+        maxNameLength:
+          type: integer
+        egressAddresses:
+          type: array
+          description: The addresses Changeport signs in to Snowflake from, which the destination's network policy allows
+          items:
+            type: string
+    DestinationTable:
+      type: object
+      required: [schema, name, warehouseTable, available]
+      properties:
+        schema:
+          type: string
+        name:
+          type: string
+        warehouseTable:
+          type: string
+          description: The table it lands in, in the destination's schema
+        available:
+          type: boolean
+          description: Whether a destination may deliver it
+        reason:
+          type: string
+          description: Why it may not
+        sharesWarehouseTableWith:
+          type: array
+          description: The source's other tables that would land in the same warehouse table, such as auth.users and public.users; a destination delivers one of them
+          items:
+            type: string
+    DestinationTableList:
+      type: object
+      required: [tables]
+      properties:
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/DestinationTable"
+    NewDestination:
+      type: object
+      required: [name, source, account, database, schema, warehouse, tables]
+      properties:
+        name:
+          type: string
+        source:
+          type: string
+        account:
+          type: string
+          description: The account identifier, ORGANIZATION-ACCOUNT, or its URL
+        database:
+          type: string
+        schema:
+          type: string
+        warehouse:
+          type: string
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/TableRef"
+        intervalSeconds:
+          type: integer
+          format: int32
+          description: One of the paces; every 15 minutes if none
+    DestinationChange:
+      type: object
+      properties:
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/TableRef"
+        warehouse:
+          type: string
+        intervalSeconds:
+          type: integer
+          format: int32
+        state:
+          type: string
+          enum: [Running, Stopped]
+    DestinationTableStatus:
+      type: object
+      required: [schema, name, state, rowsMerged]
+      properties:
+        schema:
+          type: string
+        name:
+          type: string
+        warehouseTable:
+          type: string
+        state:
+          type: string
+          enum: [Pending, Refused, Creating, Loading, Merging, Stopped]
+        rowsMerged:
+          type: integer
+          format: int64
+        latestChangeAt:
+          type: string
+          format: date-time
+          description: When the latest change merged committed in Postgres
+        message:
+          type: string
+          description: Why the table is refused, waits or stopped
+    DestinationChecks:
+      type: object
+      required: [ok, checkedAt, results]
+      properties:
+        ok:
+          type: boolean
+          description: Whether every check passed, for the destination as it now is
+        checkedAt:
+          type: string
+          format: date-time
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/CheckResult"
+    DestinationSQL:
+      type: object
+      required: [steps, sql]
+      properties:
+        steps:
+          type: array
+          description: What to do outside SQL, before the SQL
+          items:
+            type: string
+        sql:
+          type: string
+          description: The SQL to run in a Snowsight worksheet
+    Destination:
+      type: object
+      required: [name, id, source, account, database, schema, warehouse, user, role, tables, deletes, intervalSeconds, state, phase, ready, reason, message, checking, createdAt]
+      properties:
+        name:
+          type: string
+        id:
+          type: string
+        source:
+          type: string
+        account:
+          type: string
+        database:
+          type: string
+        schema:
+          type: string
+        warehouse:
+          type: string
+        user:
+          type: string
+          description: The service user Changeport signs in as; its role and network policy share its name
+        role:
+          type: string
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/DestinationTableStatus"
+        deletes:
+          type: string
+          enum: [Mark]
+        intervalSeconds:
+          type: integer
+          format: int32
+        state:
+          type: string
+          enum: [Running, Stopped]
+        phase:
+          type: string
+          description: Pending, Loading, Merging, Stopped or Failed
+        ready:
+          type: boolean
+        reason:
+          type: string
+        message:
+          type: string
+        checks:
+          $ref: "#/components/schemas/DestinationChecks"
+        checking:
+          type: boolean
+          description: Whether the checks are due to run, as the console asked or the destination changed since they last ran; a stopped destination is not checked
+        publicKey:
+          type: string
+          description: The public half of the destination's key, which the setup SQL gives its user
+        setup:
+          $ref: "#/components/schemas/DestinationSQL"
+        setupMessage:
+          type: string
+          description: Why there is no setup SQL yet
+        createdAt:
+          type: string
+          format: date-time
+        deleting:
+          type: boolean
+    DestinationList:
+      type: object
+      required: [destinations]
+      properties:
+        destinations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Destination"
+    DestinationDeleted:
+      type: object
+      required: [cleanup]
+      properties:
+        cleanup:
+          $ref: "#/components/schemas/DestinationSQL"
     Alert:
       type: object
       required: [name, severity, summary, description, startsAt]

@@ -1,7 +1,7 @@
 import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
-import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { readFixtures, skipWelcome, type UserFixture } from "./fixtures";
-import { openWorkspaceMenu } from "./helpers";
+import { openWorkspaceMenu, sessionToken } from "./helpers";
 
 // Signed in as this run's test users (clerk.setup.ts), against the console on
 // kind with a real Clerk development instance. Customers are looked for by
@@ -23,32 +23,6 @@ async function signIn(page: Page, user: UserFixture): Promise<void> {
   await page.goto("/");
   await clerk.signIn({ page, emailAddress: user.email });
   await page.goto("/");
-}
-
-/**
- * Signs user in, in a browser context of their own, and returns their session
- * token as the web app sends it.
- */
-async function sessionToken(browser: Browser, user: UserFixture): Promise<string> {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await signIn(page, user);
-    // The app has loaded the session once it shows the signed-in sidebar.
-    await expect(page.getByRole("button", { name: "Workspace menu" })).toBeVisible();
-    const token = await page.evaluate(async () => {
-      const window = globalThis as unknown as {
-        Clerk: { session: { getToken(): Promise<string | null> } | null };
-      };
-      return (await window.Clerk.session?.getToken()) ?? null;
-    });
-    if (!token) {
-      throw new Error(`${user.email} has no session token`);
-    }
-    return token;
-  } finally {
-    await context.close();
-  }
 }
 
 /** Calls the console's API with token, returning the status and body. */

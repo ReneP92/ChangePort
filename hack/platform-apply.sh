@@ -38,13 +38,23 @@ wait_for_deployments() {
   done < <(kubectl get deployments -A -l changeport.io/platform -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')
 }
 
-# The addresses Changeport connects to customers' databases from, which the
-# console shows them to allowlist: the NAT gateways' public addresses, from
-# Terraform. The console reads them when it starts.
+# The addresses Changeport connects to customers' databases and Snowflake
+# accounts from, which the console shows them to allowlist: the NAT
+# gateways' public addresses, from Terraform. kind connects through this
+# machine's NAT, from its public address, which a destination's network
+# policy on kind then allows. The console reads them when it starts.
 egress_changed=false
 if [[ $env != kind ]]; then
   addresses=$(terraform -chdir="terraform/environments/$env" output -json nat_public_ips | tr -d '[]" \n')
   [[ -n $addresses ]] || die "Terraform has no nat_public_ips for $env; apply terraform/environments/$env first"
+else
+  addresses=$(curl -4 -fsS --max-time 10 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]' || true)
+  if [[ ! $addresses =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    log "Found no public address of this machine, so the console on kind gives no Snowflake setup SQL"
+    addresses=""
+  fi
+fi
+if [[ -n $addresses ]]; then
   current=$(kubectl -n changeport get configmap changeport-egress -o jsonpath='{.data.addresses}' 2>/dev/null || true)
   if [[ $current != "$addresses" ]]; then
     log "Egress addresses of $env: $addresses"

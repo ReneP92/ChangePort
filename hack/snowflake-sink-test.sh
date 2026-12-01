@@ -101,10 +101,10 @@ done
 [[ $(field postgressource "$source_name" .status.phase) == Streaming ]] ||
   die "source $source_name is not streaming after 10 minutes: $(field postgressource "$source_name" '.status.conditions[?(@.type=="Ready")].message')"
 
-# The console has no destinations yet: the platform makes it, as the
-# console will.
+# As the console's service account, as the console's API creates it
+# (web/e2e/clerk/destinations.spec.ts runs that API).
 log "Creating destination $destination of $source_name in schema $schema"
-kubectl create -f - >/dev/null <<DESTINATION
+kubectl create --as system:serviceaccount:changeport:changeport-console -f - >/dev/null <<DESTINATION
 apiVersion: changeport.io/v1alpha1
 kind: SnowflakeDestination
 metadata:

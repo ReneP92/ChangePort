@@ -483,6 +483,57 @@ cheaply.
 - **Their data:** the sink holds a batch only until it commits; nothing is
   kept outside the customer's Kafka and the customer's Snowflake.
 
+## The console's API
+
+The console's pages use these routes, under `/api/customer`
+(`api/openapi.yaml`, `internal/console/destination_handlers.go`), as they do
+a source's ([cdc.md](cdc.md#the-consoles-api)). Members of the customer's
+organization read destinations; only its admins change them, and each
+change is in the audit log.
+
+| Route | What it does |
+| --- | --- |
+| `GET destination-options` | The paces, each with the credits it uses a month, the default pace, the most tables, and the addresses Changeport signs in from |
+| `GET destination-tables?source={source}` | The table picker: each of the source's tables with its warehouse table, why it cannot land, such as a name of Changeport's, and the source's other tables that would land in the same warehouse table, of which a destination delivers one |
+| `GET`, `POST destinations` | Lists destinations, or creates one, with an ID the console chooses, and answers with its setup SQL |
+| `GET`, `PATCH destinations/{destination}` | A destination with its checks, its setup SQL and each table's progress; or changes its tables, warehouse, pace or state |
+| `DELETE destinations/{destination}?confirm={destination}` | Deletes a destination, with its name typed, and answers with its cleanup SQL |
+| `POST destinations/{destination}/checks` | Asks the destination controller to check the account again, once the customer has run the setup SQL |
+
+- **The key and the setup SQL:** the destination controller generates the
+  key in the cluster, and the console never sees its private half. The
+  controller writes the public half into the status before it runs the
+  first checks, which take up to two minutes against a slow or mistyped
+  account. Creating a destination waits up to 10 seconds for it, so that
+  the answer holds the setup SQL; a destination whose key comes later says
+  so, and has the SQL once it does. The SQL is the same each time the
+  destination is read, and running it again changes nothing, so a changed
+  warehouse needs only the SQL run again.
+- **The checks:** the console cannot sign in to the account, as only the
+  controller and the sink read the key. It asks the controller, through
+  the annotation `changeport.io/check-requested`, and a destination says
+  `checking` until checks have run for it as it is. A stopped destination
+  is not checked, as the warehouse's check resumes the warehouse, nor one
+  the controller refused or whose source is missing: asking for its checks
+  says why.
+- **Changes:** the controller and the sink write a destination's status as
+  its tables merge, which changes its version. A change names only the
+  fields it changes, so one that finds the destination changed meanwhile
+  is made again on the destination as it then is, up to five times.
+- **Validation:** the console refuses what the resource or the controller
+  would, with the same words: a name, account, database, schema or
+  warehouse Snowflake or Kubernetes would not take; a pace that is not one
+  of the paces; tables the source does not sync, twice, or whose warehouse
+  tables collide or are Changeport's; a destination of the source into a
+  schema an older one delivers it into; and a warehouse table another
+  destination into the schema has the stronger claim on, by the
+  controller's rules (see [Guardrails](#guardrails)). A destination or
+  table the controller refused claims nothing.
+- **Access:** the console's service account may read and change
+  `SnowflakeDestination` resources, but not their status, and neither read
+  nor create their key Secrets. `hack/console-access-test.sh` checks that
+  on kind.
+
 ## The console's checks
 
 Each with a plain-language reason when it fails (#221):

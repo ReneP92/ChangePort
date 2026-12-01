@@ -543,7 +543,8 @@ in the audit log.
   connects from: the NAT gateways' public addresses, Terraform's output
   `nat_public_ips`. `hack/platform-apply.sh` writes them into the ConfigMap
   `changeport-egress`, which the console reads as `CHANGEPORT_EGRESS_IPS`
-  when it starts. kind has none, and its console may check databases on
+  when it starts. On kind, it is the machine's public address, through
+  which kind's nodes connect, and its console may check databases on
   private addresses (`-allow-private-databases`), as its stand-in database
   is one.
 - **Adding tables:** the table picker of an existing source needs the

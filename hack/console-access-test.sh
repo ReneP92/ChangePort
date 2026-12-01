@@ -8,7 +8,8 @@
 # default or protect it, for its admins. It makes trial requests and decides
 # them through their status, but cannot change one. It manages Postgres
 # sources, and may create their write-once password Secrets; it manages
-# alert settings, and may create their receivers' write-once Secrets. The
+# alert settings, and may create their receivers' write-once Secrets. It
+# manages Snowflake destinations, but neither reads nor creates their keys. The
 # admission policy changeport-console-secrets holds both to their form; the
 # console may create no other Secret, and never read, change or delete one.
 # Over the internal mTLS listener, the console user may create, describe and
@@ -156,6 +157,21 @@ for refusal in "${refusals[@]:6}"; do
   [[ $answer == *"changeport-console-secrets"*"denied request"* ]] ||
     die "the admission policy let the console create $secret_namespace/$secret_name ($type, immutable $immutable, data $data): $answer"
 done
+
+log "Console service account's access to Snowflake destinations, but not their keys"
+for verb in get list create update patch delete; do
+  [[ $(can_i -n "$namespace" "$verb" snowflakedestinations) == yes ]] || die "the console may not $verb snowflakedestinations"
+done
+for denied in "get secret/changeport-snowflake-key-lake" "update snowflakedestinations --subresource=status"; do
+  # shellcheck disable=SC2086 # the words are separate arguments
+  [[ $(can_i -n "$namespace" $denied) == no ]] || die "the console may $denied"
+done
+# The console cannot plant a key of its own for a destination.
+key="{private-key.pem: $(printf 'not a key' | base64)}"
+answer=$(create_secret_as_console "$namespace" "changeport-snowflake-key-access-$run_id" changeport.io/snowflake-key true "$key")
+[[ $answer == *"changeport-console-secrets"*"denied request"* ]] ||
+  die "the admission policy let the console create a destination's key Secret: $answer"
+refusals+=("$namespace|changeport-snowflake-key-access-$run_id|changeport.io/snowflake-key|true|$key")
 log "The console may create only its password and receiver Secrets: ${#refusals[@]} other Secrets refused"
 
 log "Console Kafka user on the internal listener, from the changeport namespace"

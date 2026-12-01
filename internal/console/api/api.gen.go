@@ -139,6 +139,87 @@ func (e CustomerProfile) Valid() bool {
 	}
 }
 
+// Defines values for DestinationDeletes.
+const (
+	Mark DestinationDeletes = "Mark"
+)
+
+// Valid indicates whether the value is a known member of the DestinationDeletes enum.
+func (e DestinationDeletes) Valid() bool {
+	switch e {
+	case Mark:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DestinationState.
+const (
+	DestinationStateRunning DestinationState = "Running"
+	DestinationStateStopped DestinationState = "Stopped"
+)
+
+// Valid indicates whether the value is a known member of the DestinationState enum.
+func (e DestinationState) Valid() bool {
+	switch e {
+	case DestinationStateRunning:
+		return true
+	case DestinationStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DestinationChangeState.
+const (
+	DestinationChangeStateRunning DestinationChangeState = "Running"
+	DestinationChangeStateStopped DestinationChangeState = "Stopped"
+)
+
+// Valid indicates whether the value is a known member of the DestinationChangeState enum.
+func (e DestinationChangeState) Valid() bool {
+	switch e {
+	case DestinationChangeStateRunning:
+		return true
+	case DestinationChangeStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DestinationTableStatusState.
+const (
+	DestinationTableStatusStateCreating DestinationTableStatusState = "Creating"
+	DestinationTableStatusStateLoading  DestinationTableStatusState = "Loading"
+	DestinationTableStatusStateMerging  DestinationTableStatusState = "Merging"
+	DestinationTableStatusStatePending  DestinationTableStatusState = "Pending"
+	DestinationTableStatusStateRefused  DestinationTableStatusState = "Refused"
+	DestinationTableStatusStateStopped  DestinationTableStatusState = "Stopped"
+)
+
+// Valid indicates whether the value is a known member of the DestinationTableStatusState enum.
+func (e DestinationTableStatusState) Valid() bool {
+	switch e {
+	case DestinationTableStatusStateCreating:
+		return true
+	case DestinationTableStatusStateLoading:
+		return true
+	case DestinationTableStatusStateMerging:
+		return true
+	case DestinationTableStatusStatePending:
+		return true
+	case DestinationTableStatusStateRefused:
+		return true
+	case DestinationTableStatusStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DiagnosisSeverity.
 const (
 	Critical DiagnosisSeverity = "critical"
@@ -983,6 +1064,139 @@ type CustomerUsageList struct {
 	Customers []EnvironmentUsage `json:"customers"`
 }
 
+// Destination defines model for Destination.
+type Destination struct {
+	Account string `json:"account"`
+
+	// Checking Whether the checks are due to run, as the console asked or the destination changed since they last ran; a stopped destination is not checked
+	Checking        bool               `json:"checking"`
+	Checks          *DestinationChecks `json:"checks,omitempty"`
+	CreatedAt       time.Time          `json:"createdAt"`
+	Database        string             `json:"database"`
+	Deletes         DestinationDeletes `json:"deletes"`
+	Deleting        *bool              `json:"deleting,omitempty"`
+	Id              string             `json:"id"`
+	IntervalSeconds int32              `json:"intervalSeconds"`
+	Message         string             `json:"message"`
+	Name            string             `json:"name"`
+
+	// Phase Pending, Loading, Merging, Stopped or Failed
+	Phase string `json:"phase"`
+
+	// PublicKey The public half of the destination's key, which the setup SQL gives its user
+	PublicKey *string         `json:"publicKey,omitempty"`
+	Ready     bool            `json:"ready"`
+	Reason    string          `json:"reason"`
+	Role      string          `json:"role"`
+	Schema    string          `json:"schema"`
+	Setup     *DestinationSQL `json:"setup,omitempty"`
+
+	// SetupMessage Why there is no setup SQL yet
+	SetupMessage *string                  `json:"setupMessage,omitempty"`
+	Source       string                   `json:"source"`
+	State        DestinationState         `json:"state"`
+	Tables       []DestinationTableStatus `json:"tables"`
+
+	// User The service user Changeport signs in as; its role and network policy share its name
+	User      string `json:"user"`
+	Warehouse string `json:"warehouse"`
+}
+
+// DestinationDeletes defines model for Destination.Deletes.
+type DestinationDeletes string
+
+// DestinationState defines model for Destination.State.
+type DestinationState string
+
+// DestinationChange defines model for DestinationChange.
+type DestinationChange struct {
+	IntervalSeconds *int32                  `json:"intervalSeconds,omitempty"`
+	State           *DestinationChangeState `json:"state,omitempty"`
+	Tables          *[]TableRef             `json:"tables,omitempty"`
+	Warehouse       *string                 `json:"warehouse,omitempty"`
+}
+
+// DestinationChangeState defines model for DestinationChange.State.
+type DestinationChangeState string
+
+// DestinationChecks defines model for DestinationChecks.
+type DestinationChecks struct {
+	CheckedAt time.Time `json:"checkedAt"`
+
+	// Ok Whether every check passed, for the destination as it now is
+	Ok      bool          `json:"ok"`
+	Results []CheckResult `json:"results"`
+}
+
+// DestinationDeleted defines model for DestinationDeleted.
+type DestinationDeleted struct {
+	Cleanup DestinationSQL `json:"cleanup"`
+}
+
+// DestinationList defines model for DestinationList.
+type DestinationList struct {
+	Destinations []Destination `json:"destinations"`
+}
+
+// DestinationOptions defines model for DestinationOptions.
+type DestinationOptions struct {
+	DefaultIntervalSeconds int32 `json:"defaultIntervalSeconds"`
+
+	// EgressAddresses The addresses Changeport signs in to Snowflake from, which the destination's network policy allows
+	EgressAddresses []string `json:"egressAddresses"`
+	MaxNameLength   int      `json:"maxNameLength"`
+	MaxTables       int      `json:"maxTables"`
+	Paces           []Pace   `json:"paces"`
+}
+
+// DestinationSQL defines model for DestinationSQL.
+type DestinationSQL struct {
+	// Sql The SQL to run in a Snowsight worksheet
+	Sql string `json:"sql"`
+
+	// Steps What to do outside SQL, before the SQL
+	Steps []string `json:"steps"`
+}
+
+// DestinationTable defines model for DestinationTable.
+type DestinationTable struct {
+	// Available Whether a destination may deliver it
+	Available bool   `json:"available"`
+	Name      string `json:"name"`
+
+	// Reason Why it may not
+	Reason *string `json:"reason,omitempty"`
+	Schema string  `json:"schema"`
+
+	// SharesWarehouseTableWith The source's other tables that would land in the same warehouse table, such as auth.users and public.users; a destination delivers one of them
+	SharesWarehouseTableWith *[]string `json:"sharesWarehouseTableWith,omitempty"`
+
+	// WarehouseTable The table it lands in, in the destination's schema
+	WarehouseTable string `json:"warehouseTable"`
+}
+
+// DestinationTableList defines model for DestinationTableList.
+type DestinationTableList struct {
+	Tables []DestinationTable `json:"tables"`
+}
+
+// DestinationTableStatus defines model for DestinationTableStatus.
+type DestinationTableStatus struct {
+	// LatestChangeAt When the latest change merged committed in Postgres
+	LatestChangeAt *time.Time `json:"latestChangeAt,omitempty"`
+
+	// Message Why the table is refused, waits or stopped
+	Message        *string                     `json:"message,omitempty"`
+	Name           string                      `json:"name"`
+	RowsMerged     int64                       `json:"rowsMerged"`
+	Schema         string                      `json:"schema"`
+	State          DestinationTableStatusState `json:"state"`
+	WarehouseTable *string                     `json:"warehouseTable,omitempty"`
+}
+
+// DestinationTableStatusState defines model for DestinationTableStatus.State.
+type DestinationTableStatusState string
+
 // Diagnosis defines model for Diagnosis.
 type Diagnosis struct {
 	ClientId      *string `json:"clientId,omitempty"`
@@ -1245,6 +1459,21 @@ type NewCustomer struct {
 // NewCustomerProfile defines model for NewCustomer.Profile.
 type NewCustomerProfile string
 
+// NewDestination defines model for NewDestination.
+type NewDestination struct {
+	// Account The account identifier, ORGANIZATION-ACCOUNT, or its URL
+	Account  string `json:"account"`
+	Database string `json:"database"`
+
+	// IntervalSeconds One of the paces; every 15 minutes if none
+	IntervalSeconds *int32     `json:"intervalSeconds,omitempty"`
+	Name            string     `json:"name"`
+	Schema          string     `json:"schema"`
+	Source          string     `json:"source"`
+	Tables          []TableRef `json:"tables"`
+	Warehouse       string     `json:"warehouse"`
+}
+
 // NewEnvironment defines model for NewEnvironment.
 type NewEnvironment struct {
 	DeletionProtection bool `json:"deletionProtection"`
@@ -1320,6 +1549,16 @@ type OperatorAlert struct {
 	Severity string    `json:"severity"`
 	StartsAt time.Time `json:"startsAt"`
 	Summary  string    `json:"summary"`
+}
+
+// Pace defines model for Pace.
+type Pace struct {
+	// CreditsPerMonth About how many credits an extra-small warehouse of Changeport's own uses a month at the pace, for a destination of a few tables
+	CreditsPerMonth float32 `json:"creditsPerMonth"`
+	IntervalSeconds int32   `json:"intervalSeconds"`
+
+	// Label How often the tables catch up, such as "Every 15 minutes"
+	Label string `json:"label"`
 }
 
 // PartitionRange defines model for PartitionRange.
@@ -2061,6 +2300,9 @@ type ConsumerGroupName = string
 // CustomerID defines model for CustomerID.
 type CustomerID = string
 
+// DestinationName defines model for DestinationName.
+type DestinationName = string
+
 // Range defines model for Range.
 type Range = TimeRange
 
@@ -2101,6 +2343,18 @@ type Unauthorized = Problem
 type GetConsumerGroupLagParams struct {
 	// Range How far back to look, up to now
 	Range *Range `form:"range,omitempty" json:"range,omitempty"`
+}
+
+// ListDestinationTablesParams defines parameters for ListDestinationTables.
+type ListDestinationTablesParams struct {
+	// Source The source whose tables to list
+	Source string `form:"source" json:"source"`
+}
+
+// DeleteDestinationParams defines parameters for DeleteDestination.
+type DeleteDestinationParams struct {
+	// Confirm The destination's name, typed again
+	Confirm string `form:"confirm" json:"confirm"`
 }
 
 // ListEventsParams defines parameters for ListEvents.
@@ -2158,6 +2412,12 @@ type PreviewGroupPositionJSONRequestBody = PositionChange
 
 // ReplayGroupJSONRequestBody defines body for ReplayGroup for application/json ContentType.
 type ReplayGroupJSONRequestBody = PositionChange
+
+// CreateDestinationJSONRequestBody defines body for CreateDestination for application/json ContentType.
+type CreateDestinationJSONRequestBody = NewDestination
+
+// ChangeDestinationJSONRequestBody defines body for ChangeDestination for application/json ContentType.
+type ChangeDestinationJSONRequestBody = DestinationChange
 
 // CreateEnvironmentJSONRequestBody defines body for CreateEnvironment for application/json ContentType.
 type CreateEnvironmentJSONRequestBody = NewEnvironment
@@ -2263,6 +2523,30 @@ type ServerInterface interface {
 	// ReplayGroup Creates a new consumer group at a point in the history of the topics a group reads, so a service can read them again without moving the group, for organization admins; every replay is audited and recorded on the timeline
 	// (POST /api/customer/consumer-groups/{group}/replays)
 	ReplayGroup(w http.ResponseWriter, r *http.Request, group ConsumerGroupName)
+	// GetDestinationOptions What a new Snowflake destination may be, and where Changeport signs in from
+	// (GET /api/customer/destination-options)
+	GetDestinationOptions(w http.ResponseWriter, r *http.Request)
+	// ListDestinationTables The tables of a source a destination may deliver, each with its warehouse table
+	// (GET /api/customer/destination-tables)
+	ListDestinationTables(w http.ResponseWriter, r *http.Request, params ListDestinationTablesParams)
+	// ListDestinations The customer's Snowflake destinations
+	// (GET /api/customer/destinations)
+	ListDestinations(w http.ResponseWriter, r *http.Request)
+	// CreateDestination Creates a destination, with its key and the setup SQL that lets it in; for organization admins
+	// (POST /api/customer/destinations)
+	CreateDestination(w http.ResponseWriter, r *http.Request)
+	// DeleteDestination Deletes a destination, leaving its warehouse tables; for organization admins
+	// (DELETE /api/customer/destinations/{destination})
+	DeleteDestination(w http.ResponseWriter, r *http.Request, destination DestinationName, params DeleteDestinationParams)
+	// GetDestination A destination, with its checks, its setup SQL and each table's progress
+	// (GET /api/customer/destinations/{destination})
+	GetDestination(w http.ResponseWriter, r *http.Request, destination DestinationName)
+	// ChangeDestination Changes a destination's tables, warehouse, pace or state, for organization admins
+	// (PATCH /api/customer/destinations/{destination})
+	ChangeDestination(w http.ResponseWriter, r *http.Request, destination DestinationName)
+	// CheckDestination Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
+	// (POST /api/customer/destinations/{destination}/checks)
+	CheckDestination(w http.ResponseWriter, r *http.Request, destination DestinationName)
 	// ListDiagnoses The common Kafka problems the environment's cluster has, in plain language, the most severe first (docs/diagnosis.md): what is wrong, the numbers that show it and what to do
 	// (GET /api/customer/diagnoses)
 	ListDiagnoses(w http.ResponseWriter, r *http.Request)
@@ -2722,6 +3006,201 @@ func (siw *ServerInterfaceWrapper) ReplayGroup(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ReplayGroup(w, r, group)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDestinationOptions operation middleware
+func (siw *ServerInterfaceWrapper) GetDestinationOptions(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDestinationOptions(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListDestinationTables operation middleware
+func (siw *ServerInterfaceWrapper) ListDestinationTables(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDestinationTablesParams
+
+	// ------------- Required query parameter "source" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "source", r.URL.Query(), &params.Source, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDestinationTables(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListDestinations operation middleware
+func (siw *ServerInterfaceWrapper) ListDestinations(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDestinations(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateDestination operation middleware
+func (siw *ServerInterfaceWrapper) CreateDestination(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateDestination(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteDestination operation middleware
+func (siw *ServerInterfaceWrapper) DeleteDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteDestinationParams
+
+	// ------------- Required query parameter "confirm" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "confirm", r.URL.Query(), &params.Confirm, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "confirm"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "confirm", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteDestination(w, r, destination, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDestination operation middleware
+func (siw *ServerInterfaceWrapper) GetDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDestination(w, r, destination)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ChangeDestination operation middleware
+func (siw *ServerInterfaceWrapper) ChangeDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ChangeDestination(w, r, destination)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CheckDestination operation middleware
+func (siw *ServerInterfaceWrapper) CheckDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CheckDestination(w, r, destination)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4063,6 +4542,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/slot-dropped", wrapper.ConfirmSlotDropped)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/sources/{source}/catalog", wrapper.GetSourceCatalog)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/catalog", wrapper.RequestSourceCatalog)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/destination-options", wrapper.GetDestinationOptions)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/destination-tables", wrapper.ListDestinationTables)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/destinations", wrapper.ListDestinations)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations", wrapper.CreateDestination)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.DeleteDestination)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.GetDestination)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.ChangeDestination)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/checks", wrapper.CheckDestination)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts", wrapper.ListAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts/stream", wrapper.StreamAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/team", wrapper.GetTeam)
@@ -5445,6 +5932,728 @@ func (response ReplayGroup409JSONResponse) VisitReplayGroupResponse(w http.Respo
 type ReplayGroup503JSONResponse struct{ NotConfiguredJSONResponse }
 
 func (response ReplayGroup503JSONResponse) VisitReplayGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationOptionsRequestObject struct {
+}
+
+type GetDestinationOptionsResponseObject interface {
+	VisitGetDestinationOptionsResponse(w http.ResponseWriter) error
+}
+
+type GetDestinationOptions200JSONResponse DestinationOptions
+
+func (response GetDestinationOptions200JSONResponse) VisitGetDestinationOptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationOptions401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetDestinationOptions401JSONResponse) VisitGetDestinationOptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationOptions403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetDestinationOptions403JSONResponse) VisitGetDestinationOptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationOptions404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetDestinationOptions404JSONResponse) VisitGetDestinationOptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationOptions503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response GetDestinationOptions503JSONResponse) VisitGetDestinationOptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationTablesRequestObject struct {
+	Params ListDestinationTablesParams
+}
+
+type ListDestinationTablesResponseObject interface {
+	VisitListDestinationTablesResponse(w http.ResponseWriter) error
+}
+
+type ListDestinationTables200JSONResponse DestinationTableList
+
+func (response ListDestinationTables200JSONResponse) VisitListDestinationTablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationTables400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListDestinationTables400JSONResponse) VisitListDestinationTablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationTables401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListDestinationTables401JSONResponse) VisitListDestinationTablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationTables403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListDestinationTables403JSONResponse) VisitListDestinationTablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationTables404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListDestinationTables404JSONResponse) VisitListDestinationTablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationTables503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response ListDestinationTables503JSONResponse) VisitListDestinationTablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationsRequestObject struct {
+}
+
+type ListDestinationsResponseObject interface {
+	VisitListDestinationsResponse(w http.ResponseWriter) error
+}
+
+type ListDestinations200JSONResponse DestinationList
+
+func (response ListDestinations200JSONResponse) VisitListDestinationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinations401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListDestinations401JSONResponse) VisitListDestinationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinations403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListDestinations403JSONResponse) VisitListDestinationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinations404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListDestinations404JSONResponse) VisitListDestinationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinations503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response ListDestinations503JSONResponse) VisitListDestinationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationRequestObject struct {
+	Body *CreateDestinationJSONRequestBody
+}
+
+type CreateDestinationResponseObject interface {
+	VisitCreateDestinationResponse(w http.ResponseWriter) error
+}
+
+type CreateDestination201JSONResponse Destination
+
+func (response CreateDestination201JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestination400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CreateDestination400JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CreateDestination401JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CreateDestination403JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CreateDestination404JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestination409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CreateDestination409JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestination503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response CreateDestination503JSONResponse) VisitCreateDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestinationRequestObject struct {
+	Destination DestinationName `json:"destination"`
+	Params      DeleteDestinationParams
+}
+
+type DeleteDestinationResponseObject interface {
+	VisitDeleteDestinationResponse(w http.ResponseWriter) error
+}
+
+type DeleteDestination200JSONResponse DestinationDeleted
+
+func (response DeleteDestination200JSONResponse) VisitDeleteDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestination400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response DeleteDestination400JSONResponse) VisitDeleteDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteDestination401JSONResponse) VisitDeleteDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response DeleteDestination403JSONResponse) VisitDeleteDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteDestination404JSONResponse) VisitDeleteDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestination503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response DeleteDestination503JSONResponse) VisitDeleteDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationRequestObject struct {
+	Destination DestinationName `json:"destination"`
+}
+
+type GetDestinationResponseObject interface {
+	VisitGetDestinationResponse(w http.ResponseWriter) error
+}
+
+type GetDestination200JSONResponse Destination
+
+func (response GetDestination200JSONResponse) VisitGetDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetDestination401JSONResponse) VisitGetDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetDestination403JSONResponse) VisitGetDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetDestination404JSONResponse) VisitGetDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestination503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response GetDestination503JSONResponse) VisitGetDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestinationRequestObject struct {
+	Destination DestinationName `json:"destination"`
+	Body        *ChangeDestinationJSONRequestBody
+}
+
+type ChangeDestinationResponseObject interface {
+	VisitChangeDestinationResponse(w http.ResponseWriter) error
+}
+
+type ChangeDestination200JSONResponse Destination
+
+func (response ChangeDestination200JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestination400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ChangeDestination400JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ChangeDestination401JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ChangeDestination403JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ChangeDestination404JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestination409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ChangeDestination409JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeDestination503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response ChangeDestination503JSONResponse) VisitChangeDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationRequestObject struct {
+	Destination DestinationName `json:"destination"`
+}
+
+type CheckDestinationResponseObject interface {
+	VisitCheckDestinationResponse(w http.ResponseWriter) error
+}
+
+type CheckDestination202JSONResponse Destination
+
+func (response CheckDestination202JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CheckDestination401JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CheckDestination403JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CheckDestination404JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestination409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CheckDestination409JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestination503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response CheckDestination503JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -10191,6 +11400,30 @@ type StrictServerInterface interface {
 	// ReplayGroup Creates a new consumer group at a point in the history of the topics a group reads, so a service can read them again without moving the group, for organization admins; every replay is audited and recorded on the timeline
 	// (POST /api/customer/consumer-groups/{group}/replays)
 	ReplayGroup(ctx context.Context, request ReplayGroupRequestObject) (ReplayGroupResponseObject, error)
+	// GetDestinationOptions What a new Snowflake destination may be, and where Changeport signs in from
+	// (GET /api/customer/destination-options)
+	GetDestinationOptions(ctx context.Context, request GetDestinationOptionsRequestObject) (GetDestinationOptionsResponseObject, error)
+	// ListDestinationTables The tables of a source a destination may deliver, each with its warehouse table
+	// (GET /api/customer/destination-tables)
+	ListDestinationTables(ctx context.Context, request ListDestinationTablesRequestObject) (ListDestinationTablesResponseObject, error)
+	// ListDestinations The customer's Snowflake destinations
+	// (GET /api/customer/destinations)
+	ListDestinations(ctx context.Context, request ListDestinationsRequestObject) (ListDestinationsResponseObject, error)
+	// CreateDestination Creates a destination, with its key and the setup SQL that lets it in; for organization admins
+	// (POST /api/customer/destinations)
+	CreateDestination(ctx context.Context, request CreateDestinationRequestObject) (CreateDestinationResponseObject, error)
+	// DeleteDestination Deletes a destination, leaving its warehouse tables; for organization admins
+	// (DELETE /api/customer/destinations/{destination})
+	DeleteDestination(ctx context.Context, request DeleteDestinationRequestObject) (DeleteDestinationResponseObject, error)
+	// GetDestination A destination, with its checks, its setup SQL and each table's progress
+	// (GET /api/customer/destinations/{destination})
+	GetDestination(ctx context.Context, request GetDestinationRequestObject) (GetDestinationResponseObject, error)
+	// ChangeDestination Changes a destination's tables, warehouse, pace or state, for organization admins
+	// (PATCH /api/customer/destinations/{destination})
+	ChangeDestination(ctx context.Context, request ChangeDestinationRequestObject) (ChangeDestinationResponseObject, error)
+	// CheckDestination Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
+	// (POST /api/customer/destinations/{destination}/checks)
+	CheckDestination(ctx context.Context, request CheckDestinationRequestObject) (CheckDestinationResponseObject, error)
 	// ListDiagnoses The common Kafka problems the environment's cluster has, in plain language, the most severe first (docs/diagnosis.md): what is wrong, the numbers that show it and what to do
 	// (GET /api/customer/diagnoses)
 	ListDiagnoses(ctx context.Context, request ListDiagnosesRequestObject) (ListDiagnosesResponseObject, error)
@@ -10792,6 +12025,223 @@ func (sh *strictHandler) ReplayGroup(w http.ResponseWriter, r *http.Request, gro
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ReplayGroupResponseObject); ok {
 		if err := validResponse.VisitReplayGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDestinationOptions operation middleware
+func (sh *strictHandler) GetDestinationOptions(w http.ResponseWriter, r *http.Request) {
+	var request GetDestinationOptionsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDestinationOptions(ctx, request.(GetDestinationOptionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDestinationOptions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDestinationOptionsResponseObject); ok {
+		if err := validResponse.VisitGetDestinationOptionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListDestinationTables operation middleware
+func (sh *strictHandler) ListDestinationTables(w http.ResponseWriter, r *http.Request, params ListDestinationTablesParams) {
+	var request ListDestinationTablesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListDestinationTables(ctx, request.(ListDestinationTablesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListDestinationTables")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListDestinationTablesResponseObject); ok {
+		if err := validResponse.VisitListDestinationTablesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListDestinations operation middleware
+func (sh *strictHandler) ListDestinations(w http.ResponseWriter, r *http.Request) {
+	var request ListDestinationsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListDestinations(ctx, request.(ListDestinationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListDestinations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListDestinationsResponseObject); ok {
+		if err := validResponse.VisitListDestinationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateDestination operation middleware
+func (sh *strictHandler) CreateDestination(w http.ResponseWriter, r *http.Request) {
+	var request CreateDestinationRequestObject
+
+	var body CreateDestinationJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateDestination(ctx, request.(CreateDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateDestinationResponseObject); ok {
+		if err := validResponse.VisitCreateDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteDestination operation middleware
+func (sh *strictHandler) DeleteDestination(w http.ResponseWriter, r *http.Request, destination DestinationName, params DeleteDestinationParams) {
+	var request DeleteDestinationRequestObject
+
+	request.Destination = destination
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteDestination(ctx, request.(DeleteDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteDestinationResponseObject); ok {
+		if err := validResponse.VisitDeleteDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDestination operation middleware
+func (sh *strictHandler) GetDestination(w http.ResponseWriter, r *http.Request, destination DestinationName) {
+	var request GetDestinationRequestObject
+
+	request.Destination = destination
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDestination(ctx, request.(GetDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDestinationResponseObject); ok {
+		if err := validResponse.VisitGetDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ChangeDestination operation middleware
+func (sh *strictHandler) ChangeDestination(w http.ResponseWriter, r *http.Request, destination DestinationName) {
+	var request ChangeDestinationRequestObject
+
+	request.Destination = destination
+
+	var body ChangeDestinationJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ChangeDestination(ctx, request.(ChangeDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ChangeDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ChangeDestinationResponseObject); ok {
+		if err := validResponse.VisitChangeDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CheckDestination operation middleware
+func (sh *strictHandler) CheckDestination(w http.ResponseWriter, r *http.Request, destination DestinationName) {
+	var request CheckDestinationRequestObject
+
+	request.Destination = destination
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CheckDestination(ctx, request.(CheckDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CheckDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CheckDestinationResponseObject); ok {
+		if err := validResponse.VisitCheckDestinationResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

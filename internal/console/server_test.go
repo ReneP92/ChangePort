@@ -299,6 +299,8 @@ type fixture struct {
 	// databases.
 	sources   *fakeSources
 	databases *fakeDatabases
+	// destinations are the customers' Snowflake destinations.
+	destinations *fakeDestinations
 	// events are the customers' timelines, and recorded the changes the
 	// console recorded on them.
 	events   *fakeEvents
@@ -331,6 +333,7 @@ func newFixture(t *testing.T) *fixture {
 		clusters:      newFakeClusters(),
 		sources:       newFakeSources(),
 		databases:     &fakeDatabases{},
+		destinations:  newFakeDestinations(),
 		alerts:        newFakeAlerts(),
 		events:        newFakeEvents(),
 		recorded:      &fakeRecorder{},
@@ -357,6 +360,8 @@ func newFixture(t *testing.T) *fixture {
 		Metrics:       fakeMetrics{},
 		Sources:       f.sources,
 		Databases:     f.databases,
+		Destinations:  f.destinations,
+		KeyWait:       time.Second,
 		Alerts:        f.alerts,
 		Events:        f.events,
 		Recorder:      f.recorded,

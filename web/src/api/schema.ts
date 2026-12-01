@@ -404,6 +404,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customer/destination-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a new Snowflake destination may be, and where Changeport signs in from */
+        get: operations["getDestinationOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customer/destination-tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tables of a source a destination may deliver, each with its warehouse table */
+        get: operations["listDestinationTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customer/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The customer's Snowflake destinations */
+        get: operations["listDestinations"];
+        put?: never;
+        /**
+         * Creates a destination, with its key and the setup SQL that lets it in; for organization admins
+         * @description The destination controller generates the destination's key in the
+         *     cluster. The answer waits a few seconds for its public half, so that
+         *     it holds the setup SQL; should the key take longer, the destination
+         *     has it shortly after.
+         */
+        post: operations["createDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customer/destinations/{destination}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        /** A destination, with its checks, its setup SQL and each table's progress */
+        get: operations["getDestination"];
+        put?: never;
+        post?: never;
+        /** Deletes a destination, leaving its warehouse tables; for organization admins */
+        delete: operations["deleteDestination"];
+        options?: never;
+        head?: never;
+        /** Changes a destination's tables, warehouse, pace or state, for organization admins */
+        patch: operations["changeDestination"];
+        trace?: never;
+    };
+    "/api/customer/destinations/{destination}/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins */
+        post: operations["checkDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customer/alerts": {
         parameters: {
             query?: never;
@@ -1444,6 +1544,131 @@ export interface components {
             createdAt: string;
             deleting?: boolean;
         };
+        Pace: {
+            /** Format: int32 */
+            intervalSeconds: number;
+            /** @description How often the tables catch up, such as "Every 15 minutes" */
+            label: string;
+            /** @description About how many credits an extra-small warehouse of Changeport's own uses a month at the pace, for a destination of a few tables */
+            creditsPerMonth: number;
+        };
+        DestinationOptions: {
+            paces: components["schemas"]["Pace"][];
+            /** Format: int32 */
+            defaultIntervalSeconds: number;
+            maxTables: number;
+            maxNameLength: number;
+            /** @description The addresses Changeport signs in to Snowflake from, which the destination's network policy allows */
+            egressAddresses: string[];
+        };
+        DestinationTable: {
+            schema: string;
+            name: string;
+            /** @description The table it lands in, in the destination's schema */
+            warehouseTable: string;
+            /** @description Whether a destination may deliver it */
+            available: boolean;
+            /** @description Why it may not */
+            reason?: string;
+            /** @description The source's other tables that would land in the same warehouse table, such as auth.users and public.users; a destination delivers one of them */
+            sharesWarehouseTableWith?: string[];
+        };
+        DestinationTableList: {
+            tables: components["schemas"]["DestinationTable"][];
+        };
+        NewDestination: {
+            name: string;
+            source: string;
+            /** @description The account identifier, ORGANIZATION-ACCOUNT, or its URL */
+            account: string;
+            database: string;
+            schema: string;
+            warehouse: string;
+            tables: components["schemas"]["TableRef"][];
+            /**
+             * Format: int32
+             * @description One of the paces; every 15 minutes if none
+             */
+            intervalSeconds?: number;
+        };
+        DestinationChange: {
+            tables?: components["schemas"]["TableRef"][];
+            warehouse?: string;
+            /** Format: int32 */
+            intervalSeconds?: number;
+            /** @enum {string} */
+            state?: "Running" | "Stopped";
+        };
+        DestinationTableStatus: {
+            schema: string;
+            name: string;
+            warehouseTable?: string;
+            /** @enum {string} */
+            state: "Pending" | "Refused" | "Creating" | "Loading" | "Merging" | "Stopped";
+            /** Format: int64 */
+            rowsMerged: number;
+            /**
+             * Format: date-time
+             * @description When the latest change merged committed in Postgres
+             */
+            latestChangeAt?: string;
+            /** @description Why the table is refused, waits or stopped */
+            message?: string;
+        };
+        DestinationChecks: {
+            /** @description Whether every check passed, for the destination as it now is */
+            ok: boolean;
+            /** Format: date-time */
+            checkedAt: string;
+            results: components["schemas"]["CheckResult"][];
+        };
+        DestinationSQL: {
+            /** @description What to do outside SQL, before the SQL */
+            steps: string[];
+            /** @description The SQL to run in a Snowsight worksheet */
+            sql: string;
+        };
+        Destination: {
+            name: string;
+            id: string;
+            source: string;
+            account: string;
+            database: string;
+            schema: string;
+            warehouse: string;
+            /** @description The service user Changeport signs in as; its role and network policy share its name */
+            user: string;
+            role: string;
+            tables: components["schemas"]["DestinationTableStatus"][];
+            /** @enum {string} */
+            deletes: "Mark";
+            /** Format: int32 */
+            intervalSeconds: number;
+            /** @enum {string} */
+            state: "Running" | "Stopped";
+            /** @description Pending, Loading, Merging, Stopped or Failed */
+            phase: string;
+            ready: boolean;
+            reason: string;
+            message: string;
+            checks?: components["schemas"]["DestinationChecks"];
+            /** @description Whether the checks are due to run, as the console asked or the destination changed since they last ran; a stopped destination is not checked */
+            checking: boolean;
+            /** @description The public half of the destination's key, which the setup SQL gives its user */
+            publicKey?: string;
+            setup?: components["schemas"]["DestinationSQL"];
+            /** @description Why there is no setup SQL yet */
+            setupMessage?: string;
+            /** Format: date-time */
+            createdAt: string;
+            deleting?: boolean;
+        };
+        DestinationList: {
+            destinations: components["schemas"]["Destination"][];
+        };
+        DestinationDeleted: {
+            cleanup: components["schemas"]["DestinationSQL"];
+        };
         Alert: {
             /** @description The alert, such as ConsumerGroupLagHigh */
             name: string;
@@ -2125,6 +2350,8 @@ export interface components {
         TopicName: string;
         /** @description The source's name, which prefixes its topics */
         SourceName: string;
+        /** @description The destination's name, which its Snowflake user's name holds */
+        DestinationName: string;
         /** @description The trial request's ID, such as tr-7f3k2q */
         TrialRequestID: string;
         /** @description The customer ID, such as acme */
@@ -2895,6 +3122,231 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourceCatalog"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    getDestinationOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The options */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationOptions"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    listDestinationTables: {
+        parameters: {
+            query: {
+                /** @description The source whose tables to list */
+                source: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The source's tables, in its order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationTableList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    listDestinations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destinations, by name */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    createDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDestination"];
+            };
+        };
+        responses: {
+            /** @description The destination is created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    getDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destination */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    deleteDestination: {
+        parameters: {
+            query: {
+                /** @description The destination's name, typed again */
+                confirm: string;
+            };
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destination is deleted, with the SQL that removes what it left in the account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationDeleted"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    changeDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DestinationChange"];
+            };
+        };
+        responses: {
+            /** @description The destination as changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    checkDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destination, whose checks answer the request once checking is false */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
                 };
             };
             401: components["responses"]["Unauthorized"];
