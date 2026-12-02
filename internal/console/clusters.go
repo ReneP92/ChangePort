@@ -59,6 +59,11 @@ type Clusters interface {
 	// TopicConsumerGroups returns the consumer groups with committed offsets
 	// on a topic, by name.
 	TopicConsumerGroups(ctx context.Context, customerID, topic string) ([]string, error)
+	// TopicStarts returns the first offset each of the topics that exist
+	// still holds in its first partition, by name, as a Snowflake
+	// destination's sink reads a source's topics: above 0 once retention
+	// dropped the first messages.
+	TopicStarts(ctx context.Context, customerID string, topics []string) (map[string]int64, error)
 	// ConsumerGroups describes every consumer group: its state, and each
 	// member with what it reads, for the topology map and the diagnoses.
 	ConsumerGroups(ctx context.Context, customerID string) ([]ConsumerGroup, error)
@@ -455,6 +460,25 @@ func (k KubeClusters) TopicConsumerGroups(ctx context.Context, customerID, topic
 	}
 	slices.Sort(groups)
 	return groups, nil
+}
+
+// TopicStarts implements Clusters.
+func (k KubeClusters) TopicStarts(ctx context.Context, customerID string, topics []string) (map[string]int64, error) {
+	admin, err := k.Kafka.Admin(ctx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := admin.ListStartOffsets(ctx, topics...)
+	if err != nil {
+		return nil, fmt.Errorf("list the start offsets of customer %s's topics: %w", customerID, err)
+	}
+	starts := map[string]int64{}
+	for _, topic := range topics {
+		if start, ok := listed.Lookup(topic, 0); ok && start.Err == nil {
+			starts[topic] = start.Offset
+		}
+	}
+	return starts, nil
 }
 
 // ConsumerGroups implements Clusters: classic groups through

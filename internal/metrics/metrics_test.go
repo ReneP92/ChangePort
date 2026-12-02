@@ -25,6 +25,11 @@ func TestExpr(t *testing.T) {
 			`sum by (topic) (rate(kafka_server_brokertopicmetrics_bytesinpersec_total{tenant="acme", topic!=""}[5m]))`,
 		},
 		{
+			"every destination's tables", SinkCaughtUp,
+			Filter{},
+			`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{tenant="acme"}[30d]))`,
+		},
+		{
 			"one topic", LocalSize,
 			Filter{Topic: "orders"},
 			`sum by (topic) (max by (topic, partition) (kafka_log_log_size{tenant="acme", topic="orders"}))`,
@@ -99,6 +104,7 @@ func TestExprRefuses(t *testing.T) {
 		{"a consumer group on a broker metric", BytesIn, "acme", Filter{ConsumerGroup: "billing"}},
 		{"a topic on a cluster metric", UnderReplicated, "acme", Filter{Topic: "orders"}},
 		{"a topic on a producer's totals", ProducerSends, "acme", Filter{Topic: "orders"}},
+		{"a topic on destinations' tables", SinkCaughtUp, "acme", Filter{Topic: "orders"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -242,7 +248,7 @@ func TestQueriesAgainstVictoriaMetrics(t *testing.T) {
 			continue
 		}
 		for _, s := range series {
-			if definitions[q].scope != perCluster && definitions[q].scope != perProducer && s.Labels["topic"] == "" {
+			if scope := definitions[q].scope; scope != perCluster && scope != perProducer && scope != perSinkTable && s.Labels["topic"] == "" {
 				t.Errorf("%s returned a series without a topic: %v", q, s.Labels)
 			}
 		}

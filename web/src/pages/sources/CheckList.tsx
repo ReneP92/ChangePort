@@ -2,7 +2,7 @@ import { CircleCheck, CircleMinus, CircleX, TriangleAlert } from "lucide-react";
 import type { CheckReport, CheckResult } from "@/api/client";
 import { cn } from "@/lib/utils";
 
-/** What each of internal/cdc's checks looks at, in words. */
+/** What each of internal/cdc's and internal/snowflake's checks looks at, in words. */
 const checkNames: Record<string, string> = {
   reachable: "Reachable",
   tls: "TLS",
@@ -20,6 +20,11 @@ const checkNames: Record<string, string> = {
   read_access: "Read access",
   publication: "Publication",
   published: "Published tables",
+  network_policy: "Network policy",
+  role: "Role",
+  schema: "Schema",
+  privileges: "Privileges",
+  warehouse: "Warehouse",
 };
 
 const statusIcons: Record<CheckResult["status"], typeof CircleCheck> = {

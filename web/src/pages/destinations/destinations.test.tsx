@@ -1,0 +1,302 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type {
+  Destination,
+  DestinationChecks,
+  DestinationTable,
+  DestinationTableStatus,
+  TableRef,
+} from "@/api/client";
+import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
+import { TableRow } from "@/pages/destinations/DestinationPage";
+import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePicker";
+import { behind, formatBehind, furthestBehind, settingUp } from "@/pages/destinations/progress";
+import {
+  formatCredits,
+  initialStep,
+  setupStep,
+  startStep,
+  verifyStep,
+} from "@/pages/destinations/wizard";
+
+afterEach(cleanup);
+
+const table = (name: string, extra: Partial<DestinationTable> = {}): DestinationTable => ({
+  schema: "public",
+  name,
+  warehouseTable: name.toUpperCase(),
+  available: true,
+  ...extra,
+});
+
+describe("DestinationTablePicker", () => {
+  const tables = [
+    table("orders"),
+    table("events", { available: false, reason: "The source copies it again; wait for it." }),
+    table("users", { sharesWarehouseTableWith: ["auth.users"] }),
+    table("users", {
+      schema: "auth",
+      warehouseTable: "USERS",
+      sharesWarehouseTableWith: ["public.users"],
+    }),
+  ];
+
+  test("says where each table lands, and why one cannot be chosen", () => {
+    render(
+      <DestinationTablePicker tables={tables} selected={[]} onChange={() => undefined} max={200} />,
+    );
+    const orders = screen.getByRole("checkbox", { name: /public\.orders/ });
+    expect(orders.hasAttribute("disabled")).toBe(false);
+    expect(orders.closest("li")?.textContent).toContain("Lands in ORDERS");
+    expect(screen.getByRole("checkbox", { name: /public\.events/ }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(screen.getByText("The source copies it again; wait for it.")).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("No table chosen yet.");
+  });
+
+  test("lets one of the tables that land in the same warehouse table be chosen", () => {
+    render(
+      <DestinationTablePicker
+        tables={tables}
+        selected={[{ schema: "public", name: "users" }]}
+        onChange={() => undefined}
+        max={200}
+      />,
+    );
+    const auth = screen.getByRole("checkbox", { name: /auth\.users/ });
+    expect(auth.hasAttribute("disabled")).toBe(true);
+    expect(auth.closest("li")?.textContent).toContain(
+      "It would land in USERS too, as public.users does, which is chosen.",
+    );
+  });
+
+  test("chooses every table it can, up to the most a destination delivers", () => {
+    const onChange = mock((chosen: TableRef[]) => chosen.length);
+    const { rerender } = render(
+      <DestinationTablePicker tables={tables} selected={[]} onChange={onChange} max={200} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Choose all" }));
+    expect(onChange).toHaveBeenLastCalledWith([
+      { schema: "public", name: "orders" },
+      { schema: "public", name: "users" },
+    ]);
+    rerender(<DestinationTablePicker tables={tables} selected={[]} onChange={onChange} max={1} />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose all" }));
+    expect(onChange).toHaveBeenLastCalledWith([{ schema: "public", name: "orders" }]);
+    rerender(
+      <DestinationTablePicker
+        tables={tables}
+        selected={[{ schema: "public", name: "orders" }]}
+        onChange={onChange}
+        max={1}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Choose all" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain(
+      "A destination delivers at most 1 tables.",
+    );
+  });
+
+  test("filters many tables, and chooses the ones shown", () => {
+    const many = Array.from({ length: 10 }, (_, i) => table(`t${String(i)}`));
+    const onChange = mock((chosen: TableRef[]) => chosen.length);
+    render(<DestinationTablePicker tables={many} selected={[]} onChange={onChange} max={200} />);
+    fireEvent.change(screen.getByLabelText("Filter tables"), { target: { value: "T7" } });
+    const list = screen.getByRole("list", { name: "Tables" });
+    expect(within(list).getAllByRole("checkbox")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Choose all shown" }));
+    expect(onChange).toHaveBeenLastCalledWith([{ schema: "public", name: "t7" }]);
+  });
+});
+
+const now = Date.parse("2026-11-30T10:00:00Z");
+
+const status = (
+  name: string,
+  extra: Partial<DestinationTableStatus> = {},
+): DestinationTableStatus => ({
+  schema: "public",
+  name,
+  warehouseTable: name.toUpperCase(),
+  state: "Merging",
+  rowsMerged: 1200,
+  ...extra,
+});
+
+const destination: Destination = {
+  name: "analytics",
+  id: "w4r3h5",
+  source: "shop",
+  account: "ACME-ANALYTICS",
+  database: "ANALYTICS",
+  schema: "SHOP",
+  warehouse: "CHANGEPORT_WH",
+  user: "CHANGEPORT_ANALYTICS_W4R3H5",
+  role: "CHANGEPORT_ANALYTICS_W4R3H5",
+  tables: [],
+  deletes: "Mark",
+  intervalSeconds: 900,
+  state: "Running",
+  phase: "Merging",
+  ready: true,
+  reason: "Merging",
+  message: "The changes of 2 tables merge every 15 minutes.",
+  checking: false,
+  createdAt: "2026-11-29T09:00:00Z",
+};
+
+describe("how far behind", () => {
+  test("is since a table last caught up, and unknown before it has", () => {
+    expect(behind(status("orders", { caughtUpAt: "2026-11-30T09:48:00Z" }), now)).toBe(720);
+    expect(behind(status("orders"), now)).toBeNull();
+  });
+
+  test("of a destination is its furthest behind table's, but for refused ones", () => {
+    const d = {
+      ...destination,
+      tables: [
+        status("orders", { caughtUpAt: "2026-11-30T09:55:00Z" }),
+        status("customers", { caughtUpAt: "2026-11-30T09:40:00Z" }),
+        status("legacy", { state: "Refused", caughtUpAt: "2026-11-29T10:00:00Z" }),
+        status("events", { state: "Loading" }),
+      ],
+    };
+    expect(furthestBehind(d, now)).toBe(1200);
+    expect(furthestBehind({ ...d, tables: [status("events", { state: "Loading" })] }, now)).toBe(
+      null,
+    );
+  });
+
+  test("reads as people say it", () => {
+    expect(formatBehind(20)).toBe("Under a minute");
+    expect(formatBehind(720)).toBe("12 minutes");
+    expect(formatBehind(3 * 3600)).toBe("3 hours");
+  });
+});
+
+describe("DestinationBadge", () => {
+  test("names each phase in words, and what a pending destination waits for", () => {
+    const badge = (extra: Partial<Destination>) => {
+      const { container } = render(<DestinationBadge destination={{ ...destination, ...extra }} />);
+      const text = container.textContent;
+      cleanup();
+      return text;
+    };
+    expect(badge({})).toBe("Merging");
+    expect(badge({ phase: "Loading" })).toBe("Loading first rows");
+    expect(badge({ phase: "Stopped", state: "Stopped" })).toBe("Paused");
+    expect(badge({ phase: "Failed" })).toBe("Failed");
+    expect(badge({ phase: "Pending", reason: "NotChecked" })).toBe("Setting up");
+    expect(
+      badge({
+        phase: "Pending",
+        reason: "NotChecked",
+        tables: [status("orders", { rowsMerged: 5 })],
+      }),
+    ).toBe("Checks failing");
+    expect(badge({ phase: "Pending", reason: "WaitingForSource" })).toBe("Waiting for the source");
+    expect(badge({ phase: "Pending", reason: "Starting" })).toBe("Starting");
+    expect(badge({ deleting: true })).toBe("Being deleted");
+  });
+
+  test("tells a destination still being set up", () => {
+    expect(settingUp({ ...destination, phase: "Pending", reason: "NotChecked" })).toBe(true);
+    expect(settingUp({ ...destination, phase: "Pending", reason: "Starting" })).toBe(false);
+    // One that landed rows before its checks failed, as after a change.
+    expect(
+      settingUp({
+        ...destination,
+        phase: "Pending",
+        reason: "NotChecked",
+        tables: [status("orders", { rowsMerged: 5 })],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("TableRow", () => {
+  const row = (t: DestinationTableStatus) =>
+    render(
+      <ul>
+        <TableRow table={t} now={now} />
+      </ul>,
+    );
+
+  test("shows a table's rows merged, latest change and how far behind it is", () => {
+    row(
+      status("orders", {
+        rowsMerged: 1234567,
+        latestChangeAt: "2026-11-30T09:50:00Z",
+        caughtUpAt: "2026-11-30T09:48:00Z",
+      }),
+    );
+    const item = screen.getByRole("listitem", { name: "public.orders" });
+    expect(item.textContent).toContain("public.orders → ORDERS");
+    expect(item.textContent).toContain("Rows merged1,234,567");
+    expect(item.textContent).toContain("Latest change10 minutes ago");
+    expect(item.textContent).toContain("Behind12 minutes");
+  });
+
+  test("says a starting table has not caught up yet", () => {
+    row(status("events", { state: "Loading", rowsMerged: 0 }));
+    const item = screen.getByRole("listitem", { name: "public.events" });
+    expect(item.textContent).toContain("Loading first rows");
+    expect(item.textContent).toContain("BehindNot caught up yet");
+  });
+
+  test("says what to do about a table a schema change stopped", () => {
+    row(
+      status("customers", {
+        state: "Stopped",
+        message:
+          "Its column AMOUNT is NUMBER(10,2) in the warehouse table and now TEXT in the source table, which Snowflake cannot change in place: resync the table.",
+      }),
+    );
+    const item = screen.getByRole("listitem", { name: "public.customers" });
+    expect(within(item).getByText("Stopped")).toBeDefined();
+    expect(item.textContent).toContain("which Snowflake cannot change in place: resync the table.");
+    expect(item.textContent).toContain("Until then, the warehouse table keeps the rows it has.");
+  });
+
+  test("says a refused table waits for its problem to be put right", () => {
+    row(
+      status("legacy", {
+        state: "Refused",
+        message: "The source shop no longer syncs it.",
+      }),
+    );
+    const item = screen.getByRole("listitem", { name: "public.legacy" });
+    expect(item.textContent).toContain("The source shop no longer syncs it.");
+    expect(item.textContent).toContain(
+      "Changeport delivers the table once what the message says is put right.",
+    );
+  });
+});
+
+test("credits read as people say them", () => {
+  expect(formatCredits(730)).toBe("About 730 credits a month");
+  expect(formatCredits(0.5)).toBe("Under a credit a month");
+});
+
+describe("the setup page", () => {
+  const checks = (ok: boolean): DestinationChecks => ({
+    ok,
+    checkedAt: "2026-11-30T09:00:00Z",
+    results: [{ check: "authentication", status: ok ? "pass" : "fail", message: "" }],
+  });
+  const at = (extra: Partial<Destination>) =>
+    initialStep({ ...destination, phase: "Pending", reason: "NotChecked", ...extra }, false);
+
+  test("opens on the SQL, unless the checks run again or passed", () => {
+    // A new destination's first checks run before the SQL can have.
+    expect(at({ checking: true })).toBe(setupStep);
+    expect(at({ checks: checks(false) })).toBe(setupStep);
+    expect(at({ checking: true, checks: checks(false) })).toBe(verifyStep);
+    expect(at({ checks: checks(true) })).toBe(startStep);
+  });
+
+  test("opens on the SQL when asked for it", () => {
+    expect(initialStep({ ...destination, checks: checks(true) }, true)).toBe(setupStep);
+  });
+});

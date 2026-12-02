@@ -131,6 +131,15 @@ const (
 	// usageIncrease for how each counter's growth is counted.
 	UsageIn  Query = "usage_in"
 	UsageOut Query = "usage_out"
+
+	// SinkCaughtUp is when each table of each Snowflake destination last
+	// caught up with everything its topic held, as the sink reports it,
+	// per destination and table, such as public.orders: its warehouse
+	// table holds every change of its source until then. It looks back as
+	// far as the store keeps samples (deploy/base/victoria-metrics), so
+	// that a table stopped, paused or of a sink that is down, which no
+	// longer reports, shows falling behind rather than nothing.
+	SinkCaughtUp Query = "sink_caught_up"
 )
 
 // scope is what a query's series are about, which decides its filters.
@@ -150,6 +159,9 @@ const (
 	// perProducer queries have a series per client, over all its topics,
 	// of the customer's own clients.
 	perProducer
+	// perSinkTable queries have a series per Snowflake destination and
+	// table.
+	perSinkTable
 )
 
 // definition is a query's PromQL, where %s is the series selector, and its
@@ -205,6 +217,8 @@ var definitions = map[Query]definition{
 
 	UsageIn:  {usageIncrease("kafka_server_brokertopicmetrics_bytesinpersec_total"), perTopic},
 	UsageOut: {usageIncrease("kafka_server_brokertopicmetrics_bytesoutpersec_total"), perTopic},
+
+	SinkCaughtUp: {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[30d]))`, perSinkTable},
 }
 
 // usageIncrease is how much a byte counter grew over the window, per topic,
@@ -230,7 +244,7 @@ func Queries() []Query {
 		ProducerBytes, ConsumerBytes,
 		MessagesInRecent, ConsumedMessages, LagSecondsEarlier, LostPartitions, OffsetResets, PartitionSize,
 		ProducerSends, ProducerErrors, ProducerRetries, ProducerTopicErrors, ProducerAborts, BytesRejected,
-		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut,
+		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp,
 	}
 }
 
@@ -271,6 +285,8 @@ func Expr(q Query, tenant string, filter Filter) (string, error) {
 	switch {
 	case d.scope == perCluster && (filter.Topic != "" || filter.ConsumerGroup != ""):
 		return "", fmt.Errorf("query %s is about the whole cluster", q)
+	case d.scope == perSinkTable && (filter.Topic != "" || filter.ConsumerGroup != ""):
+		return "", fmt.Errorf("query %s is about destinations' tables", q)
 	case d.scope == perTopic && filter.ConsumerGroup != "":
 		return "", fmt.Errorf("query %s has no consumer groups", q)
 	case d.scope == perProducer && filter.Topic != "":

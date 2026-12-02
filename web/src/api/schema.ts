@@ -1612,6 +1612,11 @@ export interface components {
              * @description When the latest change merged committed in Postgres
              */
             latestChangeAt?: string;
+            /**
+             * Format: date-time
+             * @description When the table last caught up with every change its source had made; its warehouse table holds them all, so it is at most this far behind
+             */
+            caughtUpAt?: string;
             /** @description Why the table is refused, waits or stopped */
             message?: string;
         };

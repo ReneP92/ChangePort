@@ -1,4 +1,4 @@
-import type { SourceTable, TableRef } from "@/api/client";
+import type { DestinationTable, SourceTable, TableRef } from "@/api/client";
 
 /** Identifies a table by schema and name, which may both hold dots. */
 export function tableKey(table: TableRef): string {
@@ -16,4 +16,20 @@ export function unpickable(table: SourceTable): string | null {
     return table.reason ?? "It has no primary key Changeport can sync it by.";
   }
   return table.topicProblem ?? null;
+}
+
+/**
+ * Why a table cannot be chosen beside the chosen ones, by name such as
+ * public.orders, or null: it cannot be delivered, or another table that
+ * lands in its warehouse table is chosen.
+ */
+export function unchoosable(table: DestinationTable, chosen: Set<string>): string | null {
+  if (!table.available) {
+    return table.reason ?? "A destination cannot deliver it.";
+  }
+  const rival = table.sharesWarehouseTableWith?.find((name) => chosen.has(name));
+  if (rival) {
+    return `It would land in ${table.warehouseTable} too, as ${rival} does, which is chosen.`;
+  }
+  return null;
 }

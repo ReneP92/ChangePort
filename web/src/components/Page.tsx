@@ -38,7 +38,14 @@ export function Page({
           {crumbs.length > 0 && (
             <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
               {crumbs.map((crumb, index) => (
-                <span key={index} className="flex min-w-0 items-center gap-1.5">
+                // On phones only the page just above shows, leaving the title room.
+                <span
+                  key={index}
+                  className={cn(
+                    "flex min-w-0 items-center gap-1.5",
+                    index < crumbs.length - 1 && "max-sm:hidden",
+                  )}
+                >
                   <Link
                     to={crumb.to}
                     className="truncate text-muted-foreground hover:text-foreground"

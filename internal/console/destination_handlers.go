@@ -18,6 +18,7 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/console/api"
+	"github.com/ReneP92/changeport/internal/metrics"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -88,6 +89,7 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 	}
 	list := api.ListDestinationTables200JSONResponse{Tables: []api.DestinationTable{}}
 	all := snowflake.TableNames(specTables(source))
+	starts := s.topicStarts(ctx, caller.id(), source)
 	for _, t := range specTables(source) {
 		// A table alone, as a destination of it would have it: tables
 		// that would share a warehouse table may still land apart.
@@ -95,6 +97,11 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 		table := api.DestinationTable{Schema: t.Schema, Name: t.Name, WarehouseTable: name.Name, Available: name.Problem == ""}
 		if name.Problem != "" {
 			table.Reason = ptr.To(capitalizeFirst(name.Problem) + ".")
+		} else if topic := cdc.TopicName(source.Name, t); starts[topic] > 0 {
+			// A destination lands a table from the source's first copy of
+			// it, which the sink stops without (internal/sink, positionProblem).
+			table.Available = false
+			table.Reason = ptr.To(fmt.Sprintf("Its topic %s no longer holds the source's first copy of its rows, which retention dropped, so it can land once Changeport can resync tables.", topic))
 		}
 		var shares []string
 		for _, other := range all {
@@ -108,6 +115,23 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 		list.Tables = append(list.Tables, table)
 	}
 	return list, nil
+}
+
+// topicStarts returns the first offset each of a source's topics holds, by
+// name; none when Kafka cannot say, as the picker is no less useful
+// without them.
+func (s *Server) topicStarts(ctx context.Context, customerID string, source *v1alpha1.PostgresSource) map[string]int64 {
+	tables := specTables(source)
+	topics := make([]string, len(tables))
+	for i, t := range tables {
+		topics[i] = cdc.TopicName(source.Name, t)
+	}
+	starts, err := s.clusters.TopicStarts(ctx, customerID, topics)
+	if err != nil {
+		s.logger.WarnContext(ctx, "could not read where the source's topics start", "customer", customerID, "source", source.Name, "error", err.Error())
+		return nil
+	}
+	return starts
 }
 
 // ListDestinations implements api.StrictServerInterface.
@@ -125,9 +149,10 @@ func (s *Server) ListDestinations(ctx context.Context, _ api.ListDestinationsReq
 	if err != nil {
 		return nil, err
 	}
+	caughtUp := s.caughtUp(ctx, caller.id())
 	list := api.ListDestinations200JSONResponse{Destinations: make([]api.Destination, 0, len(destinations))}
 	for i := range destinations {
-		list.Destinations = append(list.Destinations, s.toAPIDestination(ctx, &destinations[i]))
+		list.Destinations = append(list.Destinations, s.toAPIDestination(ctx, &destinations[i], caughtUp))
 	}
 	return list, nil
 }
@@ -150,7 +175,7 @@ func (s *Server) GetDestination(ctx context.Context, request api.GetDestinationR
 	case p != nil:
 		return api.GetDestination404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
 	}
-	return api.GetDestination200JSONResponse(s.toAPIDestination(ctx, destination)), nil
+	return api.GetDestination200JSONResponse(s.toAPIDestination(ctx, destination, s.caughtUp(ctx, caller.id()))), nil
 }
 
 func noSuchDestination(name string) api.Problem {
@@ -395,7 +420,7 @@ func (s *Server) CreateDestination(ctx context.Context, request api.CreateDestin
 	s.audit(ctx, caller.principal, caller.id(), "destination created", "destination", destination.Name, "source", source.Name,
 		"account", account, "database", place.Database, "schema", place.Schema, "warehouse", place.Warehouse,
 		"tables", len(destination.Spec.Tables), "interval_seconds", interval)
-	return api.CreateDestination201JSONResponse(s.toAPIDestination(ctx, s.withKey(ctx, caller, destination))), nil
+	return api.CreateDestination201JSONResponse(s.toAPIDestination(ctx, s.withKey(ctx, caller, destination), nil)), nil
 }
 
 // withKey waits a moment for the destination controller to generate a new
@@ -465,7 +490,7 @@ func (s *Server) ChangeDestination(ctx context.Context, request api.ChangeDestin
 			return nil, err
 		}
 		s.audit(ctx, caller.principal, caller.id(), "destination changed", append([]any{"destination", destination.Name}, changes...)...)
-		return api.ChangeDestination200JSONResponse(s.toAPIDestination(ctx, destination)), nil
+		return api.ChangeDestination200JSONResponse(s.toAPIDestination(ctx, destination, s.caughtUp(ctx, caller.id()))), nil
 	}
 }
 
@@ -595,7 +620,7 @@ func (s *Server) CheckDestination(ctx context.Context, request api.CheckDestinat
 		return nil, err
 	}
 	s.audit(ctx, caller.principal, caller.id(), "destination checks requested", "destination", destination.Name)
-	return api.CheckDestination202JSONResponse(s.toAPIDestination(ctx, destination)), nil
+	return api.CheckDestination202JSONResponse(s.toAPIDestination(ctx, destination, s.caughtUp(ctx, caller.id()))), nil
 }
 
 // notChecked says why the destination controller does not check a
@@ -639,9 +664,33 @@ func egressPrefixes(egress []string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
+// caughtUp returns when each table of the customer's destinations last
+// caught up, by destination and table, as the sink reports it to the
+// metrics store; none when the store cannot say, as a destination's page
+// is no less useful without it.
+func (s *Server) caughtUp(ctx context.Context, customerID string) map[string]time.Time {
+	if s.metrics == nil {
+		return nil
+	}
+	series, err := s.metrics.Instant(ctx, customerID, metrics.SinkCaughtUp, metrics.Filter{}, time.Now())
+	if err != nil {
+		s.logger.WarnContext(ctx, "could not read when destinations' tables caught up", "customer", customerID, "error", err.Error())
+		return nil
+	}
+	caughtUp := map[string]time.Time{}
+	for _, one := range series {
+		if len(one.Points) > 0 && one.Points[len(one.Points)-1].Value > 0 {
+			seconds := one.Points[len(one.Points)-1].Value
+			caughtUp[one.Labels["destination"]+"/"+one.Labels["table"]] = time.Unix(0, int64(seconds*1e9)).UTC()
+		}
+	}
+	return caughtUp
+}
+
 // toAPIDestination describes a destination for the API, with the setup SQL
-// once its key is there.
-func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.SnowflakeDestination) api.Destination {
+// once its key is there, and when each table caught up, by destination and
+// table.
+func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.SnowflakeDestination, caughtUp map[string]time.Time) api.Destination {
 	names, _ := snowflake.NamesFor(destination.Name, destination.Spec.ID)
 	spec, status := destination.Spec, destination.Status
 	out := api.Destination{
@@ -679,6 +728,10 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 			}
 		} else {
 			table.WarehouseTable = ptr.To(snowflake.WarehouseName(t.Name))
+		}
+		// What an earlier destination of the name reported is not this one's.
+		if at, ok := caughtUp[destination.Name+"/"+t.Schema+"."+t.Name]; ok && !at.Before(destination.CreationTimestamp.Time) {
+			table.CaughtUpAt = ptr.To(at.Truncate(time.Second))
 		}
 		out.Tables = append(out.Tables, table)
 	}

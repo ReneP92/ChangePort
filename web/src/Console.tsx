@@ -19,6 +19,10 @@ import { OperatorCustomer } from "@/pages/operator/OperatorCustomer";
 import { OperatorCustomers } from "@/pages/operator/OperatorCustomers";
 import { OperatorFleet } from "@/pages/operator/OperatorFleet";
 import { OperatorTrialRequests } from "@/pages/operator/OperatorTrialRequests";
+import { DestinationPage } from "@/pages/destinations/DestinationPage";
+import { DestinationSetup } from "@/pages/destinations/DestinationSetup";
+import { Destinations } from "@/pages/destinations/Destinations";
+import { NewDestination } from "@/pages/destinations/NewDestination";
 import { NewSource } from "@/pages/sources/NewSource";
 import { SourcePage } from "@/pages/sources/SourcePage";
 import { Sources } from "@/pages/sources/Sources";
@@ -106,6 +110,10 @@ function SignedIn() {
                   <Route path="sources" element={<Sources />} />
                   <Route path="sources/new" element={<NewSource />} />
                   <Route path="sources/:name" element={<SourcePage />} />
+                  <Route path="destinations" element={<Destinations />} />
+                  <Route path="destinations/new" element={<NewDestination />} />
+                  <Route path="destinations/:name" element={<DestinationPage />} />
+                  <Route path="destinations/:name/setup" element={<DestinationSetup />} />
                 </Route>
                 <Route path="/team" element={<TeamPage />} />
                 <Route path="/environments" element={<EnvironmentsPage />} />

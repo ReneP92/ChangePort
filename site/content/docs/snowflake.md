@@ -1,0 +1,212 @@
+# Snowflake destinations
+
+A Snowflake destination keeps tables of a [Postgres source](postgres.md) in
+your Snowflake account: each table lands as a warehouse table of its own,
+first with the rows already there, then with every insert, update and
+delete merged into it at the pace you choose. You query them like any other
+Snowflake table, without touching your production database.
+
+## What you need
+
+- **A Postgres source** that syncs the tables you want in Snowflake. A
+  destination delivers one source's tables; add one destination per source.
+  It starts each table from the copy of its rows the source made when it
+  began syncing it, which the source's topics keep for their retention, 7
+  days unless you chose another. A table synced for longer than that can
+  land once Changeport can resync tables; until then the console shows it,
+  with why, but cannot choose it.
+- **A Snowflake account,** of any edition, on any cloud, and someone who can
+  run SQL in it as `ACCOUNTADMIN` once, to let Changeport in.
+- **A database** for the tables to land in. Changeport needs a schema of
+  it, which the setup SQL creates if there is none. A schema of its own
+  keeps Changeport's tables apart from yours.
+- **A warehouse** to run the merges. Snowflake bills its time to your
+  account; an extra-small warehouse of its own keeps that cost apart and
+  is enough for most destinations (see [What it costs](#what-it-costs)).
+
+## Adding a destination
+
+Admins add a destination from **Destinations** in the console. The wizard
+takes five steps:
+
+1. **Connect:** a name for the destination, its source, your account
+   identifier (`ORGANIZATION-ACCOUNT`, as Snowsight shows it under your
+   account's details, or the account's URL), and the database, schema and
+   warehouse to use.
+2. **Choose tables:** the source's tables to deliver, each with the
+   warehouse table it lands in, and how often they catch up.
+3. **Run the setup SQL:** the SQL that lets Changeport in, which you run
+   yourself (see [The setup SQL](#the-setup-sql)).
+4. **Verify:** Changeport signs in as its user and checks the account, the
+   role, the schema, the tables and the warehouse, each with what it found
+   or what to do. Fix what fails and check again; Changeport also checks
+   again by itself.
+5. **Start:** once every check passes, the destination starts on its own.
+
+A destination left half set up waits on its page, under **Finish setting
+up**, until you come back to it.
+
+## The setup SQL
+
+Changeport never runs SQL that changes your account's security: you run
+every statement, and can read it first. The console shows the setup SQL for
+your destination. For a destination named `analytics`, landing in
+`ANALYTICS.SHOP` and run by `CHANGEPORT_WH`, it reads:
+
+```sql
+CREATE ROLE IF NOT EXISTS "CHANGEPORT_ANALYTICS_K7M2P9";
+GRANT ROLE "CHANGEPORT_ANALYTICS_K7M2P9" TO ROLE SYSADMIN;
+GRANT USAGE ON WAREHOUSE "CHANGEPORT_WH" TO ROLE "CHANGEPORT_ANALYTICS_K7M2P9";
+GRANT USAGE ON DATABASE "ANALYTICS" TO ROLE "CHANGEPORT_ANALYTICS_K7M2P9";
+CREATE SCHEMA IF NOT EXISTS "ANALYTICS"."SHOP";
+GRANT USAGE, CREATE TABLE ON SCHEMA "ANALYTICS"."SHOP" TO ROLE "CHANGEPORT_ANALYTICS_K7M2P9";
+CREATE NETWORK POLICY IF NOT EXISTS "CHANGEPORT_ANALYTICS_K7M2P9" ALLOWED_IP_LIST = ('203.0.113.7');
+ALTER NETWORK POLICY "CHANGEPORT_ANALYTICS_K7M2P9" SET ALLOWED_IP_LIST = ('203.0.113.7');
+CREATE USER IF NOT EXISTS "CHANGEPORT_ANALYTICS_K7M2P9" TYPE = SERVICE;
+ALTER USER "CHANGEPORT_ANALYTICS_K7M2P9" SET
+  RSA_PUBLIC_KEY = '<the public key the console shows>'
+  DEFAULT_ROLE = "CHANGEPORT_ANALYTICS_K7M2P9"
+  DEFAULT_WAREHOUSE = "CHANGEPORT_WH"
+  NETWORK_POLICY = "CHANGEPORT_ANALYTICS_K7M2P9";
+GRANT ROLE "CHANGEPORT_ANALYTICS_K7M2P9" TO USER "CHANGEPORT_ANALYTICS_K7M2P9";
+```
+
+It makes:
+
+- **A role** that may use the warehouse and the database, and create tables
+  in the schema, and nothing else. It owns the tables it creates, which
+  your administrators see, as `SYSADMIN` has the role.
+- **A network policy** that lets Changeport's user sign in only from
+  Changeport's addresses, which the console lists.
+- **A service user** that signs in with a key rather than a password. The
+  SQL holds the key's public half; its private half never leaves
+  Changeport.
+
+Its names end with an ID of the destination's own, so that a destination
+made again under the same name never takes over an old one's user. Running
+the SQL again is safe: it changes nothing but the key and the addresses.
+
+## What lands in Snowflake
+
+Each table lands as a warehouse table of the same name in the destination's
+schema. A name Snowflake takes without quotes lands in upper case, as
+Snowflake keeps such names: `public.orders` lands as `ORDERS`, so your
+queries need no quotes. Any other name, such as `order-items`, lands
+exactly as it is, and queries quote it: `"order-items"`. Columns are named
+the same way. Two tables of the source that would land in the same
+warehouse table, such as `public.users` and `auth.users`, cannot both go
+to one destination.
+
+Each warehouse table has the source table's primary key, and its columns
+in Snowflake's types, chosen so that every value lands exactly: integers
+as `NUMBER(38,0)`, `numeric(p,s)` as `NUMBER(p,s)`, `timestamptz` as
+`TIMESTAMP_TZ`, `jsonb` as `VARIANT`, arrays as `ARRAY`, and so on. A
+`numeric` without a precision lands as exact text, as it can hold more
+digits than Snowflake's numbers; give the column a precision of 38 digits
+or fewer to have it land as a number.
+
+When the source table changes:
+
+- **A column added** is added to the warehouse table. Rows that have not
+  changed since hold null in it.
+- **A `numeric` given more digits** at the same scale widens the warehouse
+  column.
+- **A column dropped** stays in the warehouse table, with the values it
+  had; new rows hold null in it.
+- **A change Snowflake cannot make in place,** such as a new primary key or
+  a column changed to another type, stops the table, with what changed.
+  See [When a table stops](#when-a-table-stops).
+
+## Deletes and Changeport's columns
+
+Changeport adds four columns to every warehouse table, each starting with
+`_CHANGEPORT_`:
+
+| Column                   | What it holds                                                       |
+| ------------------------ | ------------------------------------------------------------------- |
+| `_CHANGEPORT_DELETED`    | `TRUE` once the row was deleted in Postgres                         |
+| `_CHANGEPORT_OFFSET`     | where the row's latest change is in its topic, which orders changes |
+| `_CHANGEPORT_CHANGED_AT` | when the row's latest change committed in Postgres                  |
+| `_CHANGEPORT_SYNCED_AT`  | when that change landed in Snowflake                                |
+
+A deleted row is marked, not removed: it stays in the warehouse table with
+`_CHANGEPORT_DELETED` set to `TRUE` and the values it had before the
+delete, so that you can still count what was there. A truncate marks every
+row of the table this way.
+
+### Hiding deleted rows
+
+A view of the rows Postgres has now, without Changeport's columns:
+
+```sql
+CREATE OR REPLACE VIEW ANALYTICS.SHOP.ORDERS_CURRENT AS
+SELECT * EXCLUDE (_CHANGEPORT_DELETED, _CHANGEPORT_OFFSET, _CHANGEPORT_CHANGED_AT, _CHANGEPORT_SYNCED_AT)
+FROM ANALYTICS.SHOP.ORDERS
+WHERE NOT _CHANGEPORT_DELETED;
+```
+
+Snowflake fixes a view's columns when it creates it, so run the statement
+again when the source table gains a column.
+
+## How often tables catch up
+
+Each catch-up merges every change a table's source made since the last
+one. You choose the pace when you add the destination, and can change
+it on its page.
+
+The console shows, for each table, the rows merged, when its latest
+change was made in Postgres, and how far behind its source it is: how long
+ago it last held every change the source had made. At a pace of every 15
+minutes, a table is up to about 15 minutes behind.
+
+## What it costs
+
+Snowflake bills the warehouse's time to your account: by the second while it runs, and at
+least a minute each time it resumes, at 1 credit an hour for an
+extra-small warehouse. For a destination of a few tables, on an
+extra-small warehouse of its own that suspends a minute after its last
+query, a catch-up takes about a minute, so the pace decides the cost:
+
+| Pace               | Credits a month, about |
+| ------------------ | ---------------------- |
+| About every minute | 730                    |
+| Every 5 minutes    | 150                    |
+| Every 15 minutes   | 50                     |
+| Every hour         | 13                     |
+| Every 6 hours      | 2                      |
+| Once a day         | under 1                |
+
+A warehouse you run for other work anyway costs only the seconds each
+catch-up takes. The first copy of each table costs the time it takes,
+once.
+
+## When a table stops
+
+A table that cannot land stops, with why and what to do on the
+destination's page. The destination's other tables keep landing.
+
+Some stops need a resync, which copies the table anew from the source into
+a fresh warehouse table. The console will offer it on the destination's
+page; until then, such a table keeps the rows it has.
+
+- **Something in your account,** such as Changeport's key no longer
+  signing in, the role missing a privilege, or a resource monitor
+  suspending the warehouse, stops every table. Put it right, often by
+  running the setup SQL again; each catch-up tries again, and the tables
+  resume once it works.
+- **A change the warehouse table cannot follow,** such as a column changed
+  to another type, stops that table at the change, after every change
+  before it has landed. It needs a resync.
+- **A table whose changes are gone,** as when a destination stays paused
+  for longer than its source's topics keep messages (7 days unless you
+  chose another), stops too, and needs a resync.
+
+## Pausing and deleting
+
+A paused destination stops resuming your warehouse. It catches up when it
+resumes, for as long as its source's topics still hold the changes.
+
+Deleting a destination stops its tables and deletes its key. Its warehouse
+tables stay, with their rows. The console then shows the SQL that removes
+its user, network policy and role, and the table that kept its place,
+from your account; copy it then, as the console cannot show it again.
