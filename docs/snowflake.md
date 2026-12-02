@@ -494,7 +494,7 @@ change is in the audit log.
 | Route | What it does |
 | --- | --- |
 | `GET destination-options` | The paces, each with the credits it uses a month, the default pace, the most tables, and the addresses Changeport signs in from |
-| `GET destination-tables?source={source}` | The table picker: each of the source's tables with its warehouse table, why it cannot land, such as a name of Changeport's, and the source's other tables that would land in the same warehouse table, of which a destination delivers one |
+| `GET destination-tables?source={source}` | The table picker: each of the source's tables with its warehouse table, why it cannot land, such as a name of Changeport's or a topic whose first messages retention dropped (until #229 resyncs it), and the source's other tables that would land in the same warehouse table, of which a destination delivers one |
 | `GET`, `POST destinations` | Lists destinations, or creates one, with an ID the console chooses, and answers with its setup SQL |
 | `GET`, `PATCH destinations/{destination}` | A destination with its checks, its setup SQL and each table's progress; or changes its tables, warehouse, pace or state |
 | `DELETE destinations/{destination}?confirm={destination}` | Deletes a destination, with its name typed, and answers with its cleanup SQL |
@@ -529,6 +529,15 @@ change is in the audit log.
   destination into the schema has the stronger claim on, by the
   controller's rules (see [Guardrails](#guardrails)). A destination or
   table the controller refused claims nothing.
+- **How far behind:** each table's `caughtUpAt` is when it last caught up
+  with everything its topic held, from the sink's
+  `changeport_sink_caught_up_timestamp_seconds` in VictoriaMetrics
+  (`metrics.SinkCaughtUp`), so a table is at most that long behind its
+  source. The query looks back 30 days, as long as VictoriaMetrics keeps
+  samples, so that a table stopped, paused or of a sink that is down shows
+  falling behind rather than nothing, and the console leaves out what
+  was reported before the destination was created, of an earlier
+  destination of the name. Without the metrics store, the tables have none.
 - **Access:** the console's service account may read and change
   `SnowflakeDestination` resources, but not their status, and neither read
   nor create their key Secrets. `hack/console-access-test.sh` checks that

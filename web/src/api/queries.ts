@@ -9,10 +9,12 @@ import {
   type AlertList,
   type AlertThresholds,
   type ApiClient,
+  type DestinationChange,
   type EnvironmentChange,
   type Environments,
   type Me,
   type NewCustomer,
+  type NewDestination,
   type NewEnvironment,
   type NewSource,
   type NewTopic,
@@ -644,6 +646,140 @@ export function useDeleteTopic() {
       }
     },
     onSuccess: () => queries.invalidateQueries({ queryKey: ["customer", "topics"] }),
+  });
+}
+
+/** What adding a Snowflake destination offers: the paces and the addresses Changeport signs in from. */
+export function useDestinationOptions() {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  return useQuery({
+    queryKey: ["customer", "destination-options", organization],
+    queryFn: async () => unwrap(await api.GET("/api/customer/destination-options")),
+    staleTime: Infinity,
+  });
+}
+
+/** The tables of a source a destination may deliver, each with its warehouse table. */
+export function useDestinationTables(source: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  return useQuery({
+    queryKey: ["customer", "destination-tables", organization, source],
+    queryFn: async () =>
+      unwrap(await api.GET("/api/customer/destination-tables", { params: { query: { source } } }))
+        .tables,
+    enabled: source !== "",
+  });
+}
+
+/** The active organization's Snowflake destinations. */
+export function useDestinations() {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  return useQuery({
+    queryKey: ["customer", "destinations", organization],
+    queryFn: async () => unwrap(await api.GET("/api/customer/destinations")).destinations,
+    refetchInterval: 10_000,
+  });
+}
+
+/**
+ * One Snowflake destination, refreshed often while its key or checks are on
+ * their way. Once it is gone, the query fails with a 404.
+ */
+export function useDestination(name: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  return useQuery({
+    queryKey: ["customer", "destinations", organization, name],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/customer/destinations/{destination}", {
+          params: { path: { destination: name } },
+        }),
+      ),
+    refetchInterval: (query) => {
+      if (query.state.error instanceof ApiError && query.state.error.status === 404) {
+        return false;
+      }
+      // Quickly while its key or checks are on their way, as the setup waits.
+      const destination = query.state.data;
+      return destination && !destination.checking && destination.setup ? 10_000 : 3_000;
+    },
+    retry: (failures, error) =>
+      !(error instanceof ApiError && error.status === 404) && failures < 3,
+  });
+}
+
+/** Creates a destination, answering with its setup SQL, then refreshes the destinations. */
+export function useCreateDestination() {
+  const api = useApi();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async (destination: NewDestination) =>
+      unwrap(await api.POST("/api/customer/destinations", { body: destination })),
+    onSuccess: () => queries.invalidateQueries({ queryKey: ["customer", "destinations"] }),
+  });
+}
+
+/** Changes a destination's tables, warehouse, pace or state, then refreshes the destinations. */
+export function useChangeDestination(name: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async (change: DestinationChange) =>
+      unwrap(
+        await api.PATCH("/api/customer/destinations/{destination}", {
+          params: { path: { destination: name } },
+          body: change,
+        }),
+      ),
+    onSuccess: async (destination) => {
+      queries.setQueryData(["customer", "destinations", organization, name], destination);
+      await queries.invalidateQueries({ queryKey: ["customer", "destinations"] });
+    },
+  });
+}
+
+/**
+ * Asks for a destination's checks. Its answer, which says they are due,
+ * shows at once, and the destination refreshes while they run.
+ */
+export function useCheckDestination(name: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST("/api/customer/destinations/{destination}/checks", {
+          params: { path: { destination: name } },
+        }),
+      ),
+    // A refresh sent before the request would answer that no checks are due.
+    onMutate: () =>
+      queries.cancelQueries({ queryKey: ["customer", "destinations", organization, name] }),
+    onSuccess: (destination) => {
+      queries.setQueryData(["customer", "destinations", organization, name], destination);
+    },
+  });
+}
+
+/**
+ * Deletes a destination, with its name typed, answering with the SQL that
+ * removes what it left in the account.
+ */
+export function useDeleteDestination(name: string) {
+  const api = useApi();
+  return useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.DELETE("/api/customer/destinations/{destination}", {
+          params: { path: { destination: name }, query: { confirm: name } },
+        }),
+      ).cleanup,
   });
 }
 

@@ -2903,6 +2903,10 @@ components:
           type: string
           format: date-time
           description: When the latest change merged committed in Postgres
+        caughtUpAt:
+          type: string
+          format: date-time
+          description: When the table last caught up with every change its source had made; its warehouse table holds them all, so it is at most this far behind
         message:
           type: string
           description: Why the table is refused, waits or stopped

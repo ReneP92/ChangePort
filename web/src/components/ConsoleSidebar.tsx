@@ -22,6 +22,7 @@ import {
   Settings2,
   UserRound,
   Users,
+  Warehouse,
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -341,6 +342,13 @@ function EnvironmentSection({
               icon={Database}
               label="Sources"
               active={page("/sources")}
+              onClick={close}
+            />
+            <SubItem
+              to={environmentPath(environment.name, "/destinations")}
+              icon={Warehouse}
+              label="Destinations"
+              active={page("/destinations")}
               onClick={close}
             />
             <SubItem

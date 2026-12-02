@@ -215,7 +215,9 @@ func TestDestinationOptions(t *testing.T) {
 // and why it cannot land, if it cannot.
 func TestTheTablePickerSaysWhereEachTableLands(t *testing.T) {
 	f := newFixture(t)
-	f.sources.addApp("public.orders", "auth.users", "public.users", "public._changeport_audit", "public.order-items")
+	f.sources.addApp("public.orders", "auth.users", "public.users", "public._changeport_audit", "public.order-items", "public.events")
+	// Retention dropped the first messages of events' topic.
+	f.clusters.starts["acme/app.public.events"] = 1200
 	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
 	status, body, _ := get(t, f.handler, "/api/customer/destination-tables?source=app", admin)
 	if status != 200 {
@@ -238,6 +240,7 @@ func TestTheTablePickerSaysWhereEachTableLands(t *testing.T) {
 		"public.users USERS, as auth.users",
 		"public._changeport_audit _CHANGEPORT_AUDIT: Names starting with _CHANGEPORT_ are Changeport's own.",
 		"public.order-items order-items",
+		"public.events EVENTS: Its topic app.public.events no longer holds the source's first copy of its rows, which retention dropped, so it can land once Changeport can resync tables.",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the picker\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -393,14 +396,22 @@ func TestADestinationSaysHowFarEachTableIs(t *testing.T) {
 		t.Errorf("the destination %+v", got)
 	}
 	orders, customers := got.Tables[0], got.Tables[1]
-	if orders.State != api.DestinationTableStatusStateMerging || orders.RowsMerged != 1200 || !orders.LatestChangeAt.Equal(merged.Time) || orders.Message != nil {
+	if orders.State != api.DestinationTableStatusStateMerging || orders.RowsMerged != 1200 || !orders.LatestChangeAt.Equal(merged.Time) || orders.Message != nil ||
+		orders.CaughtUpAt == nil || !orders.CaughtUpAt.Equal(fakeCaughtUp) {
 		t.Errorf("orders %+v", orders)
 	}
-	if customers.State != api.DestinationTableStatusStateStopped || customers.Message == nil || !strings.HasSuffix(*customers.Message, "resync the table.") {
+	// The sink has not caught customers up since it started.
+	if customers.State != api.DestinationTableStatusStateStopped || customers.Message == nil || !strings.HasSuffix(*customers.Message, "resync the table.") ||
+		customers.CaughtUpAt != nil {
 		t.Errorf("customers %+v", customers)
 	}
 	if status, body, _ := get(t, f.handler, "/api/customer/destinations", member); status != 200 || len(decode[api.DestinationList](t, body).Destinations) != 1 {
 		t.Errorf("the list = %d %s", status, body)
+	}
+	// A destination of the name made after orders caught up is another's.
+	destination.CreationTimestamp = metav1.NewTime(fakeCaughtUp.Add(time.Minute))
+	if _, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", member); decode[api.Destination](t, body).Tables[0].CaughtUpAt != nil {
+		t.Errorf("a new destination of the name has its tables caught up at an earlier one's time: %s", body)
 	}
 	if status, body, _ := get(t, f.handler, "/api/customer/destinations/lake", member); status != 404 || !strings.Contains(body, "There is no Snowflake destination lake.") {
 		t.Errorf("a destination that does not exist = %d %s", status, body)

@@ -791,6 +791,9 @@ type fakeClusters struct {
 	// described are the consumer groups Kafka describes, by customer, when
 	// a test sets them.
 	described map[string][]ConsumerGroup
+	// starts are the first offsets topics hold, by customer/topic; others
+	// start at 0.
+	starts map[string]int64
 	// positions are where groups are on each partition, by customer/group;
 	// a time puts a group halfway between a partition's start and end.
 	positions map[string][]PartitionPosition
@@ -804,7 +807,7 @@ type fakeClusters struct {
 func newFakeClusters() *fakeClusters {
 	return &fakeClusters{
 		notReady: map[string]bool{}, topics: map[string][]topics.Topic{}, groups: map[string][]string{}, altered: map[string]topics.Alteration{},
-		positions: map[string][]PartitionPosition{}, committed: map[string][]PartitionPosition{},
+		positions: map[string][]PartitionPosition{}, committed: map[string][]PartitionPosition{}, starts: map[string]int64{},
 	}
 }
 
@@ -903,6 +906,14 @@ func (f *fakeClusters) TopicConsumerGroups(_ context.Context, _, topic string) (
 	return append([]string{}, f.groups[topic]...), nil
 }
 
+func (f *fakeClusters) TopicStarts(_ context.Context, id string, names []string) (map[string]int64, error) {
+	starts := map[string]int64{}
+	for _, name := range names {
+		starts[name] = f.starts[id+"/"+name]
+	}
+	return starts, nil
+}
+
 func (f *fakeClusters) Brokers(_ context.Context, id string) ([]Broker, error) {
 	return []Broker{{Name: id + "-dual-role-0", Ready: true, Zone: "zone-a"}}, nil
 }
@@ -945,6 +956,9 @@ func (f *fakeClusters) ListenerCA(context.Context, string) (string, error) {
 // of fakeLags.
 type fakeMetrics struct{}
 
+// fakeCaughtUp is when the destination warehouse's orders caught up.
+var fakeCaughtUp = time.Date(2026, 11, 29, 9, 40, 0, 0, time.UTC)
+
 // fakeLag is a consumer group's lag on the tenant's orders topic.
 type fakeLag struct {
 	group             string
@@ -983,6 +997,13 @@ func (fakeMetrics) Instant(_ context.Context, tenant string, q metrics.Query, fi
 			})
 		}
 		return series, nil
+	}
+	if q == metrics.SinkCaughtUp {
+		// The destination warehouse's orders caught up at 09:40.
+		return []metrics.Series{{
+			Labels: map[string]string{"destination": "warehouse", "table": "public.orders"},
+			Points: []metrics.Point{{Time: at, Value: float64(fakeCaughtUp.Unix())}},
+		}}, nil
 	}
 	if q == metrics.BytesRejected || q == metrics.ProducerTopicErrors {
 		// Nothing refused: brokers report these only once a topic refuses

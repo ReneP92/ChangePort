@@ -3,24 +3,24 @@ import type { components } from "../../src/api/schema";
 import { kubectl, readFixtures } from "./fixtures";
 import {
   callAPI,
+  openOverview,
   postgresCA,
   psql,
   signedIn,
   type SignedIn,
+  shownSQL,
   snowflake,
   snowflakeAvailable,
   sourceLeftovers,
 } from "./helpers";
 
-// A Snowflake destination of customer A, made and run through the console's
-// API as the pages will (#227), into the Snowflake test account (README.md,
-// Snowflake): the source streams from the Postgres on kind that stands in
-// for a customer's database, the setup and cleanup SQL the API gives run as
-// the account's admin would, and the destination's tables land.
+// A Snowflake destination of customer A, added, watched, changed and
+// deleted from the console's pages (#227), into the Snowflake test account
+// (README.md, Snowflake): the source streams from the Postgres on kind that
+// stands in for a customer's database, the setup and cleanup SQL the pages
+// show run as the account's admin would, and the destination's tables land.
 
-type Destination = components["schemas"]["Destination"];
 type Source = components["schemas"]["Source"];
-type Problem = components["schemas"]["Problem"];
 
 let fixtures: ReturnType<typeof readFixtures>;
 // The source, and the destination's schema. The destination is named run,
@@ -83,7 +83,8 @@ async function until<T>(
   return last as T;
 }
 
-test("an admin delivers a source into Snowflake through the API, changes it and deletes it", async ({
+test("an admin delivers a source into Snowflake from the console, changes it and deletes it", async ({
+  page,
   browser,
   request,
 }) => {
@@ -93,11 +94,9 @@ test("an admin delivers a source into Snowflake through the API, changes it and 
     { schema: "public", name: "customers" },
     { schema: "public", name: "orders" },
   ];
-  // Signed in for the whole test, each call with a fresh token.
-  const admin = await signedIn(browser, fixtures.users.adminA);
-  const member = await signedIn(browser, fixtures.users.memberA);
 
   // A source, through the API as its wizard makes it.
+  const admin = await signedIn(browser, fixtures.users.adminA);
   const role = (await callAPI(request, "POST", "/api/customer/sources/setup-sql", admin, {
     step: "role",
     name: source,
@@ -137,156 +136,188 @@ test("an admin delivers a source into Snowflake through the API, changes it and 
     (s) => s.phase === "Streaming",
     10 * 60_000,
   );
-
-  // A member sees the options and where each table would land, but adds no
-  // destination.
   const options = (await callAPI(
     request,
     "GET",
     "/api/customer/destination-options",
-    member,
+    admin,
   )) as Answer<components["schemas"]["DestinationOptions"]>;
-  expect(options.status).toBe(200);
-  expect(options.body.paces.map((p) => p.intervalSeconds)).toContain(60);
   // kind signs in from this machine's public address.
   expect(options.body.egressAddresses).toHaveLength(1);
-  const picker = (await callAPI(
-    request,
-    "GET",
-    `/api/customer/destination-tables?source=${source}`,
-    member,
-  )) as Answer<components["schemas"]["DestinationTableList"]>;
-  expect(picker.body.tables).toEqual([
-    { schema: "public", name: "customers", warehouseTable: "CUSTOMERS", available: true },
-    { schema: "public", name: "orders", warehouseTable: "ORDERS", available: true },
-  ]);
-  const newDestination = {
-    name: destination,
-    source,
-    account: process.env.SNOWFLAKE_ACCOUNT,
-    database: "changeport_test",
-    schema,
-    warehouse: "CHANGEPORT_TEST_WH",
-    tables,
-    intervalSeconds: 60,
-  };
-  expect(
-    (await callAPI(request, "POST", "/api/customer/destinations", member, newDestination)).status,
-  ).toBe(403);
+  await admin.close();
 
-  // The admin's mistakes are refused with what to do.
-  const locator = (await callAPI(request, "POST", "/api/customer/destinations", admin, {
-    ...newDestination,
-    account: "xy12345.us-east-1",
-  })) as Answer<Problem>;
-  expect(locator.status).toBe(400);
-  expect(locator.body.field).toBe("account");
-  expect(locator.body.detail).toContain(
-    "an account locator, such as XY12345.us-east-1, does not work",
-  );
+  // A member learns what a destination is for, and adds none.
+  const member = await (await browser.newContext()).newPage();
+  await openOverview(member, fixtures.users.memberA);
+  await member
+    .getByRole("navigation", { name: "Console" })
+    .getByRole("link", { name: "Destinations" })
+    .click();
+  const memberMain = member.getByRole("main");
+  await expect(memberMain.getByText("There are no destinations yet.")).toBeVisible();
+  await expect(memberMain.getByText("Ask an admin of your organization to add one.")).toBeVisible();
+  await expect(memberMain.getByRole("link", { name: "Add destination" })).toHaveCount(0);
 
-  // Created, the destination comes with the SQL that lets it in.
-  const made = (await callAPI(
-    request,
-    "POST",
-    "/api/customer/destinations",
-    admin,
-    newDestination,
-  )) as Answer<Destination>;
-  expect(made.status, JSON.stringify(made.body)).toBe(201);
-  id = made.body.id;
-  expect(made.body.database).toBe("CHANGEPORT_TEST");
-  expect(made.body.user).toBe(`CHANGEPORT_RUN_${id.toUpperCase()}`);
-  const path = `/api/customer/destinations/${destination}`;
-  // The answer waits a few seconds for the key; should it come later, the
-  // destination has it then.
-  const withKey =
-    made.body.setup === undefined
-      ? await until<Destination>(request, path, admin, (d) => d.setup !== undefined, 60_000)
-      : made.body;
-  const setup = withKey.setup?.sql ?? "";
-  expect(setup).toContain(`ALLOWED_IP_LIST = ('${options.body.egressAddresses[0]}')`);
-  expect(setup).toContain(`RSA_PUBLIC_KEY = '${withKey.publicKey ?? ""}'`);
+  // The admin adds one from the destinations page.
+  await openOverview(page, fixtures.users.adminA);
+  const main = page.getByRole("main");
+  await page
+    .getByRole("navigation", { name: "Console" })
+    .getByRole("link", { name: "Destinations" })
+    .click();
+  await expect(main.getByRole("heading", { name: "Snowflake destinations" })).toBeVisible();
+  await expect(
+    main.getByText("A destination copies the tables of a Postgres source"),
+  ).toBeVisible();
+  await main.getByRole("link", { name: "Add destination" }).click();
+  await expect(main.getByRole("heading", { name: "Add a Snowflake destination" })).toBeVisible();
 
-  // Before the SQL runs, the checks fail and say why.
-  const failing = await until<Destination>(
-    request,
-    path,
-    admin,
-    (d) => !d.checking && d.checks !== undefined,
-    3 * 60_000,
-  );
-  expect(failing.checks?.ok).toBe(false);
-  expect(failing.ready).toBe(false);
-  expect(failing.checks?.results.find((r) => r.status === "fail")?.message).toBeTruthy();
+  // 1. Connect, first with an account locator, which Snowflake keys do not
+  // sign in with.
+  await main.getByLabel("Destination name").fill("Run");
+  await expect(
+    main.getByText("Use lowercase letters, digits and dashes", { exact: false }),
+  ).toBeVisible();
+  await main.getByLabel("Destination name").fill(destination);
+  await main.getByRole("combobox", { name: "Source" }).click();
+  await page.getByRole("option", { name: source, exact: true }).click();
+  await main.getByLabel("Account identifier").fill("xy12345.us-east-1");
+  await main.getByLabel("Database").fill("changeport_test");
+  await main.getByLabel("Schema").fill(schema);
+  await main.getByLabel("Warehouse").fill("CHANGEPORT_TEST_WH");
+  await main.getByRole("button", { name: "Continue" }).click();
 
-  // The admin runs the SQL, and has the checks run again.
+  // 2. The tables, each with where it lands, and the pace.
+  const picker = main.getByRole("list", { name: "Tables" });
+  await expect(picker.getByRole("listitem")).toHaveCount(2);
+  await expect(picker).toContainText("public.customersLands in CUSTOMERS");
+  await expect(picker).toContainText("public.ordersLands in ORDERS");
+  await main.getByRole("button", { name: "Choose all" }).click();
+  await expect(main.getByText("2 tables chosen.")).toBeVisible();
+  await main.getByLabel("About every minute").check();
+  await main.getByRole("button", { name: "Create destination" }).click();
+  // The locator sends the wizard back to the account, with what to do.
+  await expect(
+    main.getByText("an account locator, such as XY12345.us-east-1, does not work", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await main.getByLabel("Account identifier").fill(process.env.SNOWFLAKE_ACCOUNT ?? "");
+  await main.getByRole("button", { name: "Continue" }).click();
+  await expect(main.getByText("2 tables chosen.")).toBeVisible();
+  await main.getByRole("button", { name: "Create destination" }).click();
+
+  // 3. The setup SQL, with the destination's key and Changeport's address.
+  await expect(main.getByRole("heading", { name: "Run the setup SQL" })).toBeVisible({
+    timeout: 60_000,
+  });
+  const setup = await shownSQL(main);
+  expect(setup).toContain(`ALLOWED_IP_LIST = ('${options.body.egressAddresses[0] ?? ""}')`);
+  const user = /CREATE USER IF NOT EXISTS "(CHANGEPORT_RUN_[A-Z0-9]+)"/.exec(setup)?.[1] ?? "";
+  expect(user).not.toBe("");
+  id = user.slice("CHANGEPORT_RUN_".length).toLowerCase();
+
+  // 4. Before the SQL runs, the checks fail and say why.
+  await main.getByRole("button", { name: "I ran it" }).click();
+  const checks = main.getByRole("list", { name: "Checks" });
+  await expect(checks).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(checks.getByRole("img", { name: "Failed" }).first()).toBeVisible();
+  await expect(main.getByRole("button", { name: "Continue" })).toHaveCount(0);
+
+  // The admin runs the SQL, and checks again.
   snowflake(setup);
   // The test user reads the warehouse tables as the account's
   // administrators do, whose role the setup SQL grants the destination's.
-  snowflake(`GRANT ROLE ${made.body.role} TO ROLE CHANGEPORT_TEST;`);
-  expect((await callAPI(request, "POST", `${path}/checks`, member)).status).toBe(403);
-  const asked = (await callAPI(request, "POST", `${path}/checks`, admin)) as Answer<Destination>;
-  expect(asked.status).toBe(202);
-  expect(asked.body.checking).toBe(true);
-  const passed = await until<Destination>(request, path, admin, (d) => !d.checking, 3 * 60_000);
-  expect(passed.checks?.results.filter((r) => r.status !== "pass")).toEqual([]);
-  expect(passed.checks?.ok).toBe(true);
+  snowflake(`GRANT ROLE ${user} TO ROLE CHANGEPORT_TEST;`);
+  await main.getByRole("button", { name: "Check again" }).click();
+  await expect(main.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(checks.getByRole("img", { name: "Passed" })).toHaveCount(8);
 
-  // Each table lands, and the API says how far it is, to members too.
-  const landed = await until<Destination>(
-    request,
-    path,
-    member,
-    (d) => d.tables.every((t) => t.state === "Merging" && t.rowsMerged > 0),
-    10 * 60_000,
-  );
-  expect(landed.ready).toBe(true);
-  expect(landed.phase).toBe("Merging");
+  // 5. Started, it leads to its page.
+  await main.getByRole("button", { name: "Continue" }).click();
+  await expect(main.getByRole("heading", { name: "Start" })).toBeVisible();
+  await main.getByRole("link", { name: "Open destination" }).click();
+  await expect(main.getByRole("heading", { name: "Tables" })).toBeVisible();
+
+  // Each table lands, and its page says how far it is: rows merged, its
+  // latest change and how far behind its source, which the sink's metrics
+  // tell.
+  for (const name of ["public.customers", "public.orders"]) {
+    const row = main.getByRole("listitem", { name });
+    await expect(row).toContainText("Merging", { timeout: 10 * 60_000 });
+    await expect(row).not.toContainText("Rows merged0");
+    await expect(row).toContainText(/Behind(Under a minute|\d+ minutes?)/, { timeout: 5 * 60_000 });
+  }
   const customers = Number(psql("SELECT count(*) FROM customers"));
   expect(Number(snowflake(`SELECT COUNT(*) FROM CHANGEPORT_TEST.${schema}.CUSTOMERS;`))).toBe(
     customers,
   );
-  expect((await callAPI(request, "PATCH", path, member, { state: "Stopped" })).status).toBe(403);
 
-  // Paused, then resumed with one table fewer, whose warehouse table stays.
-  const stopped = (await callAPI(request, "PATCH", path, admin, {
-    state: "Stopped",
-  })) as Answer<Destination>;
-  expect(stopped.status).toBe(200);
-  await until<Destination>(request, path, admin, (d) => d.phase === "Stopped", 2 * 60_000);
-  const resumed = (await callAPI(request, "PATCH", path, admin, {
-    state: "Running",
-    tables: [{ schema: "public", name: "orders" }],
-  })) as Answer<Destination>;
-  expect(resumed.status).toBe(200);
-  expect(resumed.body.tables.map((t) => t.name)).toEqual(["orders"]);
-  await until<Destination>(
-    request,
-    path,
-    admin,
-    (d) => d.ready && d.tables.length === 1,
-    3 * 60_000,
+  // The list says the same, and so do the pages for the member, who changes
+  // nothing.
+  await member
+    .getByRole("navigation", { name: "Console" })
+    .getByRole("link", { name: "Destinations" })
+    .click();
+  await expect(memberMain.getByRole("row").filter({ hasText: destination })).toContainText(source);
+  await memberMain.getByRole("link", { name: destination, exact: true }).click();
+  await expect(memberMain.getByRole("listitem", { name: "public.orders" })).toContainText(
+    "Merging",
   );
+  for (const button of ["Change tables", "Pause", "Delete destination"]) {
+    await expect(memberMain.getByRole("button", { name: button })).toHaveCount(0);
+  }
+  await member.context().close();
+
+  // Paused, then resumed.
+  await main.getByRole("button", { name: "Pause" }).click();
+  await expect(main.getByRole("status").filter({ hasText: "Paused." })).toBeVisible();
+  await main.getByRole("button", { name: "Resume" }).click();
+  await expect(main.getByRole("button", { name: "Pause" })).toBeVisible();
+
+  // One table fewer, whose warehouse table stays.
+  await main.getByRole("button", { name: "Change tables" }).click();
+  const change = page.getByRole("dialog", { name: `Tables of ${destination}` });
+  await change.getByRole("checkbox", { name: /public\.customers/ }).click();
+  await change.getByRole("button", { name: "Remove 1 table" }).click();
+  await expect(change).toBeHidden();
+  await expect(main.getByRole("listitem", { name: "public.customers" })).toHaveCount(0);
+  await expect(main.getByRole("listitem", { name: "public.orders" })).toBeVisible();
 
   // Deleted, with its name typed, it leaves the SQL that removes its user,
   // role, network policy and offsets, and its warehouse tables stay.
-  expect((await callAPI(request, "DELETE", `${path}?confirm=lake`, admin)).status).toBe(400);
-  const deleted = (await callAPI(
-    request,
-    "DELETE",
-    `${path}?confirm=${destination}`,
-    admin,
-  )) as Answer<components["schemas"]["DestinationDeleted"]>;
-  expect(deleted.status).toBe(200);
-  expect(deleted.body.cleanup.sql).toContain(`DROP USER IF EXISTS "${made.body.user}";`);
+  await main.getByRole("button", { name: "Delete destination" }).click();
+  const deletion = page.getByRole("dialog", { name: `Delete ${destination}?` });
+  const confirm = deletion.getByRole("button", { name: "Delete destination" });
+  await expect(confirm).toBeDisabled();
+  await deletion.getByLabel(/to confirm/).fill(destination);
+  await confirm.click();
+  await expect(
+    main.getByRole("heading", { name: "Remove what it left in your account" }),
+  ).toBeVisible();
+  const cleanup = await shownSQL(main);
+  expect(cleanup).toContain(`DROP USER IF EXISTS "${user}";`);
   await expect
-    .poll(async () => (await callAPI(request, "GET", path, admin)).status, { timeout: 2 * 60_000 })
-    .toBe(404);
-  snowflake(deleted.body.cleanup.sql);
+    .poll(
+      () =>
+        kubectl([
+          "-n",
+          `customer-${fixtures.customers.a.id}`,
+          "get",
+          "snowflakedestinations",
+          "-o",
+          "name",
+        ]),
+      {
+        timeout: 2 * 60_000,
+      },
+    )
+    .toBe("");
+  snowflake(cleanup);
   expect(Number(snowflake(`SELECT COUNT(*) FROM CHANGEPORT_TEST.${schema}.CUSTOMERS;`))).toBe(
     customers,
   );
-  expect(snowflake(`SHOW USERS LIKE '${made.body.user}';`)).toBe("");
-  await Promise.all([admin.close(), member.close()]);
+  expect(snowflake(`SHOW USERS LIKE '${user}';`)).toBe("");
+  await main.getByRole("link", { name: "Back to destinations" }).click();
+  await expect(main.getByText("There are no destinations yet.")).toBeVisible();
 });

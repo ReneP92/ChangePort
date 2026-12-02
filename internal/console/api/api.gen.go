@@ -1182,6 +1182,9 @@ type DestinationTableList struct {
 
 // DestinationTableStatus defines model for DestinationTableStatus.
 type DestinationTableStatus struct {
+	// CaughtUpAt When the table last caught up with every change its source had made; its warehouse table holds them all, so it is at most this far behind
+	CaughtUpAt *time.Time `json:"caughtUpAt,omitempty"`
+
 	// LatestChangeAt When the latest change merged committed in Postgres
 	LatestChangeAt *time.Time `json:"latestChangeAt,omitempty"`
 

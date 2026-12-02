@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   errorText,
@@ -22,10 +22,10 @@ import {
 import { Notice } from "@/components/Notice";
 import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
+import { Choice, Field, StepCard, WizardSteps } from "@/components/Wizard";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { RadioGroup } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -35,7 +35,6 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatRetention } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { CheckList } from "@/pages/sources/CheckList";
 import { EgressAddresses } from "@/pages/sources/EgressAddresses";
@@ -307,39 +306,7 @@ function Wizard({ options }: { options: SourceOptions }) {
       title="Add a Postgres source"
       className="[&>*]:max-w-3xl"
     >
-      <header className="flex flex-col gap-3">
-        <p className="text-sm text-muted-foreground sm:hidden">
-          Step {step + 1} of {steps.length}: {steps[step]}
-        </p>
-        <ol aria-label="Steps" className="flex gap-2 text-sm max-sm:hidden">
-          {steps.map((name, i) => (
-            <li
-              key={name}
-              aria-current={i === step ? "step" : undefined}
-              className={cn(
-                "flex items-center gap-2",
-                i === step ? "font-medium text-foreground" : "text-muted-foreground",
-              )}
-            >
-              <span
-                className={cn(
-                  "flex size-5 items-center justify-center rounded-full border text-xs tabular-nums",
-                  i < step && "border-primary bg-primary text-primary-foreground",
-                  i === step && "border-foreground",
-                )}
-              >
-                {i + 1}
-              </span>
-              {name}
-              {i < steps.length - 1 && (
-                <span aria-hidden className="text-muted-foreground/60">
-                  ›
-                </span>
-              )}
-            </li>
-          ))}
-        </ol>
-      </header>
+      <WizardSteps steps={steps} step={step} />
 
       <form
         onSubmit={(event) => {
@@ -696,77 +663,5 @@ function nextLabel(step: number): string {
 function busyLabel(step: number): string {
   return (
     ["Checking", "Checking", "Preparing", "Checking", "Checking", "Starting"][step] ?? "Working"
-  );
-}
-
-function StepCard({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
-  return (
-    <>
-      <CardHeader>
-        <CardTitle>
-          <h2>{title}</h2>
-        </CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-5">{children}</CardContent>
-    </>
-  );
-}
-
-function Field({
-  id,
-  label,
-  hint,
-  problem,
-  children,
-}: {
-  id: string;
-  label: string;
-  hint?: string;
-  problem: string | null;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-2">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint && !problem && <p className="text-sm text-muted-foreground">{hint}</p>}
-      {problem && (
-        <p id={`${id}-problem`} className="text-sm text-destructive">
-          {problem}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Choice({
-  name,
-  value,
-  title,
-  children,
-}: {
-  name: string;
-  value: string;
-  title: string;
-  children: ReactNode;
-}) {
-  const id = `${name}-${value}`;
-  return (
-    <div className="flex items-start gap-3">
-      <RadioGroupItem value={value} id={id} className="mt-0.5" />
-      <Label htmlFor={id} className="flex flex-col items-start gap-1 font-normal">
-        <span className="font-medium">{title}</span>
-        <span className="leading-snug text-muted-foreground">{children}</span>
-      </Label>
-    </div>
   );
 }

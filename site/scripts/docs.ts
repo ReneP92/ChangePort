@@ -21,7 +21,7 @@ export const navigation: { title: string; pages: string[] }[] = [
   { title: "Start here", pages: ["index", "your-cluster", "connecting"] },
   {
     title: "Using Kafka",
-    pages: ["topics", "consumer-groups", "delivery-guarantees", "postgres"],
+    pages: ["topics", "consumer-groups", "delivery-guarantees", "postgres", "snowflake"],
   },
   { title: "When something is wrong", pages: ["alerts", "troubleshooting/index"] },
   {
@@ -49,8 +49,9 @@ export const navigation: { title: string; pages: string[] }[] = [
 /**
  * Every block of code the docs have, by page, the heading it is under and
  * its language. hack/connecting-guide-test.sh runs or checks each tested
- * one on kind, taking it by the same heading. The two AWS commands of
- * client.rack need an AWS account, and go untested. A block not listed
+ * one of the connection guide on kind, and internal/snowflake's tests each
+ * of the Snowflake page, taking it by the same heading. The two AWS
+ * commands of client.rack need an AWS account, and go untested. A block not listed
  * fails the build, as nothing would test it, and so does a listed one the
  * page lacks.
  */
@@ -64,10 +65,14 @@ const code: { page: string; heading: string; language: string; tested: boolean }
   { page: "connecting", heading: "Node.js", language: "js", tested: true },
   { page: "connecting", heading: "Command line", language: "bash", tested: true },
   { page: "connecting", heading: "Read, process, write in Java", language: "java", tested: true },
+  // internal/snowflake's TestTheDocsSetupSQLIsTheConsoles and
+  // TestTheDocsViewHidesDeletedRows test these.
+  { page: "snowflake", heading: "The setup SQL", language: "sql", tested: true },
+  { page: "snowflake", heading: "Hiding deleted rows", language: "sql", tested: true },
 ];
 
 /** The languages code in the docs may be in. */
-const languages = ["bash", "go", "java", "js", "properties", "python"] as const;
+const languages = ["bash", "go", "java", "js", "properties", "python", "sql"] as const;
 
 interface Heading {
   depth: number;
