@@ -423,6 +423,13 @@ spec:
                 items:
                   description: TableStatus is how far one of a source's tables is.
                   properties:
+                    askedAgain:
+                      description: |-
+                        AskedAgain says the table's snapshot was signalled again, unanswered:
+                        the earlier signal, late rather than lost, may yet start a second
+                        scan once the first finishes, so SignalledAt stays set for a while
+                        after it does.
+                      type: boolean
                     askedAt:
                       description: |-
                         AskedAt is when the source controller asked for the table's snapshot,
