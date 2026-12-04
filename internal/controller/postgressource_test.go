@@ -56,9 +56,14 @@ type fakeSnapshots struct {
 	notifications    []Notification
 	signalErr        error
 	notificationsErr error
+	// onSignal, if set, runs as each signal is sent.
+	onSignal func()
 }
 
 func (f *fakeSnapshots) Signal(_ context.Context, _ *v1alpha1.PostgresSource, _ cdc.Names, tables []cdc.Table) error {
+	if f.onSignal != nil {
+		f.onSignal()
+	}
 	if f.signalErr != nil {
 		return f.signalErr
 	}
@@ -623,6 +628,11 @@ func TestSourceAsksForEachSnapshotOnce(t *testing.T) {
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
+	// The status written before each signal, which the console and the
+	// tests may read while the signal is sent, already says the source
+	// copies.
+	var phases []string
+	snapshots.onSignal = func() { phases = append(phases, getSource(t, c).Status.Phase) }
 
 	// One table at a time, after its checks.
 	result := reconcileSource(t, r)
@@ -666,6 +676,9 @@ func TestSourceAsksForEachSnapshotOnce(t *testing.T) {
 	reconcileSource(t, r)
 	if want := [][]string{{"public.orders"}, {"Sales.Order Lines"}}; !slices.EqualFunc(snapshots.signals, want, slices.Equal) {
 		t.Errorf("signals = %v, want %v", snapshots.signals, want)
+	}
+	if want := []string{v1alpha1.PhaseSnapshotting, v1alpha1.PhaseSnapshotting}; !slices.Equal(phases, want) {
+		t.Errorf("the source's phase as each table was asked for = %v, want %v", phases, want)
 	}
 
 	// Once both are copied, the source streams.

@@ -319,9 +319,19 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		}
 	}
 
+	if copying, ok := copyingCondition(status); ok {
+		return copying, nil
+	}
+	return ready, nil
+}
+
+// copyingCondition sets a streaming source's phase to Snapshotting while
+// some of its tables' existing rows are pending or being copied, and
+// returns its Ready condition then.
+func copyingCondition(status *v1alpha1.PostgresSourceStatus) (metav1.Condition, bool) {
 	copying := snapshotting(status.Tables)
 	if copying == 0 {
-		return ready, nil
+		return metav1.Condition{}, false
 	}
 	status.Phase = v1alpha1.PhaseSnapshotting
 	message := fmt.Sprintf("Copying the existing rows of %d of %s, while changes stream.", copying, tables(len(status.Tables)))
@@ -332,7 +342,7 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		t := status.Tables[i]
 		message = fmt.Sprintf("%s %s.%s waits: %s", message, t.Schema, t.Name, t.Message)
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: v1alpha1.SourceReasonSnapshotting, Message: message}, nil
+	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: v1alpha1.SourceReasonSnapshotting, Message: message}, true
 }
 
 // pendingTables are the tables whose snapshot has not been asked for, and
@@ -390,6 +400,11 @@ func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *
 		}
 		asked := ptr.To(metav1.NewTime(r.now()))
 		t.Snapshot, t.Message, t.RowsCopied, t.AskedAt, t.SignalledAt = v1alpha1.SnapshotRunning, "", 0, asked, asked
+		// What this write says is read while the signal is sent: the
+		// source copies, not streams.
+		if copying, ok := copyingCondition(status); ok {
+			setSourceCondition(status, source.Generation, copying)
+		}
 		if err := r.updateStatus(ctx, source, status); err != nil {
 			return err
 		}
