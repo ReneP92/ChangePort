@@ -791,9 +791,6 @@ type fakeClusters struct {
 	// described are the consumer groups Kafka describes, by customer, when
 	// a test sets them.
 	described map[string][]ConsumerGroup
-	// starts are the first offsets topics hold, by customer/topic; others
-	// start at 0.
-	starts map[string]int64
 	// positions are where groups are on each partition, by customer/group;
 	// a time puts a group halfway between a partition's start and end.
 	positions map[string][]PartitionPosition
@@ -807,7 +804,7 @@ type fakeClusters struct {
 func newFakeClusters() *fakeClusters {
 	return &fakeClusters{
 		notReady: map[string]bool{}, topics: map[string][]topics.Topic{}, groups: map[string][]string{}, altered: map[string]topics.Alteration{},
-		positions: map[string][]PartitionPosition{}, committed: map[string][]PartitionPosition{}, starts: map[string]int64{},
+		positions: map[string][]PartitionPosition{}, committed: map[string][]PartitionPosition{},
 	}
 }
 
@@ -904,14 +901,6 @@ func (f *fakeClusters) CommitGroupOffsets(_ context.Context, id, group string, p
 
 func (f *fakeClusters) TopicConsumerGroups(_ context.Context, _, topic string) ([]string, error) {
 	return append([]string{}, f.groups[topic]...), nil
-}
-
-func (f *fakeClusters) TopicStarts(_ context.Context, id string, names []string) (map[string]int64, error) {
-	starts := map[string]int64{}
-	for _, name := range names {
-		starts[name] = f.starts[id+"/"+name]
-	}
-	return starts, nil
 }
 
 func (f *fakeClusters) Brokers(_ context.Context, id string) ([]Broker, error) {

@@ -215,11 +215,37 @@ func TakenByAnotherRole(err error) bool {
 // quoted name: the next offset of each of its tables' topics' partitions,
 // by the topic's ID, so that a topic made again under the same name is told
 // from the old one, and the offset of the table's latest truncate, before
-// which no change lands. The sink adds a row without a table, its lock.
+// which no change lands. A resync's copy has a row too, and a table's row
+// says which resync it last had (docs/snowflake.md, Resyncing a table). The
+// sink adds a row without a table, its lock, and adds the columns an older
+// offsets table lacks (OffsetsColumns).
 func CreateOffsetsSQL(name string) string {
-	return "CREATE TABLE IF NOT EXISTS " + name + ` (
-  TABLE_NAME TEXT NOT NULL, TOPIC TEXT NOT NULL, TOPIC_ID TEXT NOT NULL, PARTITION NUMBER(10,0) NOT NULL,
-  NEXT_OFFSET NUMBER(38,0) NOT NULL, TRUNCATED_AT NUMBER(38,0) NOT NULL DEFAULT -1, PRIMARY KEY (TABLE_NAME, PARTITION))`
+	columns := []string{"TABLE_NAME TEXT NOT NULL", "TOPIC TEXT NOT NULL", "TOPIC_ID TEXT NOT NULL", "PARTITION NUMBER(10,0) NOT NULL", "NEXT_OFFSET NUMBER(38,0) NOT NULL"}
+	for _, c := range OffsetsColumns {
+		columns = append(columns, c.Name+" "+c.Definition)
+	}
+	return "CREATE TABLE IF NOT EXISTS " + name + " (\n  " + strings.Join(columns, ", ") + ", PRIMARY KEY (TABLE_NAME, PARTITION))"
+}
+
+// OffsetsColumns are the offsets table's columns added since the first
+// destinations, with their definitions:
+//   - TRUNCATED_AT, the offset of the table's latest truncate;
+//   - REQUEST, of a table's row the resync it last had, or ResyncStart, and
+//     of a copy's row the request its attempt serves;
+//   - RESYNC_OF, of a copy's row the warehouse table it replaces;
+//   - RESYNC_FROM, the offset a resync started from, -1 once a table's
+//     start in place is done;
+//   - RESYNC_MERGED, whether a copy merged into its table;
+//   - RESYNC_FAILED, why a resync failed;
+//   - RESYNCED_AT, when a table's last resync was done.
+var OffsetsColumns = []struct{ Name, Definition string }{
+	{"TRUNCATED_AT", "NUMBER(38,0) NOT NULL DEFAULT -1"},
+	{"REQUEST", "TEXT NOT NULL DEFAULT ''"},
+	{"RESYNC_OF", "TEXT NOT NULL DEFAULT ''"},
+	{"RESYNC_FROM", "NUMBER(38,0) NOT NULL DEFAULT -1"},
+	{"RESYNC_MERGED", "BOOLEAN NOT NULL DEFAULT FALSE"},
+	{"RESYNC_FAILED", "TEXT NOT NULL DEFAULT ''"},
+	{"RESYNCED_AT", "TIMESTAMP_TZ(6)"},
 }
 
 // tableOwners returns the owners of the tables of the session's schema that

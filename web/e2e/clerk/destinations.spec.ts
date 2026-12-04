@@ -19,6 +19,8 @@ import {
 // (README.md, Snowflake): the source streams from the Postgres on kind that
 // stands in for a customer's database, the setup and cleanup SQL the pages
 // show run as the account's admin would, and the destination's tables land.
+// A table is resynced from its row's menu while the source keeps writing to
+// it (#229).
 
 type Source = components["schemas"]["Source"];
 
@@ -29,6 +31,8 @@ let fixtures: ReturnType<typeof readFixtures>;
 let source: string;
 let schema: string;
 const destination = "run";
+// The orders the test writes while it resyncs, apart from others'.
+const firstOrder = 930001;
 // The destination's ID, once it is created.
 let id = "";
 
@@ -45,6 +49,7 @@ test.afterAll(() => {
     kubectl(["-n", namespace, "wait", "--for=delete", kind, "--timeout=3m"]);
   }
   psql(sourceLeftovers(`changeport_${source.replaceAll("-", "_")}_`));
+  psql(`DELETE FROM orders WHERE id >= ${String(firstOrder)};`);
   if (snowflakeAvailable) {
     const leftovers = id
       ? ["USER", "NETWORK POLICY", "ROLE"].map(
@@ -264,7 +269,12 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await expect(memberMain.getByRole("listitem", { name: "public.orders" })).toContainText(
     "Merging",
   );
-  for (const button of ["Change tables", "Pause", "Delete destination"]) {
+  for (const button of [
+    "Change tables",
+    "Pause",
+    "Delete destination",
+    "Actions for public.orders",
+  ]) {
     await expect(memberMain.getByRole("button", { name: button })).toHaveCount(0);
   }
   await member.context().close();
@@ -274,6 +284,31 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await expect(main.getByRole("status").filter({ hasText: "Paused." })).toBeVisible();
   await main.getByRole("button", { name: "Resume" }).click();
   await expect(main.getByRole("button", { name: "Pause" })).toBeVisible();
+
+  // Resynced from its row's menu, saying first what it does, while the
+  // source keeps writing to it, the table ends with the source's rows.
+  const orders = main.getByRole("listitem", { name: "public.orders" });
+  await orders.getByRole("button", { name: "Actions for public.orders" }).click();
+  await page.getByRole("menuitem", { name: "Resync table…" }).click();
+  const resync = page.getByRole("dialog", { name: "Resync public.orders?" });
+  await expect(resync).toContainText("The source copies the table again");
+  await expect(resync).toContainText("The table itself stays, with its grants and policies");
+  await resync.getByRole("button", { name: "Resync table" }).click();
+  await expect(resync).toBeHidden();
+  await expect(orders).toContainText(/Resync requested|Resyncing/);
+  const customer = psql("SELECT min(id) FROM customers");
+  psql(
+    `INSERT INTO orders (id, customer_id, amount) SELECT g, ${customer}, g % 100 FROM generate_series(${String(firstOrder)}, ${String(firstOrder + 4)}) g;`,
+  );
+  psql(`UPDATE orders SET status = 'shipped' WHERE id = ${String(firstOrder)};`);
+  psql(`DELETE FROM orders WHERE id = ${String(firstOrder + 1)};`);
+  await expect(orders).toContainText("Resynced", { timeout: 15 * 60_000 });
+  await expect(orders).toContainText("Merging");
+  const live = `SELECT COUNT(*) FROM CHANGEPORT_TEST.${schema}.ORDERS WHERE NOT _CHANGEPORT_DELETED`;
+  await expect
+    .poll(() => snowflake(`${live};`), { timeout: 5 * 60_000, intervals: [5_000] })
+    .toBe(psql("SELECT count(*) FROM orders"));
+  expect(snowflake(`${live} AND ID = ${String(firstOrder)} AND STATUS = 'shipped';`)).toBe("1");
 
   // One table fewer, whose warehouse table stays.
   await main.getByRole("button", { name: "Change tables" }).click();

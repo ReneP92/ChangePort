@@ -10,7 +10,13 @@ import type {
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
 import { TableRow } from "@/pages/destinations/DestinationPage";
 import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePicker";
-import { behind, formatBehind, furthestBehind, settingUp } from "@/pages/destinations/progress";
+import {
+  behind,
+  formatBehind,
+  furthestBehind,
+  resyncNote,
+  settingUp,
+} from "@/pages/destinations/progress";
 import {
   formatCredits,
   initialStep,
@@ -121,6 +127,7 @@ const status = (
   warehouseTable: name.toUpperCase(),
   state: "Merging",
   rowsMerged: 1200,
+  resyncable: true,
   ...extra,
 });
 
@@ -270,6 +277,61 @@ describe("TableRow", () => {
     expect(item.textContent).toContain("The source shop no longer syncs it.");
     expect(item.textContent).toContain(
       "Changeport delivers the table once what the message says is put right.",
+    );
+  });
+
+  test("shows how far a resync is, offering members no way to start one", () => {
+    row(
+      status("orders", {
+        state: "Stopped",
+        message: "Its column AMOUNT changed type: resync the table.",
+        resync: {
+          state: "Failed",
+          automatic: false,
+          message: "The source could not copy the table again: it has no primary key.",
+        },
+      }),
+    );
+    const item = screen.getByRole("listitem", { name: "public.orders" });
+    expect(item.textContent).toContain(
+      "The resync failed. The source could not copy the table again: it has no primary key.",
+    );
+    expect(item.textContent).toContain("resyncing again starts over.");
+    expect(within(item).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("a resync's note", () => {
+  test("says what it waits for, how many rows the source copied, and when it was done", () => {
+    expect(resyncNote({ state: "Requested", automatic: false }, now)).toBe(
+      "Resync requested: waiting for the destination's sink to start it.",
+    );
+    expect(
+      resyncNote(
+        { state: "Copying", automatic: false, rowsCopied: 1200, rowsEstimated: 5000 },
+        now,
+      ),
+    ).toBe("Resyncing: the source copied 1,200 of about 5,000 rows.");
+    expect(
+      resyncNote(
+        {
+          state: "Copying",
+          automatic: false,
+          message: "Waiting for the source to copy the table again.",
+        },
+        now,
+      ),
+    ).toBe("Resyncing. Waiting for the source to copy the table again.");
+    expect(resyncNote({ state: "Copying", automatic: true }, now)).toBe(
+      "Copying the table anew: the source copies the table again.",
+    );
+    expect(
+      resyncNote({ state: "Done", automatic: false, finishedAt: "2026-11-30T09:57:00Z" }, now),
+    ).toBe("Resynced 3 minutes ago.");
+    expect(
+      resyncNote({ state: "Done", automatic: true, finishedAt: "2026-11-30T09:57:00Z" }, now),
+    ).toBe(
+      "Copied anew from the source 3 minutes ago, as its topic no longer held the first copy of its rows.",
     );
   });
 });

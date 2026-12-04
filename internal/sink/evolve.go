@@ -38,6 +38,8 @@ const (
 
 // warehouseTable is a warehouse table as Snowflake has it.
 type warehouseTable struct {
+	// table is its name.
+	table string
 	// columns are the columns' types, as Type writes them, by name.
 	columns map[string]string
 	// names are the columns' names, in the table's order.
@@ -60,7 +62,7 @@ FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_
 		return warehouseTable{}, false, fmt.Errorf("read the columns of %s: %w", name, err)
 	}
 	defer func() { _ = rows.Close() }()
-	table := warehouseTable{columns: map[string]string{}, own: map[string]bool{}}
+	table := warehouseTable{table: name, columns: map[string]string{}, own: map[string]bool{}}
 	for rows.Next() {
 		var column, dataType string
 		var precision, scale, datetime sql.NullInt64

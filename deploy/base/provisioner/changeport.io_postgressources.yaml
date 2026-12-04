@@ -423,6 +423,13 @@ spec:
                 items:
                   description: TableStatus is how far one of a source's tables is.
                   properties:
+                    askedAgain:
+                      description: |-
+                        AskedAgain says the table's snapshot was signalled again, unanswered:
+                        the earlier signal, late rather than lost, may yet start a second
+                        scan once the first finishes, so SignalledAt stays set for a while
+                        after it does.
+                      type: boolean
                     askedAt:
                       description: |-
                         AskedAt is when the source controller asked for the table's snapshot,
@@ -435,6 +442,14 @@ spec:
                     name:
                       description: Name is the table's name.
                       type: string
+                    resyncs:
+                      description: |-
+                        Resyncs are the keys of the Snowflake destinations' resyncs,
+                        <destination>/<attempt>, that the table's current or last snapshot
+                        copies it again for (docs/cdc.md, Snapshots).
+                      items:
+                        type: string
+                      type: array
                     rowsCopied:
                       description: RowsCopied is how many existing rows the snapshot
                         has copied.
@@ -448,6 +463,14 @@ spec:
                       type: integer
                     schema:
                       description: Schema is the table's schema.
+                      type: string
+                    signalledAt:
+                      description: |-
+                        SignalledAt is when the source controller last signalled the table's
+                        snapshot, until a scan of it finishes: a scan may still run then,
+                        though Debezium did not answer, so no resync joins the table's next
+                        snapshot before it does.
+                      format: date-time
                       type: string
                     snapshot:
                       description: |-

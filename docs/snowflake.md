@@ -110,8 +110,8 @@ drops them. A destination that is deleted leaves them in place.
      The destination's offsets table, one per destination, has a row per
      table and partition, with the topic's ID: a topic deleted and made
      again under the same name, as when the customer deletes a table's
-     topic, starts again at offset 0, so a new ID resyncs the table rather
-     than comparing its offsets with the old topic's. The next offset only ever grows, so that a
+     topic, starts again at offset 0, so a new ID stops the table for a resync
+     rather than comparing its offsets with the old topic's. The next offset only ever grows, so that a
      sink thought dead but still running cannot move it back.
   4. Once it commits, the sink commits the same offsets to its consumer
      group, as a copy, so that the agent's lag and the alerts see how far
@@ -190,10 +190,10 @@ drops them. A destination that is deleted leaves them in place.
 - **Starting a table:** a source's topics keep its retention, 7 days by
   default, so a destination added later may find its tables' first rows
   gone. A new table starts from the topic's first offset when the topic
-  still holds everything the source wrote, and otherwise stops with the
-  reason, until #229 asks the source for a new snapshot of it and starts
-  it there. Snapshot rows arrive at least once; merging by key, the
-  warehouse sees each once.
+  still holds everything the source wrote, and otherwise starts in place:
+  the source copies the table again, and the table starts where the topic
+  ended then (see Resyncing a table). Snapshot rows arrive at least once;
+  merging by key, the warehouse sees each once.
 - **Creating a table:** the sink creates each warehouse table on the
   table's first change, from the change's schema, with the type mapping
   below and the columns Changeport adds; its primary key is the source's.
@@ -320,7 +320,7 @@ one query.
     using defaults would land wrong values. Null is never wrong.
   - The column's comment in Snowflake says so. Every catch-up reads the
     comments back, and the table's status says which columns its unchanged
-    rows hold null in, and that a resync fills them (#229).
+    rows hold null in, and that a resync fills them.
 - **A type widened** in Postgres changes nothing where the warehouse's type
   holds it already: every integer is a `NUMBER(38,0)`, every text a `TEXT`,
   every float a `FLOAT`, and times and timestamps of any precision land as
@@ -344,7 +344,8 @@ one query.
   - a column dropped and added again.
 
   Each catch-up finds the same and stays stopped, until the table is
-  resynced (#229), which makes the warehouse table anew.
+  resynced, which gives the warehouse table the copy's columns and rows
+  (see Resyncing a table).
 
 Snowflake's limits, checked on the test account: `ALTER COLUMN ... SET
 DATA TYPE` widens a `NUMBER`'s precision at the same scale, and refuses a
@@ -355,16 +356,181 @@ another.
 
 - A table added to the source and to the destination lands from the
   start of its topic, the source's snapshot of it first, then its changes.
-  One added to the destination long after the source began to sync it
-  stops, if the topic's retention dropped its first changes, until it is
-  resynced (#229).
+  One added to the destination long after the source began to sync it,
+  whose topic's retention dropped its first changes, starts in place: the
+  source copies it again first (see Resyncing a table).
 - A table the source no longer syncs stops, refused, and its status says
   why. Its warehouse table, the customer's, keeps its rows. Its topic stays
   too, so a source that syncs it again copies its rows anew, but not the
   deletes made meanwhile: a table that had landed stays refused, with
-  `resync the table` in its status, until it is resynced (#229).
+  `resync the table` in its status, until it is resynced. The destination
+  controller records since when it missed changes (`missedChangesSince` in
+  its status) and lets it through once the sink reports done a resync
+  asked for since then. One asked for earlier may have copied rows the
+  table then deleted unseen, so the sink fails such an attempt of a table
+  that missed changes, and starts none.
 - A table removed from the destination is no longer landed. Its warehouse
   table and its row in the offsets table stay.
+
+### Resyncing a table
+
+A resync copies a table anew from the source and replaces its warehouse
+table's rows with the copy, once the copy has caught up, so that the table
+ends equal to the source's rows (#229). It puts right what stops a table:
+a change the warehouse table cannot follow, changes the topic's retention
+dropped, a topic made again, deletes missed while the source did not sync
+the table, and rows the customer changed by hand.
+
+- **Asking:** an admin asks on the table in the console (`POST
+  destinations/{destination}/resyncs`). The console writes the annotation
+  `changeport.io/resync-requested`, a JSON object of `schema.name` to the
+  request's time, by read, change and update, so that two requests at once
+  both stay. An annotation rather than a field of the spec, so that asking
+  does not change the generation, which would run the checks again. Asking
+  again while one runs starts over. A missing entry asks for nothing. The
+  console refuses to ask while the destination is stopped, being deleted,
+  refused or waiting for its source (409), and for a table the destination
+  does not deliver, the source does not sync, or that is refused for
+  another reason than changes it missed (400); each table in the API says
+  whether it can be resynced (`resyncable`).
+- **The API** describes a table's latest resync: `Requested` while the
+  annotation holds a request the sink has not reported, then the sink's
+  `Copying`, `Done` or `Failed`, with the source's rows copied and its
+  estimate while it copies the table again for the attempt.
+- **Snowflake holds the truth.** The offsets table gains six columns,
+  added to older offsets tables as `TRUNCATED_AT` was
+  (`snowflake.OffsetsColumns`): `REQUEST`, the request a table's row last
+  had or an attempt's row serves; `RESYNC_OF`, the warehouse table an
+  attempt replaces; `RESYNC_FROM`, the offset it started from;
+  `RESYNC_MERGED`, whether its copy merged into its table; `RESYNC_FAILED`,
+  why it failed; and `RESYNCED_AT`, when a table's last resync was done. A
+  table's request is done when its row's `REQUEST` holds it, in progress or
+  failed while an attempt's row holds it, and otherwise new. The sink
+  reports the resync into the table's status from those rows at every
+  catch-up, so a status write that failed is written again; nothing is
+  decided from the status.
+- **An attempt** has an ID of its own, 8 random characters, so that a
+  restarted attempt never counts the scan of an earlier one. Its copy is the
+  table `_CHANGEPORT_RESYNC_<ATTEMPT>` (names starting `_CHANGEPORT_` are
+  Changeport's), and its row in the offsets table is the copy's position:
+  `TABLE_NAME` the copy's name, `RESYNC_OF` the warehouse table, `REQUEST`
+  the request, `RESYNC_FROM` and `NEXT_OFFSET` the end `E` of what the
+  source had committed to the topic when it started. Starting is one locked
+  transaction, which inserts the row only if no attempt holds the request,
+  so that two sinks start one, and deletes the table's other attempts'
+  rows. It inserts nothing either when the table's row holds the request,
+  so that a sink that read the rows before another finished the request
+  does not run it again. The sink then drops the copies with no row,
+  listing the copies
+  before reading the rows, so that a copy made after its row was read is
+  spared.
+- **The scan:** the table's status says the attempt is copying, with its
+  key `<destination>/<attempt>`, only once its row is in Snowflake. The
+  source controller then has Debezium copy the table again (cdc.md), with a
+  signal sent after `E`. A scan that starts after offset `E` writes every
+  row that exists when its chunk is read, as a read or as a change after
+  `E`, so the topic from `E` on, through the scan's end, holds the table as
+  it is. Rows deleted before `E` are not in it.
+- **The copy** catches up like a table, from its row's position, at each
+  catch-up and whenever the sink is woken for it. It creates the copy table
+  on its first change, and records in its row that it did. Unlike a table,
+  it writes neither the table's status nor its metrics nor the consumer
+  group's offsets, only the resync's progress, and it only updates its row,
+  never inserts it, so that a sink still running a finished attempt cannot
+  bring the attempt back. A copy that cannot land a change, whose topic was
+  made again, or whose changes retention dropped, fails the attempt, with
+  why, as does a scan that failed; a failed attempt stays failed until the
+  next request, so that it is not tried again and again, each time a scan
+  of the customer's table. A copy table that disappears once the copy
+  merged fails it too, rather than being made again without its first rows.
+- **Unchanged large values:** a row the copy first gets from an update,
+  rather than a read, has no value in the columns the update left alone,
+  such as a long text (see Unchanged large values above). The copy keeps a
+  column of its own, `_CHANGEPORT_UNSEEN`, listing those columns for the
+  row, narrowed as later changes give them, and the replace takes their
+  values from the warehouse table.
+- **The warehouse table** keeps catching up meanwhile, as it would without
+  the resync, so it stays readable and as fresh as it can be: one stopped
+  stays stopped, though its status says a resync is under way rather than
+  that it stopped. A table refused because it missed changes stays refused,
+  and only its copy runs. Whatever the resync's first steps fail with, the
+  warehouse table still catches up.
+- **Done** is when, in one catch-up, the source's status says the scan is
+  done and serves the attempt's key, read before the topics are listed, and
+  the copy has caught up with the end listed then. The source's topics are
+  written in exactly-once transactions, the scan's notifications among the
+  records, so by then every row of the scan is committed before that end.
+- **The replace** keeps the table, so its grants, policies, tags, streams
+  and comments stay, as `SWAP WITH` would not, which moves them with the
+  rows (checked on the test account):
+  1. Policies on the warehouse table that would make the replace go wrong
+     fail the resync, saying so, before the table changes: a row access
+     policy, which would hide rows from it; a projection policy, which
+     would fail its read of the old rows; and a masking policy on a column
+     whose values it takes from the old rows, which it would keep masked:
+     those the copy lacks, those a row of the copy never had a value in,
+     and those it drops and adds again.
+  2. The warehouse table takes the copy's columns, each step safe to do
+     again: it is created if it does not exist; columns are added, widened,
+     or dropped and added with their new type; its primary key is replaced;
+     and Changeport's comments on its columns follow the copy's: that the
+     source added a column stays only where the copy says so, and that it
+     dropped one is cleared from the columns the copy has. The customer's
+     comments, and the columns the copy does not have, stay. These steps
+     run only once the replace is due, and a column changed this way reads
+     empty until the replace commits.
+  3. One request, one transaction, after the lock row: it decides once
+     whether to replace, into a variable, `$OK`: the attempt's row exists
+     and is not failed, and either the table has no row, or its row is of
+     another topic, or the copy's position is not behind the table's. Every
+     statement after it does nothing unless `$OK`: it keeps the table's rows
+     in a temporary table made before the transaction, deletes them, and
+     inserts the copy's, taking from the kept rows the columns the copy
+     does not have (dropped from the source, or the customer's own) and
+     those `_CHANGEPORT_UNSEEN` lists; then it sets the table's row to the
+     copy's position and topic, `TRUNCATED_AT` to the greater of the copy's
+     and `E - 1`, and `REQUEST` to the request, and deletes the attempt's
+     row. Its last statement returns `$OK`.
+  4. Only a replace that returned `$OK` drops the copy table and reports
+     the resync done. Otherwise another sink moved the table past the copy,
+     or replaced it already, and the next catch-up looks again. A replace
+     that fails with a fault of the table (`snowflake.Classify`) fails the
+     attempt, saying which columns it made anew, which stay empty until a
+     resync is done; other failures are tried again.
+
+  Readers see the old rows until the transaction commits, then the copy's,
+  and the next offset still only ever grows. `TRUNCATED_AT = E - 1` makes
+  the resync act as a truncate at `E`: a sink thought dead, still merging a
+  batch from before `E`, can bring back no row the copy left out, as a
+  MERGE leaves out changes older than the table's latest truncate. Its
+  changes from `E` on meet rows that hold them already. The replace holds
+  the lock row for its DELETE and INSERT, so another sink's batches of the
+  destination wait meanwhile, at most `LOCK_TIMEOUT`.
+- **A copy with no table,** having merged nothing, as for a table with no
+  rows and no changes since `E`, replaces the rows with none, the columns
+  as they are.
+- **Starting a table whose topic lost its first copy:** a table with no
+  position, whose topic no longer starts at 0, and with no warehouse table,
+  starts in place: its row is recorded at `E` with `REQUEST = start`, the
+  source copies it again with the key `<destination>/start-<E>`, and the
+  table is loading until that scan is done and merged. One whose warehouse
+  table exists, such as one taken over from an earlier destination,
+  resyncs with a copy instead, as the table may hold rows Postgres no
+  longer has. Both report a resync with the request `start`.
+- **Waking:** a destination's pace can be a day. The supervisor wakes a
+  destination's engine when a table's request or its attempt's scan
+  changes, but not when only the sink's own reports do, and the engine
+  then does only the resync's work for those tables, between its
+  catch-ups, so a resync takes as long as the scan, not a day more. A
+  catch-up of the whole destination also forgets the attempts of tables it
+  no longer delivers, and drops their copies.
+- **What it costs and what others see:** the scan reads the table as the
+  first copy did, read-only. Every reader of the topic gets the table's rows
+  again, other destinations of the source among them, which merge them as
+  changes, each a full MERGE of the table; the destination's own warehouse
+  table merges them too. Streams on the warehouse table see every row
+  deleted and inserted again. Rows deleted before the resync are no longer
+  kept, marked, in the table.
 
 ## Types
 
@@ -494,11 +660,12 @@ change is in the audit log.
 | Route | What it does |
 | --- | --- |
 | `GET destination-options` | The paces, each with the credits it uses a month, the default pace, the most tables, and the addresses Changeport signs in from |
-| `GET destination-tables?source={source}` | The table picker: each of the source's tables with its warehouse table, why it cannot land, such as a name of Changeport's or a topic whose first messages retention dropped (until #229 resyncs it), and the source's other tables that would land in the same warehouse table, of which a destination delivers one |
+| `GET destination-tables?source={source}` | The table picker: each of the source's tables with its warehouse table, why it cannot land, such as a name of Changeport's, and the source's other tables that would land in the same warehouse table, of which a destination delivers one |
 | `GET`, `POST destinations` | Lists destinations, or creates one, with an ID the console chooses, and answers with its setup SQL |
 | `GET`, `PATCH destinations/{destination}` | A destination with its checks, its setup SQL and each table's progress; or changes its tables, warehouse, pace or state |
 | `DELETE destinations/{destination}?confirm={destination}` | Deletes a destination, with its name typed, and answers with its cleanup SQL |
 | `POST destinations/{destination}/checks` | Asks the destination controller to check the account again, once the customer has run the setup SQL |
+| `POST destinations/{destination}/resyncs` | Asks for a table, `{schema, name}`, to be resynced (see Resyncing a table), for admins |
 
 - **The key and the setup SQL:** the destination controller generates the
   key in the cluster, and the console never sees its private half. The
@@ -566,8 +733,9 @@ Each with a plain-language reason when it fails (#221):
   that dropped that destination's, fails the check too, which gives the
   statements that hand it to the new destination's role:
   `GRANT OWNERSHIP ON TABLE ... TO ROLE ... COPY CURRENT GRANTS`. The new
-  destination then resyncs the table, as its offsets are not the old one's
-  (#229).
+  destination, which has no position of the table, merges its topic into it
+  from the start, or, if the topic's retention dropped its first messages,
+  resyncs it with a copy (see Resyncing a table).
 - **Warehouse:** the role may use the warehouse, and it runs a query, which
   a warehouse a resource monitor has suspended does not. It comes last, as
   the only check that resumes the warehouse: checks that fail before it cost

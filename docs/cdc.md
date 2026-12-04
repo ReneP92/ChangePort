@@ -212,13 +212,25 @@ include, so `Ready` keeps meaning that clients can connect.
       checks pass for it: the publication has it, and the role may read it.
       Until then the table waits, and its status says why.
     - Debezium copies a table once per signal, even a signal sent before a
-      restart. So the controller sends a table's signal once, and remembers
-      it for ten minutes in case recording that in the status fails.
+      restart. So the controller sends a table's signal once: it first
+      writes the table's status as Running and signalled (`signalledAt`),
+      and sends the signal only if that write succeeds. It also remembers
+      the signal for ten minutes, as the status it reads next can lag its
+      write. A send that fails is a lost signal, which asking again covers.
     - A signal Debezium does not answer with a notification about the table
       within five minutes was lost: Debezium reads signals every five
       seconds and answers at once. The controller then asks again, and the
       table's status says so meanwhile. Asking twice is safe, as rows
-      arrive at least once.
+      arrive at least once. It asks again only after reading the
+      notifications in the same pass: were the registry or Kafka failing,
+      the answer might be there unread, and a second scan's end could be
+      taken for the first's. It reads them while any table is Running or
+      signalled, and `signalledAt` is cleared once the scan completes or is
+      aborted. After asking again (`askedAgain`), the first signal may have
+      been late rather than lost, and start a second scan once the first
+      ends: the table then stays signalled for five minutes after its scan
+      ends, with the notifications read, by when such a scan would have
+      started.
     - Debezium 3.7 loses a signal so now and then as it starts a table
       after another. A heartbeat on the streaming thread races the signal's
       thread over the snapshot's window, and the task fails with a
@@ -243,6 +255,23 @@ include, so `Ready` keeps meaning that clients can connect.
     rows, not reads.
   - While a table is being copied, the source is `Snapshotting`. Changes
     stream meanwhile, so `Ready` stays True.
+  - **Copying a table again for a Snowflake destination's resync**
+    (snowflake.md, Resyncing a table): the controller watches the source's
+    destinations, and a table whose resync attempt is copying asks for a
+    new scan of it, with the attempt's key `<destination>/<attempt>`. A
+    table's `resyncs` are the keys its current or last scan serves.
+    - A key joins only a scan never signalled, as a scan signalled may have
+      copied rows before the attempt started, and Debezium's notifications
+      carry random IDs that cannot say which signal a scan answers.
+      Otherwise it waits, and once the table's scan is Done or Failed and
+      the attempts it served have ended, as their sinks must see it done,
+      the table is Pending again for the keys that waited. A destination
+      that stops while its attempt copies holds the others' up until it
+      runs again.
+    - Keys no destination has copying any more are dropped.
+    - A scan for a resync is no first copy: the source's other destinations
+      merge its rows as changes, rather than showing their tables as
+      loading.
   - **Adding a table:** the connector restarts with it, and only the new
     table is copied.
   - **Removing a table:** it stops streaming, and its topic stays, as an

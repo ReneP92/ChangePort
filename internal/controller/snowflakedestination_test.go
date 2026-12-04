@@ -455,11 +455,32 @@ func TestDestinationRefusesTablesThatCannotLand(t *testing.T) {
 	if err := d.client.Update(t.Context(), &stored); err != nil {
 		t.Fatal(err)
 	}
+	missedSince := testNow
 	for range 2 {
+		d.now = d.now.Add(time.Minute)
 		d.reconcile(destinationName)
 		orders := d.get(destinationName).Status.Tables[0]
 		if want := "The source app syncs it again, but it missed the changes made while it did not, such as deletes, which its warehouse table ORDERS does not have: resync the table."; orders.State != v1alpha1.TableRefused || orders.Message != want {
 			t.Errorf("orders, synced again: %+v", orders)
+		}
+		// Since it first missed changes, while the source did not sync it.
+		if orders.MissedChangesSince == nil || !orders.MissedChangesSince.Time.Equal(missedSince) {
+			t.Errorf("orders missed changes since %v, want %v", orders.MissedChangesSince, missedSince)
+		}
+	}
+	// A resync asked for before it missed changes does not put it right,
+	// though done since; one asked for since does.
+	finished := metav1.NewTime(missedSince.Add(2 * time.Hour))
+	for _, requested := range []time.Time{missedSince.Add(-time.Hour), missedSince.Add(time.Hour)} {
+		resynced := d.get(destinationName)
+		resynced.Status.Tables[0].Resync = &v1alpha1.TableResync{RequestedAt: requested.Format(time.RFC3339Nano), State: v1alpha1.ResyncDone, FinishedAt: &finished}
+		if err := d.client.Status().Update(t.Context(), resynced); err != nil {
+			t.Fatal(err)
+		}
+		d.reconcile(destinationName)
+		orders := d.get(destinationName).Status.Tables[0]
+		if since := requested.After(missedSince); since != (orders.State == v1alpha1.TablePending) || since != (orders.MissedChangesSince == nil) {
+			t.Errorf("orders, resynced as asked at %v: %+v", requested, orders)
 		}
 	}
 

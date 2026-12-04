@@ -349,9 +349,50 @@ spec:
                       description: Message says why the table is refused, waits or
                         stopped.
                       type: string
+                    missedChangesSince:
+                      description: |-
+                        MissedChangesSince is when the destination controller found the table
+                        missed changes, such as the deletes made while the source did not
+                        sync it; the table stays refused until a resync asked for since is
+                        done.
+                      format: date-time
+                      type: string
                     name:
                       description: Name is the source table's name.
                       type: string
+                    resync:
+                      description: Resync is how far the table's latest resync is.
+                      properties:
+                        attempt:
+                          description: |-
+                            Attempt names the attempt to the source controller, which copies the
+                            table again for the key <destination>/<attempt>.
+                          type: string
+                        finishedAt:
+                          description: FinishedAt is when the copy replaced the warehouse
+                            table's rows.
+                          format: date-time
+                          type: string
+                        message:
+                          description: Message says what the resync waits for, or
+                            why it failed.
+                          type: string
+                        requestedAt:
+                          description: |-
+                            RequestedAt is the request it answers: the table's value in
+                            ResyncRequestAnnotation, or ResyncStart.
+                          type: string
+                        state:
+                          description: State is Copying, Done or Failed.
+                          enum:
+                          - Copying
+                          - Done
+                          - Failed
+                          type: string
+                      required:
+                      - requestedAt
+                      - state
+                      type: object
                     rowsMerged:
                       description: RowsMerged is how many rows the table's changes
                         have merged.

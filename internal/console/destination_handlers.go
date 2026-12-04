@@ -3,6 +3,7 @@ package console
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -89,7 +90,6 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 	}
 	list := api.ListDestinationTables200JSONResponse{Tables: []api.DestinationTable{}}
 	all := snowflake.TableNames(specTables(source))
-	starts := s.topicStarts(ctx, caller.id(), source)
 	for _, t := range specTables(source) {
 		// A table alone, as a destination of it would have it: tables
 		// that would share a warehouse table may still land apart.
@@ -97,11 +97,6 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 		table := api.DestinationTable{Schema: t.Schema, Name: t.Name, WarehouseTable: name.Name, Available: name.Problem == ""}
 		if name.Problem != "" {
 			table.Reason = ptr.To(capitalizeFirst(name.Problem) + ".")
-		} else if topic := cdc.TopicName(source.Name, t); starts[topic] > 0 {
-			// A destination lands a table from the source's first copy of
-			// it, which the sink stops without (internal/sink, positionProblem).
-			table.Available = false
-			table.Reason = ptr.To(fmt.Sprintf("Its topic %s no longer holds the source's first copy of its rows, which retention dropped, so it can land once Changeport can resync tables.", topic))
 		}
 		var shares []string
 		for _, other := range all {
@@ -115,23 +110,6 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 		list.Tables = append(list.Tables, table)
 	}
 	return list, nil
-}
-
-// topicStarts returns the first offset each of a source's topics holds, by
-// name; none when Kafka cannot say, as the picker is no less useful
-// without them.
-func (s *Server) topicStarts(ctx context.Context, customerID string, source *v1alpha1.PostgresSource) map[string]int64 {
-	tables := specTables(source)
-	topics := make([]string, len(tables))
-	for i, t := range tables {
-		topics[i] = cdc.TopicName(source.Name, t)
-	}
-	starts, err := s.clusters.TopicStarts(ctx, customerID, topics)
-	if err != nil {
-		s.logger.WarnContext(ctx, "could not read where the source's topics start", "customer", customerID, "source", source.Name, "error", err.Error())
-		return nil
-	}
-	return starts
 }
 
 // ListDestinations implements api.StrictServerInterface.
@@ -149,10 +127,10 @@ func (s *Server) ListDestinations(ctx context.Context, _ api.ListDestinationsReq
 	if err != nil {
 		return nil, err
 	}
-	caughtUp := s.caughtUp(ctx, caller.id())
+	view := s.destinationView(ctx, caller.id())
 	list := api.ListDestinations200JSONResponse{Destinations: make([]api.Destination, 0, len(destinations))}
 	for i := range destinations {
-		list.Destinations = append(list.Destinations, s.toAPIDestination(ctx, &destinations[i], caughtUp))
+		list.Destinations = append(list.Destinations, s.toAPIDestination(ctx, &destinations[i], view))
 	}
 	return list, nil
 }
@@ -175,7 +153,7 @@ func (s *Server) GetDestination(ctx context.Context, request api.GetDestinationR
 	case p != nil:
 		return api.GetDestination404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
 	}
-	return api.GetDestination200JSONResponse(s.toAPIDestination(ctx, destination, s.caughtUp(ctx, caller.id()))), nil
+	return api.GetDestination200JSONResponse(s.toAPIDestination(ctx, destination, s.destinationView(ctx, caller.id()))), nil
 }
 
 func noSuchDestination(name string) api.Problem {
@@ -420,7 +398,7 @@ func (s *Server) CreateDestination(ctx context.Context, request api.CreateDestin
 	s.audit(ctx, caller.principal, caller.id(), "destination created", "destination", destination.Name, "source", source.Name,
 		"account", account, "database", place.Database, "schema", place.Schema, "warehouse", place.Warehouse,
 		"tables", len(destination.Spec.Tables), "interval_seconds", interval)
-	return api.CreateDestination201JSONResponse(s.toAPIDestination(ctx, s.withKey(ctx, caller, destination), nil)), nil
+	return api.CreateDestination201JSONResponse(s.toAPIDestination(ctx, s.withKey(ctx, caller, destination), destinationView{})), nil
 }
 
 // withKey waits a moment for the destination controller to generate a new
@@ -490,7 +468,7 @@ func (s *Server) ChangeDestination(ctx context.Context, request api.ChangeDestin
 			return nil, err
 		}
 		s.audit(ctx, caller.principal, caller.id(), "destination changed", append([]any{"destination", destination.Name}, changes...)...)
-		return api.ChangeDestination200JSONResponse(s.toAPIDestination(ctx, destination, s.caughtUp(ctx, caller.id()))), nil
+		return api.ChangeDestination200JSONResponse(s.toAPIDestination(ctx, destination, s.destinationView(ctx, caller.id()))), nil
 	}
 }
 
@@ -620,7 +598,123 @@ func (s *Server) CheckDestination(ctx context.Context, request api.CheckDestinat
 		return nil, err
 	}
 	s.audit(ctx, caller.principal, caller.id(), "destination checks requested", "destination", destination.Name)
-	return api.CheckDestination202JSONResponse(s.toAPIDestination(ctx, destination, s.caughtUp(ctx, caller.id()))), nil
+	return api.CheckDestination202JSONResponse(s.toAPIDestination(ctx, destination, s.destinationView(ctx, caller.id()))), nil
+}
+
+// ResyncDestinationTable implements api.StrictServerInterface: it asks the
+// destination's sink to resync a table (docs/snowflake.md, Resyncing a
+// table).
+func (s *Server) ResyncDestinationTable(ctx context.Context, request api.ResyncDestinationTableRequestObject) (api.ResyncDestinationTableResponseObject, error) {
+	caller, refused, err := s.destinationCaller(ctx, true)
+	switch {
+	case err != nil:
+		return nil, err
+	case refused != nil && forbidden(refused):
+		return api.ResyncDestinationTable403JSONResponse{ForbiddenJSONResponse: api.ForbiddenJSONResponse(*refused)}, nil
+	case refused != nil:
+		return api.ResyncDestinationTable404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*refused)}, nil
+	}
+	destination, p, err := s.existingDestination(ctx, caller, request.Destination)
+	switch {
+	case err != nil:
+		return nil, err
+	case p != nil:
+		return api.ResyncDestinationTable404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
+	}
+	view := s.destinationView(ctx, caller.id())
+	table := cdc.Table{Schema: request.Body.Schema, Name: request.Body.Name}
+	switch status, why := resyncRefused(destination, view.sources[destination.Spec.Source], table); status {
+	case http.StatusBadRequest:
+		p := problem(status, "The table cannot be resynced", why)
+		p.Field = ptr.To("name")
+		return api.ResyncDestinationTable400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
+	case http.StatusConflict:
+		return api.ResyncDestinationTable409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(problem(status, "The destination does not resync tables now", why))}, nil
+	}
+	requested, err := s.destinations.RequestResync(ctx, destination, table)
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, caller.principal, caller.id(), "table resync requested", "destination", destination.Name, "table", table.String(), "request", requested)
+	return api.ResyncDestinationTable202JSONResponse(s.toAPIDestination(ctx, destination, view)), nil
+}
+
+// resyncRefused says why a destination's table cannot be resynced now, with
+// the status that answers, or nothing if it can. A table refused as it
+// missed changes can, once its source syncs it again: a resync puts it
+// right.
+func resyncRefused(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, table cdc.Table) (int, string) {
+	if destination.DeletionTimestamp != nil {
+		return http.StatusConflict, "The destination is being deleted."
+	}
+	if destination.Spec.State == v1alpha1.StateStopped {
+		return http.StatusConflict, "A stopped destination does not resync its tables; run it first."
+	}
+	if ready := meta.FindStatusCondition(destination.Status.Conditions, v1alpha1.ConditionReady); ready != nil &&
+		(ready.Reason == v1alpha1.DestinationReasonRefused || ready.Reason == v1alpha1.DestinationReasonWaitingForSource) {
+		return http.StatusConflict, ready.Message
+	}
+	asSpec := v1alpha1.PostgresTable{Schema: table.Schema, Name: table.Name}
+	if !slices.Contains(destination.Spec.Tables, asSpec) {
+		return http.StatusBadRequest, fmt.Sprintf("The destination does not deliver the table %s.", table)
+	}
+	if source == nil || !slices.Contains(source.Spec.Tables, asSpec) {
+		return http.StatusBadRequest, fmt.Sprintf("The source %s does not sync the table %s; add it to the source first.", destination.Spec.Source, table)
+	}
+	if i := slices.IndexFunc(destination.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name }); i >= 0 {
+		if t := destination.Status.Tables[i]; t.State == v1alpha1.TableRefused && t.MissedChangesSince == nil {
+			return http.StatusBadRequest, "The table is refused: " + t.Message
+		}
+	}
+	return 0, ""
+}
+
+// toAPIResync describes a table's latest resync for the API: the one the
+// destination's sink reports, or Requested while the sink has not started
+// the one asked for since; with the source's progress while it copies the
+// table again for it.
+func toAPIResync(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, table cdc.Table) *api.TableResync {
+	var reported *v1alpha1.TableResync
+	if i := slices.IndexFunc(destination.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name }); i >= 0 {
+		reported = destination.Status.Tables[i].Resync
+	}
+	var requests map[string]string
+	_ = json.Unmarshal([]byte(destination.Annotations[v1alpha1.ResyncRequestAnnotation]), &requests)
+	requested := requests[table.String()]
+	if requested != "" && (reported == nil || reported.RequestedAt != requested) {
+		out := &api.TableResync{State: api.TableResyncStateRequested, Message: ptr.To("Waiting for the destination's sink to start it.")}
+		if at, err := time.Parse(time.RFC3339Nano, requested); err == nil {
+			out.RequestedAt = ptr.To(at.UTC())
+		}
+		return out
+	}
+	if reported == nil {
+		return nil
+	}
+	out := &api.TableResync{State: api.TableResyncState(reported.State), Automatic: reported.RequestedAt == v1alpha1.ResyncStart}
+	if at, err := time.Parse(time.RFC3339Nano, reported.RequestedAt); err == nil {
+		out.RequestedAt = ptr.To(at.UTC())
+	}
+	if reported.FinishedAt != nil {
+		out.FinishedAt = ptr.To(reported.FinishedAt.UTC())
+	}
+	if reported.Message != "" {
+		out.Message = ptr.To(reported.Message)
+	}
+	if reported.State == v1alpha1.ResyncCopying && source != nil {
+		key := destination.Name + "/" + reported.Attempt
+		if i := slices.IndexFunc(source.Status.Tables, func(t v1alpha1.TableStatus) bool {
+			return t.Schema == table.Schema && t.Name == table.Name && slices.Contains(t.Resyncs, key)
+		}); i >= 0 && source.Status.Tables[i].Snapshot != v1alpha1.SnapshotPending {
+			scan := source.Status.Tables[i]
+			out.RowsCopied, out.RowsEstimated = ptr.To(scan.RowsCopied), ptr.To(scan.RowsEstimated)
+			// What follows the scan, which the sink says only at its next pass.
+			if scan.Snapshot == v1alpha1.SnapshotDone {
+				out.Message = ptr.To("The source copied the table; the copy catches up, then replaces the warehouse table's rows.")
+			}
+		}
+	}
+	return out
 }
 
 // notChecked says why the destination controller does not check a
@@ -687,10 +781,35 @@ func (s *Server) caughtUp(ctx context.Context, customerID string) map[string]tim
 	return caughtUp
 }
 
+// destinationView is what a destination's description takes from beyond
+// it: when each table caught up, by destination and table, and the
+// customer's sources, by name, for each table's resync.
+type destinationView struct {
+	caughtUp map[string]time.Time
+	sources  map[string]*v1alpha1.PostgresSource
+}
+
+// destinationView reads what the descriptions of the customer's
+// destinations take from beyond them; without what cannot be read, as a
+// destination's page is no less useful without it.
+func (s *Server) destinationView(ctx context.Context, customerID string) destinationView {
+	view := destinationView{caughtUp: s.caughtUp(ctx, customerID)}
+	sources, err := s.sources.List(ctx, customerID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "could not read the sources of the destinations", "customer", customerID, "error", err.Error())
+		return view
+	}
+	view.sources = map[string]*v1alpha1.PostgresSource{}
+	for i := range sources {
+		view.sources[sources[i].Name] = &sources[i]
+	}
+	return view
+}
+
 // toAPIDestination describes a destination for the API, with the setup SQL
-// once its key is there, and when each table caught up, by destination and
-// table.
-func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.SnowflakeDestination, caughtUp map[string]time.Time) api.Destination {
+// once its key is there, when each table caught up, and its resync.
+func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.SnowflakeDestination, view destinationView) api.Destination {
+	caughtUp, source := view.caughtUp, view.sources[destination.Spec.Source]
 	names, _ := snowflake.NamesFor(destination.Name, destination.Spec.ID)
 	spec, status := destination.Spec, destination.Status
 	out := api.Destination{
@@ -733,6 +852,10 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 		if at, ok := caughtUp[destination.Name+"/"+t.Schema+"."+t.Name]; ok && !at.Before(destination.CreationTimestamp.Time) {
 			table.CaughtUpAt = ptr.To(at.Truncate(time.Second))
 		}
+		cdcTable := cdc.Table{Schema: t.Schema, Name: t.Name}
+		_, refusal := resyncRefused(destination, source, cdcTable)
+		table.Resyncable = refusal == ""
+		table.Resync = toAPIResync(destination, source, cdcTable)
 		out.Tables = append(out.Tables, table)
 	}
 	checks := status.Checks

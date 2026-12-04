@@ -156,7 +156,7 @@ func (r *SnowflakeDestinationReconciler) reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, err
 	}
 	refused := sharesSchema(&destination, others)
-	syncDestinationTables(&destination, source, others, status)
+	syncDestinationTables(&destination, source, others, status, r.now())
 	requeue, checked := r.ResyncInterval, false
 	if refused == "" && source != nil && destination.Spec.State != v1alpha1.StateStopped {
 		if r.checksDue(&destination, status) {
@@ -364,8 +364,9 @@ func claims(destination *v1alpha1.SnowflakeDestination, others []v1alpha1.Snowfl
 // each with its warehouse table, keeping what the sink reported. A table
 // that cannot land is Refused, with why; one that no longer is goes back to
 // Pending for the sink, but not while the source, which may be why, is
-// missing.
-func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, others []v1alpha1.SnowflakeDestination, status *v1alpha1.SnowflakeDestinationStatus) {
+// missing. A table that missed changes stays refused until a resync done
+// since puts it right (docs/snowflake.md, Resyncing a table).
+func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, others []v1alpha1.SnowflakeDestination, status *v1alpha1.SnowflakeDestinationStatus, now time.Time) {
 	tables := make([]cdc.Table, len(destination.Spec.Tables))
 	for i, t := range destination.Spec.Tables {
 		tables[i] = cdc.Table{Schema: t.Schema, Name: t.Name}
@@ -386,19 +387,23 @@ func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v
 		// is refused.
 		landed := t.RowsMerged > 0 || t.LatestChangeAt != nil
 		inSource := source == nil || slices.Contains(source.Spec.Tables, v1alpha1.PostgresTable{Schema: name.Table.Schema, Name: name.Table.Name})
+		missed := t.State == v1alpha1.TableRefused && (t.MissedChangesSince != nil || missedChanges(t.Message))
 		switch {
 		case problem != "":
 		case !inSource && landed:
 			// Its warehouse table, the customer's, stays.
 			problem = fmt.Sprintf("the source %s no longer syncs it, so it stopped; its warehouse table %s keeps its rows", source.Name, name.Name)
+			missed = true
 		case !inSource:
 			problem = fmt.Sprintf("the source %s does not sync it; add it to the source first", source.Name)
-		case source != nil && t.State == v1alpha1.TableRefused && landed && missedChanges(t.Message):
+		case source != nil && missed && landed && !resyncedSince(t):
 			// Synced again, its topic gets the table's rows as they are, but
 			// not the deletes made meanwhile, which its warehouse table
-			// would keep.
+			// would keep, until a resync replaces its rows.
 			problem = fmt.Sprintf("the source %s syncs it again, but it missed the changes made while it did not, such as deletes, which its warehouse table %s does not have: resync the table", source.Name, name.Name)
 		default:
+			// While the source is missing, the table stays as it was.
+			missed = missed && source == nil
 			if c, ok := claimed[name.Name]; ok && c.beats(landing(t.State)) {
 				problem = fmt.Sprintf("the destination %s already delivers into its warehouse table %s.%s.%s",
 					c.destination, destination.Spec.Database, destination.Spec.Schema, name.Name)
@@ -410,16 +415,34 @@ func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v
 		case t.State == v1alpha1.TableRefused && source != nil:
 			t.State, t.Message = v1alpha1.TablePending, ""
 		}
+		switch {
+		case !missed:
+			t.MissedChangesSince = nil
+		case t.MissedChangesSince == nil && problem != "":
+			t.MissedChangesSince = &metav1.Time{Time: now}
+		}
 		synced[i] = t
 	}
 	status.Tables = synced
 }
 
-// missedChanges reports whether a table's message says it missed changes:
-// the source stopped syncing it once it had landed, which a resync (#229)
-// puts right.
+// missedChanges reports whether a table's message says it missed changes,
+// as the status of a table refused before MissedChangesSince was says.
 func missedChanges(message string) bool {
 	return strings.Contains(message, "no longer syncs it, so it stopped") || strings.Contains(message, "syncs it again, but it missed the changes")
+}
+
+// resyncedSince reports whether a resync of a table that missed changes,
+// asked for since, is done, which put it right: one asked for earlier may
+// have copied changes from before the table missed some, such as rows
+// deleted meanwhile, and the sink fails it (internal/sink, tableCatchUp).
+func resyncedSince(t v1alpha1.DestinationTableStatus) bool {
+	r := t.Resync
+	if r == nil || r.State != v1alpha1.ResyncDone || t.MissedChangesSince == nil {
+		return false
+	}
+	requested, err := time.Parse(time.RFC3339Nano, r.RequestedAt)
+	return err == nil && !requested.Before(t.MissedChangesSince.Time)
 }
 
 // checksDue reports whether the destination's checks should run: when they

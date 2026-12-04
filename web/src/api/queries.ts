@@ -767,6 +767,28 @@ export function useCheckDestination(name: string) {
   });
 }
 
+/** Asks for a table of the destination to be resynced; the table's resync answers it. */
+export function useResyncTable(name: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async (table: { schema: string; name: string }) =>
+      unwrap(
+        await api.POST("/api/customer/destinations/{destination}/resyncs", {
+          params: { path: { destination: name } },
+          body: table,
+        }),
+      ),
+    // A refresh sent before the request would answer without it.
+    onMutate: () =>
+      queries.cancelQueries({ queryKey: ["customer", "destinations", organization, name] }),
+    onSuccess: (destination) => {
+      queries.setQueryData(["customer", "destinations", organization, name], destination);
+    },
+  });
+}
+
 /**
  * Deletes a destination, with its name typed, answering with the SQL that
  * removes what it left in the account.

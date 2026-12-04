@@ -12,9 +12,9 @@ Snowflake table, without touching your production database.
   destination delivers one source's tables; add one destination per source.
   It starts each table from the copy of its rows the source made when it
   began syncing it, which the source's topics keep for their retention, 7
-  days unless you chose another. A table synced for longer than that can
-  land once Changeport can resync tables; until then the console shows it,
-  with why, but cannot choose it.
+  days unless you chose another. For a table synced for longer than that,
+  the source copies the table again first, as a
+  [resync](#resyncing-a-table) does.
 - **A Snowflake account,** of any edition, on any cloud, and someone who can
   run SQL in it as `ACCOUNTADMIN` once, to let Changeport in.
 - **A database** for the tables to land in. Changeport needs a schema of
@@ -185,9 +185,9 @@ once.
 A table that cannot land stops, with why and what to do on the
 destination's page. The destination's other tables keep landing.
 
-Some stops need a resync, which copies the table anew from the source into
-a fresh warehouse table. The console will offer it on the destination's
-page; until then, such a table keeps the rows it has.
+Some stops need a [resync](#resyncing-a-table), which admins start from
+the table's message on the destination's page. Until then, such a table
+keeps the rows it has.
 
 - **Something in your account,** such as Changeport's key no longer
   signing in, the role missing a privilege, or a resource monitor
@@ -200,6 +200,42 @@ page; until then, such a table keeps the rows it has.
 - **A table whose changes are gone,** as when a destination stays paused
   for longer than its source's topics keep messages (7 days unless you
   chose another), stops too, and needs a resync.
+- **A table the source stopped syncing** stops, and keeps its rows. Should
+  the source sync it again, it missed the deletes made meanwhile, so it
+  waits for a resync.
+
+## Resyncing a table
+
+A resync makes a warehouse table equal to its source table's rows again.
+Admins start one from a table's menu on the destination's page, or from
+the message of a table that needs one. It:
+
+1. Has the source copy the table again, reading it in chunks without
+   locking it or writing to your database, as it did the first time.
+   Everything else that reads the table's topic, your other destinations
+   among them, gets its rows again.
+2. Catches a fresh copy up beside the warehouse table, which keeps its rows
+   and keeps merging changes meanwhile, so it stays readable and current.
+3. Replaces the warehouse table's rows with the copy's in one step, once
+   the copy has every change. The table itself stays, with its grants,
+   policies, tags and comments; queries see the old rows until the moment
+   the new ones are there.
+
+Afterwards, rows deleted before the resync are no longer kept as deleted
+rows, and a column whose type changed has its new type. Columns you added
+to the warehouse table keep their values. The page shows how many rows the
+source has copied while it copies, and when the resync was done.
+
+- **What it costs:** the copy runs on the destination's warehouse, as the
+  first copy did, and the source reads the table once more.
+- **Starting over:** resyncing a table again while a resync runs starts it
+  over.
+- **When it fails,** as when the source cannot copy the table, the page
+  says why, and the warehouse table keeps the rows it had.
+- **Policies:** a resync fails before it changes the table if a row access
+  or projection policy is set on it, or a masking policy on a column whose
+  values it keeps from the warehouse table, such as one you added or whose
+  type changed. Unset the policy, resync, and set it again.
 
 ## Pausing and deleting
 

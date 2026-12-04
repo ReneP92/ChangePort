@@ -66,12 +66,17 @@ type engines struct {
 	mu      sync.Mutex
 	started int
 	live    map[string]func() (Destination, time.Duration)
+	wakes   map[string]<-chan struct{}
 }
 
-func (e *engines) run(ctx context.Context, latest func() (Destination, time.Duration)) {
+func (e *engines) run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
 	d, _ := latest()
 	e.mu.Lock()
 	e.started++
+	if e.wakes == nil {
+		e.wakes = map[string]<-chan struct{}{}
+	}
+	e.wakes[d.Name] = wake
 	if e.live == nil {
 		e.live = map[string]func() (Destination, time.Duration){}
 	}
@@ -83,9 +88,11 @@ func (e *engines) run(ctx context.Context, latest func() (Destination, time.Dura
 	e.mu.Unlock()
 }
 
-// latest is the destination a running engine has, once it runs.
-func (e *engines) latest(t *testing.T, name string) Destination {
+// latest is the destination a running engine of the landing destination
+// has, once it runs.
+func (e *engines) latest(t *testing.T) Destination {
 	t.Helper()
+	const name = "warehouse"
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		e.mu.Lock()
 		latest, ok := e.live[name]
@@ -133,7 +140,7 @@ func TestTheSupervisorRunsALandingDestinationsEngine(t *testing.T) {
 	s, e, c := newSupervisor(t, destination, source, keySecret(t))
 	syncOnce(t, s)
 
-	d := e.latest(t, "warehouse")
+	d := e.latest(t)
 	if d.Account.Identifier != "ORG-ACCOUNT" || d.Account.User != "CHANGEPORT_WAREHOUSE_DEST01" || d.Account.Role != d.Account.User ||
 		d.Account.Warehouse != "LOADING" || d.Account.Database != "ANALYTICS" || d.Account.Schema != "APP" || d.Account.Key == nil {
 		t.Errorf("account %+v", d.Account)
@@ -150,7 +157,7 @@ func TestTheSupervisorRunsALandingDestinationsEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncOnce(t, s)
-	if d := e.latest(t, "warehouse"); len(d.Tables) != 1 || d.Tables[0].Snapshotting {
+	if d := e.latest(t); len(d.Tables) != 1 || d.Tables[0].Snapshotting {
 		t.Errorf("after the snapshot, tables %+v", d.Tables)
 	}
 	if e.started != 1 {
@@ -216,6 +223,9 @@ func TestTheReporterWritesOnlyTheTablesItMay(t *testing.T) {
 		{Table: tableNamed("orders"), State: v1alpha1.TableMerging, Merged: 2, LatestChangeAt: at.Add(-time.Hour)},
 		{Table: tableNamed("taken"), State: v1alpha1.TableMerging, Merged: 1},
 		{Table: tableNamed("unknown"), State: v1alpha1.TableMerging, Merged: 1},
+		// A resync is written apart from the rest, even of a refused table.
+		{Table: tableNamed("taken"), Resync: &v1alpha1.TableResync{RequestedAt: "r1", Attempt: "A1B2C3D4", State: v1alpha1.ResyncCopying}, resyncOnly: true},
+		{Table: tableNamed("orders"), Resync: &v1alpha1.TableResync{RequestedAt: "r2", State: v1alpha1.ResyncDone}, resyncOnly: true},
 	} {
 		if err := r.Report(t.Context(), "warehouse", progress); err != nil {
 			t.Fatal(err)
@@ -231,8 +241,14 @@ func TestTheReporterWritesOnlyTheTablesItMay(t *testing.T) {
 	if orders.State != v1alpha1.TableMerging || orders.RowsMerged != 7 || orders.LatestChangeAt == nil || !orders.LatestChangeAt.Time.Equal(at) {
 		t.Errorf("orders %+v", orders)
 	}
+	if orders.Resync == nil || orders.Resync.State != v1alpha1.ResyncDone {
+		t.Errorf("orders' resync %+v", orders.Resync)
+	}
 	if taken.State != v1alpha1.TableRefused || taken.RowsMerged != 0 {
 		t.Errorf("the refused table was written: %+v", taken)
+	}
+	if taken.Resync == nil || taken.Resync.Attempt != "A1B2C3D4" {
+		t.Errorf("the refused table's resync %+v", taken.Resync)
 	}
 	if len(destination.Status.Tables) != 2 {
 		t.Errorf("tables %+v", destination.Status.Tables)
@@ -293,5 +309,81 @@ func TestOnlySoManyTablesCatchUpAtOnce(t *testing.T) {
 	first()
 	if _, err := e.acquire(t.Context()); err != nil {
 		t.Fatalf("a table waits after another finished: %v", err)
+	}
+}
+
+// woken reports whether the landing destination's engine was woken since
+// it last was, without waiting.
+func (e *engines) woken(t *testing.T) bool {
+	t.Helper()
+	e.mu.Lock()
+	wake := e.wakes["warehouse"]
+	e.mu.Unlock()
+	select {
+	case <-wake:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestResyncRequestsAndScansWakeTheEngine(t *testing.T) {
+	source := &v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace},
+		Status: v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{
+			{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone},
+			{Schema: "public", Name: "taken", Snapshot: v1alpha1.SnapshotDone},
+		}},
+	}
+	destination := landingDestination()
+	// The refused table missed changes: only its resync runs.
+	destination.Status.Tables[1].MissedChangesSince = &metav1.Time{Time: time.Now()}
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+	d := e.latest(t)
+	if len(d.Tables) != 2 || d.Tables[0].CopyOnly || !d.Tables[1].CopyOnly || len(d.Requests) != 0 {
+		t.Fatalf("tables %+v, requests %v", d.Tables, d.Requests)
+	}
+
+	// A request wakes the engine; a request of a table the destination does
+	// not have is left out.
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	destination.Annotations = map[string]string{v1alpha1.ResyncRequestAnnotation: `{"public.orders":"2026-12-02T10:00:00Z","public.gone":"2026-12-02T10:00:00Z"}`}
+	if err := c.Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	d = e.latest(t)
+	if len(d.Requests) != 1 || d.Requests[cdc.Table{Schema: "public", Name: "orders"}] != "2026-12-02T10:00:00Z" {
+		t.Errorf("requests %v", d.Requests)
+	}
+	if !e.woken(t) {
+		t.Error("the request did not wake the engine")
+	}
+
+	// The sink's reports do not wake it.
+	destination.Status.Tables[0].State = v1alpha1.TableMerging
+	destination.Status.Tables[0].Resync = &v1alpha1.TableResync{RequestedAt: "2026-12-02T10:00:00Z", Attempt: "A1B2C3D4", State: v1alpha1.ResyncCopying}
+	if err := c.Status().Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if e.woken(t) {
+		t.Error("the sink's report woke the engine")
+	}
+
+	// The source's scan for the resync wakes it, and is no first copy.
+	source.Status.Tables[0].Snapshot, source.Status.Tables[0].Resyncs = v1alpha1.SnapshotRunning, []string{"warehouse/A1B2C3D4"}
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if !e.woken(t) {
+		t.Error("the scan did not wake the engine")
+	}
+	if d := e.latest(t); d.Tables[0].Snapshotting || !d.Tables[0].Scan.serves("warehouse/A1B2C3D4") {
+		t.Errorf("tables %+v", d.Tables)
 	}
 }

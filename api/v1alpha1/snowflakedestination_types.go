@@ -88,6 +88,30 @@ const (
 // then answers.
 const CheckRequestAnnotation = "changeport.io/check-requested"
 
+// ResyncRequestAnnotation asks the sink to resync tables of the destination
+// (docs/snowflake.md, Resyncing a table): a JSON object of each table's
+// schema.name to the request's time. A table's request is new until the
+// sink's resync of it, which the table's status.resync then follows, is
+// done or failed.
+const ResyncRequestAnnotation = "changeport.io/resync-requested"
+
+// ResyncStart is the request of a table that starts in place: one whose
+// topic no longer holds the source's first copy of its rows, which the
+// source copies again.
+const ResyncStart = "start"
+
+// The states of a table's resync.
+const (
+	// ResyncCopying: the source copies the table again, and the copy
+	// catches up beside the warehouse table.
+	ResyncCopying = "Copying"
+	// ResyncDone: the copy replaced the warehouse table's rows.
+	ResyncDone = "Done"
+	// ResyncFailed: the resync failed, as its message says; it is not
+	// tried again until the next request.
+	ResyncFailed = "Failed"
+)
+
 // SnowflakeKeySecretPrefix starts the name of the Secret that holds a
 // destination's private key, SnowflakeKeySecretPrefix + <destination>.
 // The destination controller generates the key, and only it and the sink
@@ -244,6 +268,42 @@ type DestinationTableStatus struct {
 	// Message says why the table is refused, waits or stopped.
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// MissedChangesSince is when the destination controller found the table
+	// missed changes, such as the deletes made while the source did not
+	// sync it; the table stays refused until a resync asked for since is
+	// done.
+	// +optional
+	MissedChangesSince *metav1.Time `json:"missedChangesSince,omitempty"`
+
+	// Resync is how far the table's latest resync is.
+	// +optional
+	Resync *TableResync `json:"resync,omitempty"`
+}
+
+// TableResync is how far a table's latest resync is, as the sink reports it
+// from the destination's offsets table in Snowflake, which holds its truth.
+type TableResync struct {
+	// RequestedAt is the request it answers: the table's value in
+	// ResyncRequestAnnotation, or ResyncStart.
+	RequestedAt string `json:"requestedAt"`
+
+	// Attempt names the attempt to the source controller, which copies the
+	// table again for the key <destination>/<attempt>.
+	// +optional
+	Attempt string `json:"attempt,omitempty"`
+
+	// State is Copying, Done or Failed.
+	// +kubebuilder:validation:Enum=Copying;Done;Failed
+	State string `json:"state"`
+
+	// Message says what the resync waits for, or why it failed.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// FinishedAt is when the copy replaced the warehouse table's rows.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 }
 
 // SnowflakeDestinationStatus is how far the destination is.

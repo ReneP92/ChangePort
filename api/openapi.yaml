@@ -873,6 +873,38 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/NotConfigured"
+  /api/customer/destinations/{destination}/resyncs:
+    parameters:
+      - $ref: "#/components/parameters/DestinationName"
+    post:
+      operationId: resyncDestinationTable
+      summary: Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
+      description: The source copies the table again, read-only, and a fresh copy catches up beside the warehouse table, which stays readable and keeps merging, then replaces its rows in one step. A resync asked for while one runs starts over.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResyncRequest"
+      responses:
+        "202":
+          description: The destination, whose table's resync answers the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
   /api/customer/alerts:
     get:
       operationId: listAlerts
@@ -2885,7 +2917,7 @@ components:
           enum: [Running, Stopped]
     DestinationTableStatus:
       type: object
-      required: [schema, name, state, rowsMerged]
+      required: [schema, name, state, rowsMerged, resyncable]
       properties:
         schema:
           type: string
@@ -2910,6 +2942,50 @@ components:
         message:
           type: string
           description: Why the table is refused, waits or stopped
+        resyncable:
+          type: boolean
+          description: Whether an admin can resync the table now; the resync endpoint says why not
+        resync:
+          $ref: "#/components/schemas/TableResync"
+    TableResync:
+      type: object
+      description: The table's latest resync
+      required: [state, automatic]
+      properties:
+        state:
+          type: string
+          enum: [Requested, Copying, Done, Failed]
+          description: Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
+        automatic:
+          type: boolean
+          description: Whether the sink started it, as the table's topic no longer held the source's first copy of its rows
+        requestedAt:
+          type: string
+          format: date-time
+          description: When an admin asked for it
+        finishedAt:
+          type: string
+          format: date-time
+          description: When the copy replaced the warehouse table's rows
+        message:
+          type: string
+          description: What it waits for, or why it failed
+        rowsCopied:
+          type: integer
+          format: int64
+          description: How many rows the source has copied again, while it copies
+        rowsEstimated:
+          type: integer
+          format: int64
+          description: About how many rows the table has, while the source copies it
+    ResyncRequest:
+      type: object
+      required: [schema, name]
+      properties:
+        schema:
+          type: string
+        name:
+          type: string
     DestinationChecks:
       type: object
       required: [ok, checkedAt, results]

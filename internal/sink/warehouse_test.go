@@ -30,13 +30,13 @@ func openSession(t *testing.T, db *sql.DB) *Session {
 // merges the rows, recording the position.
 func mergeRows(t *testing.T, session *Session, warehouseTable string, table *Table, rows []Row, next int64) int64 {
 	t.Helper()
-	if err := session.CreateTable(t.Context(), warehouseTable, table); err != nil {
+	if err := session.CreateTable(t.Context(), warehouseTable, table, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := session.Load(t.Context(), table, rows); err != nil {
 		t.Fatal(err)
 	}
-	merged, err := session.Merge(t.Context(), warehouseTable, table, Position{Topic: "app.public." + warehouseTable, TopicID: "topic-1", Next: next, TruncatedAt: -1})
+	merged, err := session.Merge(t.Context(), warehouseTable, table, Position{Topic: "app.public." + warehouseTable, TopicID: "topic-1", Next: next, TruncatedAt: -1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestATruncateMarksEveryRowDeleted(t *testing.T) {
 	mergeRows(t, session, "NOTES", table, fold(t, table, before), 3)
 
 	at := time.Date(2026, 11, 29, 13, 0, 0, 0, time.UTC)
-	marked, err := session.Truncate(t.Context(), "NOTES", 4, at, Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 5, TruncatedAt: -1})
+	marked, err := session.Truncate(t.Context(), "NOTES", 4, at, Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 5, TruncatedAt: -1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestATruncateMarksEveryRowDeleted(t *testing.T) {
 	}
 
 	// The truncate again changes nothing.
-	if marked, err := session.Truncate(t.Context(), "NOTES", 4, at, Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 5, TruncatedAt: 4}); err != nil || marked != 0 {
+	if marked, err := session.Truncate(t.Context(), "NOTES", 4, at, Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 5, TruncatedAt: 4}, false); err != nil || marked != 0 {
 		t.Errorf("the truncate again marked %d rows, %v", marked, err)
 	}
 }
@@ -219,13 +219,13 @@ func TestThePositionLandsOnlyInATransaction(t *testing.T) {
 	session := openSession(t, db)
 	// As when the transaction ended before the position's statement, which
 	// then runs alone.
-	if _, err := session.conn.ExecContext(t.Context(), positionSQL(session.offsets), "NOTES", "app.public.notes", "topic-1", 0, 10, -1); err != nil {
+	if _, err := session.conn.ExecContext(t.Context(), positionSQL(session.offsets, write{}), "NOTES", "app.public.notes", "topic-1", 0, 10, -1); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := session.Position(t.Context(), "NOTES"); ok || err != nil {
 		t.Errorf("the position landed outside a transaction: %t, %v", ok, err)
 	}
-	if err := session.Record(t.Context(), "NOTES", Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 10, TruncatedAt: -1}); err != nil {
+	if err := session.Record(t.Context(), "NOTES", Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 10, TruncatedAt: -1}, false); err != nil {
 		t.Fatal(err)
 	}
 	if position, ok, err := session.Position(t.Context(), "NOTES"); !ok || err != nil || position.Next != 10 {
@@ -233,7 +233,7 @@ func TestThePositionLandsOnlyInATransaction(t *testing.T) {
 	}
 }
 
-func TestOffsetsTablesFromBeforeTruncatesGainTheirColumn(t *testing.T) {
+func TestOlderOffsetsTablesGainTheirColumns(t *testing.T) {
 	t.Parallel()
 	db, _ := testAccount(t)
 	// As the checks made it before truncates.
@@ -247,5 +247,9 @@ func TestOffsetsTablesFromBeforeTruncatesGainTheirColumn(t *testing.T) {
 	mergeRows(t, session, "NOTES", table, fold(t, table, []Change{textChange(0, 1, OpCreate, "a")}), 1)
 	if position, ok, err := session.Position(t.Context(), "NOTES"); !ok || err != nil || position.Next != 1 || position.TruncatedAt != -1 {
 		t.Errorf("%+v, %t, %v", position, ok, err)
+	}
+	live, _, err := session.resyncRows(t.Context(), "NOTES")
+	if err != nil || live == nil || live.Request != "" || live.ResyncFrom != -1 || live.Failed != "" {
+		t.Errorf("the table's resync columns = %+v, %v", live, err)
 	}
 }
