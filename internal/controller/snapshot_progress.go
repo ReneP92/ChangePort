@@ -4,6 +4,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -36,7 +40,7 @@ func syncTables(source *v1alpha1.PostgresSource, status *v1alpha1.PostgresSource
 // applyNotifications folds Debezium's notifications into the tables'
 // snapshot states. Each notification sets a state rather than adding to it,
 // so reading one again changes nothing.
-func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notification) {
+func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notification, now time.Time) {
 	table := func(collection string) *v1alpha1.TableStatus {
 		for i := range tables {
 			if tables[i].Schema+"."+tables[i].Name == collection {
@@ -74,6 +78,7 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 				continue
 			}
 			t.AskedAt = nil
+			finished(t, now)
 			switch status := n.Data["status"]; status {
 			case "SUCCEEDED", "EMPTY":
 				// A read-only snapshot reads a chunk again while transactions
@@ -93,6 +98,7 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 			for collection := range strings.SplitSeq(n.Data["data_collections"], ",") {
 				if t := table(collection); t != nil && t.Snapshot == v1alpha1.SnapshotRunning {
 					t.Snapshot, t.Message = v1alpha1.SnapshotFailed, "The snapshot was aborted."
+					finished(t, now)
 				}
 			}
 		}
@@ -124,4 +130,30 @@ func snapshotting(tables []v1alpha1.TableStatus) int {
 		}
 	}
 	return count
+}
+
+// finished notes that a table's scan finished: no other runs then, unless
+// the table was asked for again, as an earlier signal, late rather than
+// lost, may yet start one. Then the table stays signalled from now until
+// settled says otherwise.
+func finished(t *v1alpha1.TableStatus, now time.Time) {
+	if t.AskedAgain {
+		t.SignalledAt, t.AskedAgain = ptr.To(metav1.NewTime(now)), false
+		return
+	}
+	t.SignalledAt = nil
+}
+
+// settle forgets that the finished tables were signalled once
+// unansweredAfter has passed since their scan finished, with the
+// notifications read meanwhile: by then a late signal would have started a
+// scan, which Debezium answers at once.
+func settle(tables []v1alpha1.TableStatus, now time.Time) {
+	for i := range tables {
+		t := &tables[i]
+		finished := t.Snapshot == v1alpha1.SnapshotDone || t.Snapshot == v1alpha1.SnapshotFailed
+		if finished && t.SignalledAt != nil && now.Sub(t.SignalledAt.Time) >= unansweredAfter {
+			t.SignalledAt = nil
+		}
+	}
 }

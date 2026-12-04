@@ -43,6 +43,7 @@ export type Destination = components["schemas"]["Destination"];
 export type DestinationOptions = components["schemas"]["DestinationOptions"];
 export type DestinationTable = components["schemas"]["DestinationTable"];
 export type DestinationTableStatus = components["schemas"]["DestinationTableStatus"];
+export type TableResync = components["schemas"]["TableResync"];
 export type DestinationChecks = components["schemas"]["DestinationChecks"];
 export type DestinationSQL = components["schemas"]["DestinationSQL"];
 export type DestinationChange = components["schemas"]["DestinationChange"];

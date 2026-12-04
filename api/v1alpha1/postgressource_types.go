@@ -287,6 +287,26 @@ type TableStatus struct {
 	// until Debezium answers with a notification about it.
 	// +optional
 	AskedAt *metav1.Time `json:"askedAt,omitempty"`
+
+	// SignalledAt is when the source controller last signalled the table's
+	// snapshot, until a scan of it finishes: a scan may still run then,
+	// though Debezium did not answer, so no resync joins the table's next
+	// snapshot before it does.
+	// +optional
+	SignalledAt *metav1.Time `json:"signalledAt,omitempty"`
+
+	// AskedAgain says the table's snapshot was signalled again, unanswered:
+	// the earlier signal, late rather than lost, may yet start a second
+	// scan once the first finishes, so SignalledAt stays set for a while
+	// after it does.
+	// +optional
+	AskedAgain bool `json:"askedAgain,omitempty"`
+
+	// Resyncs are the keys of the Snowflake destinations' resyncs,
+	// <destination>/<attempt>, that the table's current or last snapshot
+	// copies it again for (docs/cdc.md, Snapshots).
+	// +optional
+	Resyncs []string `json:"resyncs,omitempty"`
 }
 
 // CatalogTable is a table of a source's database, as the table picker shows

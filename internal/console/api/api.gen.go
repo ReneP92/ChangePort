@@ -607,6 +607,30 @@ func (e SourceTableStatusSnapshot) Valid() bool {
 	}
 }
 
+// Defines values for TableResyncState.
+const (
+	TableResyncStateCopying   TableResyncState = "Copying"
+	TableResyncStateDone      TableResyncState = "Done"
+	TableResyncStateFailed    TableResyncState = "Failed"
+	TableResyncStateRequested TableResyncState = "Requested"
+)
+
+// Valid indicates whether the value is a known member of the TableResyncState enum.
+func (e TableResyncState) Valid() bool {
+	switch e {
+	case TableResyncStateCopying:
+		return true
+	case TableResyncStateDone:
+		return true
+	case TableResyncStateFailed:
+		return true
+	case TableResyncStateRequested:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TailPayloadFormat.
 const (
 	Avro   TailPayloadFormat = "avro"
@@ -1189,8 +1213,14 @@ type DestinationTableStatus struct {
 	LatestChangeAt *time.Time `json:"latestChangeAt,omitempty"`
 
 	// Message Why the table is refused, waits or stopped
-	Message        *string                     `json:"message,omitempty"`
-	Name           string                      `json:"name"`
+	Message *string `json:"message,omitempty"`
+	Name    string  `json:"name"`
+
+	// Resync The table's latest resync
+	Resync *TableResync `json:"resync,omitempty"`
+
+	// Resyncable Whether an admin can resync the table now; the resync endpoint says why not
+	Resyncable     bool                        `json:"resyncable"`
 	RowsMerged     int64                       `json:"rowsMerged"`
 	Schema         string                      `json:"schema"`
 	State          DestinationTableStatusState `json:"state"`
@@ -1660,6 +1690,12 @@ type ReceiverStatus struct {
 	Hint string `json:"hint"`
 }
 
+// ResyncRequest defines model for ResyncRequest.
+type ResyncRequest struct {
+	Name   string `json:"name"`
+	Schema string `json:"schema"`
+}
+
 // RetentionPreset defines model for RetentionPreset.
 type RetentionPreset struct {
 	Label string `json:"label"`
@@ -1894,6 +1930,33 @@ type TableRef struct {
 	Name   string `json:"name"`
 	Schema string `json:"schema"`
 }
+
+// TableResync The table's latest resync
+type TableResync struct {
+	// Automatic Whether the sink started it, as the table's topic no longer held the source's first copy of its rows
+	Automatic bool `json:"automatic"`
+
+	// FinishedAt When the copy replaced the warehouse table's rows
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+
+	// Message What it waits for, or why it failed
+	Message *string `json:"message,omitempty"`
+
+	// RequestedAt When an admin asked for it
+	RequestedAt *time.Time `json:"requestedAt,omitempty"`
+
+	// RowsCopied How many rows the source has copied again, while it copies
+	RowsCopied *int64 `json:"rowsCopied,omitempty"`
+
+	// RowsEstimated About how many rows the table has, while the source copies it
+	RowsEstimated *int64 `json:"rowsEstimated,omitempty"`
+
+	// State Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
+	State TableResyncState `json:"state"`
+}
+
+// TableResyncState Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
+type TableResyncState string
 
 // TailHeader defines model for TailHeader.
 type TailHeader struct {
@@ -2422,6 +2485,9 @@ type CreateDestinationJSONRequestBody = NewDestination
 // ChangeDestinationJSONRequestBody defines body for ChangeDestination for application/json ContentType.
 type ChangeDestinationJSONRequestBody = DestinationChange
 
+// ResyncDestinationTableJSONRequestBody defines body for ResyncDestinationTable for application/json ContentType.
+type ResyncDestinationTableJSONRequestBody = ResyncRequest
+
 // CreateEnvironmentJSONRequestBody defines body for CreateEnvironment for application/json ContentType.
 type CreateEnvironmentJSONRequestBody = NewEnvironment
 
@@ -2550,6 +2616,9 @@ type ServerInterface interface {
 	// CheckDestination Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
 	// (POST /api/customer/destinations/{destination}/checks)
 	CheckDestination(w http.ResponseWriter, r *http.Request, destination DestinationName)
+	// ResyncDestinationTable Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
+	// (POST /api/customer/destinations/{destination}/resyncs)
+	ResyncDestinationTable(w http.ResponseWriter, r *http.Request, destination DestinationName)
 	// ListDiagnoses The common Kafka problems the environment's cluster has, in plain language, the most severe first (docs/diagnosis.md): what is wrong, the numbers that show it and what to do
 	// (GET /api/customer/diagnoses)
 	ListDiagnoses(w http.ResponseWriter, r *http.Request)
@@ -3204,6 +3273,32 @@ func (siw *ServerInterfaceWrapper) CheckDestination(w http.ResponseWriter, r *ht
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CheckDestination(w, r, destination)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ResyncDestinationTable operation middleware
+func (siw *ServerInterfaceWrapper) ResyncDestinationTable(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResyncDestinationTable(w, r, destination)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4553,6 +4648,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.GetDestination)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.ChangeDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/checks", wrapper.CheckDestination)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/resyncs", wrapper.ResyncDestinationTable)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts", wrapper.ListAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts/stream", wrapper.StreamAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/team", wrapper.GetTeam)
@@ -6657,6 +6753,113 @@ func (response CheckDestination409JSONResponse) VisitCheckDestinationResponse(w 
 type CheckDestination503JSONResponse struct{ NotConfiguredJSONResponse }
 
 func (response CheckDestination503JSONResponse) VisitCheckDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTableRequestObject struct {
+	Destination DestinationName `json:"destination"`
+	Body        *ResyncDestinationTableJSONRequestBody
+}
+
+type ResyncDestinationTableResponseObject interface {
+	VisitResyncDestinationTableResponse(w http.ResponseWriter) error
+}
+
+type ResyncDestinationTable202JSONResponse Destination
+
+func (response ResyncDestinationTable202JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTable400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ResyncDestinationTable400JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTable401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ResyncDestinationTable401JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTable403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ResyncDestinationTable403JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTable404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ResyncDestinationTable404JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTable409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ResyncDestinationTable409JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResyncDestinationTable503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response ResyncDestinationTable503JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -11427,6 +11630,9 @@ type StrictServerInterface interface {
 	// CheckDestination Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
 	// (POST /api/customer/destinations/{destination}/checks)
 	CheckDestination(ctx context.Context, request CheckDestinationRequestObject) (CheckDestinationResponseObject, error)
+	// ResyncDestinationTable Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
+	// (POST /api/customer/destinations/{destination}/resyncs)
+	ResyncDestinationTable(ctx context.Context, request ResyncDestinationTableRequestObject) (ResyncDestinationTableResponseObject, error)
 	// ListDiagnoses The common Kafka problems the environment's cluster has, in plain language, the most severe first (docs/diagnosis.md): what is wrong, the numbers that show it and what to do
 	// (GET /api/customer/diagnoses)
 	ListDiagnoses(ctx context.Context, request ListDiagnosesRequestObject) (ListDiagnosesResponseObject, error)
@@ -12245,6 +12451,39 @@ func (sh *strictHandler) CheckDestination(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CheckDestinationResponseObject); ok {
 		if err := validResponse.VisitCheckDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResyncDestinationTable operation middleware
+func (sh *strictHandler) ResyncDestinationTable(w http.ResponseWriter, r *http.Request, destination DestinationName) {
+	var request ResyncDestinationTableRequestObject
+
+	request.Destination = destination
+
+	var body ResyncDestinationTableJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ResyncDestinationTable(ctx, request.(ResyncDestinationTableRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResyncDestinationTable")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResyncDestinationTableResponseObject); ok {
+		if err := validResponse.VisitResyncDestinationTableResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

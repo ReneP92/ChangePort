@@ -137,22 +137,38 @@ func (s *Session) CreateOffsets(ctx context.Context) error {
 	if _, err := s.conn.ExecContext(ctx, snowflake.CreateOffsetsSQL(s.offsets)); err != nil {
 		return err
 	}
-	// The checks made the tables of destinations from before truncates
-	// without the column. Snowflake refuses ADD COLUMN IF NOT EXISTS of a
-	// column the table has, so the sink looks first.
-	var has int
-	if err := s.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
-  WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ? AND COLUMN_NAME = 'TRUNCATED_AT'`, s.offsetsName).Scan(&has); err != nil {
+	// The checks made the tables of earlier destinations without the
+	// columns added since. Snowflake refuses ADD COLUMN IF NOT EXISTS of a
+	// column the table has, so the sink looks first; two sinks adding one
+	// at once, the second fails, and its catch-up is tried again.
+	rows, err := s.conn.QueryContext(ctx, `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ?`, s.offsetsName)
+	if err != nil {
 		return err
 	}
-	if has == 0 {
-		if _, err := s.conn.ExecContext(ctx, "ALTER TABLE "+s.offsets+" ADD COLUMN TRUNCATED_AT NUMBER(38,0) NOT NULL DEFAULT -1"); err != nil {
+	has := map[string]bool{}
+	for rows.Next() {
+		var column string
+		if err := rows.Scan(&column); err != nil {
+			_ = rows.Close()
 			return err
+		}
+		has[column] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, c := range snowflake.OffsetsColumns {
+		if has[c.Name] {
+			continue
+		}
+		if _, err := s.conn.ExecContext(ctx, "ALTER TABLE "+s.offsets+" ADD COLUMN "+c.Name+" "+c.Definition); err != nil {
+			return fmt.Errorf("add the column %s to the offsets table: %w", c.Name, err)
 		}
 	}
 	// Two sinks starting at once may both add it, which does no harm: the
 	// lock updates every lock row.
-	_, err := s.conn.ExecContext(ctx, lockRowSQL(s.offsets))
+	_, err = s.conn.ExecContext(ctx, lockRowSQL(s.offsets))
 	return err
 }
 
@@ -190,10 +206,11 @@ func (s *Session) Position(ctx context.Context, warehouseTable string) (Position
 }
 
 // CreateTable creates a warehouse table for a table's columns, with the
-// columns Changeport adds, if there is none. Every column is nullable but
-// the key's, whatever Postgres's constraints, as a deleted row keeps only
-// its key's values when it was never seen.
-func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table *Table) error {
+// columns Changeport adds, if there is none, and a resync's copy with the
+// column of those its rows never had a value in. Every column is nullable
+// but the key's, whatever Postgres's constraints, as a deleted row keeps
+// only its key's values when it was never seen.
+func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table *Table, copy bool) error {
 	var columns, key []string
 	for i, column := range table.Columns {
 		definition := snowflake.Identifier(column.Name) + " " + column.Type
@@ -207,8 +224,11 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 	}
 	columns = append(columns,
 		columnDeleted+" BOOLEAN NOT NULL", columnOffset+" NUMBER(38,0) NOT NULL",
-		columnChangedAt+" TIMESTAMP_TZ(6)", columnSyncedAt+" TIMESTAMP_TZ(6) NOT NULL",
-		"PRIMARY KEY ("+strings.Join(key, ", ")+")")
+		columnChangedAt+" TIMESTAMP_TZ(6)", columnSyncedAt+" TIMESTAMP_TZ(6) NOT NULL")
+	if copy {
+		columns = append(columns, columnUnseen+" ARRAY")
+	}
+	columns = append(columns, "PRIMARY KEY ("+strings.Join(key, ", ")+")")
 	_, err := s.conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+snowflake.Identifier(warehouseTable)+" (\n  "+strings.Join(columns, ",\n  ")+")")
 	return err
 }
@@ -318,7 +338,9 @@ func batchValues(table *Table, rows []Row) ([][]string, error) {
 // batch, one per key, lands unless the warehouse's row holds a later change,
 // so that a batch merged twice changes nothing, or the table was truncated
 // after it. A column the batch did not change keeps the warehouse's value.
-func mergeSQL(warehouseTable string, table *Table, offsets string) string {
+// Into a resync's copy, a row keeps the columns it never had a value in,
+// those its first change did not change, until a later change gives them.
+func mergeSQL(warehouseTable string, table *Table, offsets string, copy bool) string {
 	var selected, on, set, insert, values []string
 	for i, column := range table.Columns {
 		text := fmt.Sprintf(`IFF(SUBSTR(_NULLS, %d, 1) = '1', NULL, %s)`, i+1, batchColumn(i))
@@ -335,6 +357,10 @@ func mergeSQL(warehouseTable string, table *Table, offsets string) string {
 	set = append(set, columnDeleted+" = S._DELETED", columnOffset+" = S._OFFSET", columnChangedAt+" = S._CHANGED_AT", columnSyncedAt+" = CURRENT_TIMESTAMP()")
 	insert = append(insert, columnDeleted, columnOffset, columnChangedAt, columnSyncedAt)
 	values = append(values, "S._DELETED", "S._OFFSET", "S._CHANGED_AT", "CURRENT_TIMESTAMP()")
+	if copy {
+		set = append(set, columnUnseen+" = ARRAY_INTERSECTION(T."+columnUnseen+", S._UNCHANGED::ARRAY)")
+		insert, values = append(insert, columnUnseen), append(values, "S._UNCHANGED::ARRAY")
+	}
 	selected = append(selected,
 		"PARSE_JSON(_UNCHANGED) AS _UNCHANGED", "_OFFSET::NUMBER(38,0) AS _OFFSET", "_DELETED::BOOLEAN AS _DELETED",
 		"TO_TIMESTAMP_TZ(_CHANGED_AT, '"+timestampFormat+"') AS _CHANGED_AT")
@@ -357,37 +383,50 @@ func truncateSQL(warehouseTable string) string {
 // the cluster, cannot. It records nothing outside a transaction: were the
 // transaction to end before it, rolled back by the sink after an error
 // whose request still runs, or aborted by another sink, it would otherwise
-// commit the position without the batch.
-func positionSQL(offsets string) string {
-	return "MERGE INTO " + offsets + ` T USING (SELECT ? AS TABLE_NAME, ? AS TOPIC, ? AS TOPIC_ID, ? AS PARTITION, ? AS NEXT_OFFSET, ? AS TRUNCATED_AT
+// commit the position without the batch. A resync's copy only updates its
+// row, which its attempt's start inserted, so that a sink still running an
+// attempt that is over cannot bring it back, and records whether it merged
+// into its table.
+func positionSQL(offsets string, w write) string {
+	statement := "MERGE INTO " + offsets + ` T USING (SELECT ? AS TABLE_NAME, ? AS TOPIC, ? AS TOPIC_ID, ? AS PARTITION, ? AS NEXT_OFFSET, ? AS TRUNCATED_AT
     WHERE CURRENT_TRANSACTION() IS NOT NULL) S
   ON T.TABLE_NAME = S.TABLE_NAME AND T.PARTITION = S.PARTITION
-  WHEN MATCHED AND S.NEXT_OFFSET > T.NEXT_OFFSET THEN UPDATE SET NEXT_OFFSET = S.NEXT_OFFSET, TRUNCATED_AT = GREATEST(T.TRUNCATED_AT, S.TRUNCATED_AT)
+  WHEN MATCHED AND S.NEXT_OFFSET > T.NEXT_OFFSET THEN UPDATE SET NEXT_OFFSET = S.NEXT_OFFSET, TRUNCATED_AT = GREATEST(T.TRUNCATED_AT, S.TRUNCATED_AT)`
+	if w.copy {
+		return statement + ", RESYNC_MERGED = T.RESYNC_MERGED OR " + strings.ToUpper(strconv.FormatBool(w.merged))
+	}
+	return statement + `
   WHEN NOT MATCHED THEN INSERT (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT)
     VALUES (S.TABLE_NAME, S.TOPIC, S.TOPIC_ID, S.PARTITION, S.NEXT_OFFSET, S.TRUNCATED_AT)`
+}
+
+// write is where a transaction writes: a warehouse table, or a resync's
+// copy, and whether into its table.
+type write struct {
+	copy, merged bool
 }
 
 // Merge MERGEs the loaded batch into the warehouse table and records the
 // table's new position, in one request and one transaction, which Snowflake
 // finishes even if the sink is gone meanwhile (#219). It returns how many
 // of the warehouse table's rows changed.
-func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position) (int64, error) {
-	return s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets), []any{warehouseTable}, warehouseTable, to)
+func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position, copy bool) (int64, error) {
+	return s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets, copy), []any{warehouseTable}, warehouseTable, to, write{copy: copy, merged: true})
 }
 
 // Truncate marks the rows a truncate at an offset deleted, and records the
 // table's new position with the truncate, before which no change lands
 // any longer, in one request and one transaction.
-func (s *Session) Truncate(ctx context.Context, warehouseTable string, offset int64, committedAt time.Time, to Position) (int64, error) {
+func (s *Session) Truncate(ctx context.Context, warehouseTable string, offset int64, committedAt time.Time, to Position, copy bool) (int64, error) {
 	to.TruncatedAt = max(to.TruncatedAt, offset)
-	return s.commit(ctx, truncateSQL(warehouseTable), []any{offset, committedAt.UTC().Format(timestampLayout), offset}, warehouseTable, to)
+	return s.commit(ctx, truncateSQL(warehouseTable), []any{offset, committedAt.UTC().Format(timestampLayout), offset}, warehouseTable, to, write{copy: copy, merged: true})
 }
 
 // Record records a table's position alone, as after a truncate before any
 // of the table's changes merged, when the warehouse table holds none of its
 // rows.
-func (s *Session) Record(ctx context.Context, warehouseTable string, to Position) error {
-	_, err := s.commit(ctx, "", nil, warehouseTable, to)
+func (s *Session) Record(ctx context.Context, warehouseTable string, to Position, copy bool) error {
+	_, err := s.commit(ctx, "", nil, warehouseTable, to, write{copy: copy})
 	return err
 }
 
@@ -395,12 +434,12 @@ func (s *Session) Record(ctx context.Context, warehouseTable string, to Position
 // after the lock, sent as one request, and returns how many rows the
 // statement changed. A statement that fails leaves its transaction open in
 // the session, holding its locks, so it is rolled back.
-func (s *Session) commit(ctx context.Context, statement string, args []any, warehouseTable string, to Position) (int64, error) {
+func (s *Session) commit(ctx context.Context, statement string, args []any, warehouseTable string, to Position, w write) (int64, error) {
 	statements := []string{"BEGIN", lockSQL(s.offsets)}
 	if statement != "" {
 		statements = append(statements, statement)
 	}
-	statements = append(statements, positionSQL(s.offsets), "COMMIT")
+	statements = append(statements, positionSQL(s.offsets, w), "COMMIT")
 	multi, err := sf.WithMultiStatement(ctx, len(statements))
 	if err != nil {
 		return 0, err

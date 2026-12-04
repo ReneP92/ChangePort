@@ -35,6 +35,9 @@ type Destination struct {
 	// warehouse, database and schema.
 	Account snowflake.Account
 	Tables  []DestinationTable
+	// Requests are the tables' resync requests, by table (docs/snowflake.md,
+	// Resyncing a table).
+	Requests map[cdc.Table]string
 }
 
 // DestinationTable is one of a destination's tables.
@@ -43,8 +46,15 @@ type DestinationTable struct {
 	// Warehouse is its warehouse table's name.
 	Warehouse string
 	// Snapshotting reports whether the source is copying the table's
-	// existing rows, while which it is Loading.
+	// existing rows for the first time, while which it is Loading.
 	Snapshotting bool
+	// CopyOnly says only the table's resync runs: the destination
+	// controller refused the table, as it missed changes since
+	// MissedChangesSince, until a resync asked for since is done.
+	CopyOnly           bool
+	MissedChangesSince time.Time
+	// Scan is the source's snapshot of the table, for its resyncs.
+	Scan Scan
 }
 
 // Group is a destination's consumer group, which the sink commits each
@@ -65,6 +75,10 @@ type Progress struct {
 	LatestChangeAt time.Time
 	// Message says why the table waits or stopped.
 	Message string
+	// Resync is the table's resync, as its rows in Snowflake say; a
+	// progress of only it changes nothing else of the table's status.
+	Resync     *v1alpha1.TableResync
+	resyncOnly bool
 	// caughtUp says the table caught up with everything its topic held.
 	caughtUp bool
 }
@@ -131,25 +145,25 @@ type Engine struct {
 // 1 GiB.
 const DefaultConcurrent = 2
 
-func (e *Engine) verifiedColumns(d Destination, t DestinationTable) *Table {
+func (e *Engine) verifiedColumns(d Destination, warehouseTable string) *Table {
 	e.verifiedMu.Lock()
 	defer e.verifiedMu.Unlock()
-	return e.verified[[2]string{d.Name, t.Warehouse}]
+	return e.verified[[2]string{d.Name, warehouseTable}]
 }
 
-func (e *Engine) verify(d Destination, t DestinationTable, columns *Table) {
+func (e *Engine) verify(d Destination, warehouseTable string, columns *Table) {
 	e.verifiedMu.Lock()
 	defer e.verifiedMu.Unlock()
 	if e.verified == nil {
 		e.verified = map[[2]string]*Table{}
 	}
-	e.verified[[2]string{d.Name, t.Warehouse}] = columns
+	e.verified[[2]string{d.Name, warehouseTable}] = columns
 }
 
-func (e *Engine) forgetColumns(d Destination, t DestinationTable) {
+func (e *Engine) forgetColumns(d Destination, warehouseTable string) {
 	e.verifiedMu.Lock()
 	defer e.verifiedMu.Unlock()
-	delete(e.verified, [2]string{d.Name, t.Warehouse})
+	delete(e.verified, [2]string{d.Name, warehouseTable})
 }
 
 // acquire waits for a table's turn to catch up, and returns its release.
@@ -165,10 +179,12 @@ func (e *Engine) acquire(ctx context.Context) (func(), error) {
 
 // Run catches a destination's tables up every interval, until ctx ends,
 // each time as latest has the destination then, so that the tables it has
-// and their snapshots' progress take effect without a restart. Whenever it
-// signs in anew, it first aborts the open transactions a killed sink of the
-// destination left.
-func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration)) {
+// and their snapshots' progress take effect without a restart. Woken, it
+// does only its tables' resyncs' work, between its catch-ups, so that a
+// resync does not wait for a destination's pace, which can be a day.
+// Whenever it signs in anew, it first aborts the open transactions a killed
+// sink of the destination left.
+func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
 	var db *sql.DB
 	var account snowflake.Account
 	name := ""
@@ -179,13 +195,19 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		e.Metrics.forget(name)
 	}()
 	aborted := false
-	wait := time.Duration(0)
+	next := time.Now()
 	for {
+		timer := time.NewTimer(time.Until(next))
+		full := true
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(wait):
+		case <-timer.C:
+		case <-wake:
+			full = false
 		}
+		timer.Stop()
 		d, interval := latest()
 		name = d.Name
 		e.Metrics.keep(d.Name, d.Tables)
@@ -199,10 +221,16 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 			aborted = e.abortOthers(ctx, db, d)
 		}
 		started := time.Now()
-		if err := e.CatchUp(ctx, db, d); err != nil && ctx.Err() == nil {
-			e.logger().Warn("catching up failed", "destination", d.Name, "error", err.Error())
+		catchUp := e.CatchUp
+		if !full {
+			catchUp = e.Resync
 		}
-		wait = max(interval-time.Since(started), 0)
+		if err := catchUp(ctx, db, d); err != nil && ctx.Err() == nil {
+			e.logger().Warn("catching up failed", "destination", d.Name, "resyncs only", !full, "error", err.Error())
+		}
+		if full {
+			next = started.Add(interval)
+		}
 	}
 }
 
@@ -227,10 +255,28 @@ func (e *Engine) abortOthers(ctx context.Context, db *sql.DB, d Destination) boo
 	return true
 }
 
-// CatchUp catches each of the destination's tables up once. A failure of
-// the customer's account stops every table, with what to do; a transient
-// one is returned, to be tried again.
+// CatchUp catches each of the destination's tables up once, with its
+// resync, if it has one. A failure of the customer's account stops every
+// table, with what to do; a transient one is returned, to be tried again.
 func (e *Engine) CatchUp(ctx context.Context, db *sql.DB, d Destination) error {
+	return e.catchUp(ctx, db, d, true)
+}
+
+// Resync does the work of the destination's tables' resyncs once: it starts
+// those asked for, catches their copies up, and replaces the warehouse
+// tables' rows with those done, but catches no table up, but one starting
+// in place.
+func (e *Engine) Resync(ctx context.Context, db *sql.DB, d Destination) error {
+	return e.catchUp(ctx, db, d, false)
+}
+
+// resyncing reports whether a table may have a resync's work to do: it has
+// a request, the source copies it again for one, or only its resync runs.
+func resyncing(d Destination, t DestinationTable) bool {
+	return d.Requests[t.Table] != "" || len(t.Scan.Resyncs) > 0 || t.CopyOnly
+}
+
+func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bool) error {
 	session, err := OpenSession(ctx, db, d.Names)
 	if err == nil {
 		defer func() { _ = session.Close() }()
@@ -239,6 +285,9 @@ func (e *Engine) CatchUp(ctx context.Context, db *sql.DB, d Destination) error {
 	if err != nil {
 		fault, reason := snowflake.Classify(err)
 		for _, t := range d.Tables {
+			if t.CopyOnly {
+				continue
+			}
 			progress := Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason}
 			e.Metrics.failed(d.Name, progress, fault)
 			if fault != snowflake.Transient {
@@ -273,14 +322,33 @@ func (e *Engine) CatchUp(ctx context.Context, db *sql.DB, d Destination) error {
 	if err != nil {
 		return err
 	}
+	if full {
+		delivered := make([]string, len(d.Tables))
+		for i, t := range d.Tables {
+			delivered[i] = t.Warehouse
+		}
+		if forgot, err := session.forgetAttempts(ctx, delivered); err != nil {
+			return err
+		} else if forgot {
+			if err := session.dropOrphanCopies(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	for i, t := range d.Tables {
+		if !resyncing(d, t) && (!full || t.CopyOnly) {
+			continue
+		}
 		release, err := e.acquire(ctx)
 		if err != nil {
 			return err
 		}
-		run := &tableRun{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added[t.Warehouse]}
-		run.catchUp(ctx)
+		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added[t.Warehouse]}
+		err = tc.run(ctx, full)
 		release()
+		if err != nil {
+			e.logger().Warn("a table's resync failed for now", "destination", d.Name, "table", t.Table.String(), "error", err.Error())
+		}
 	}
 	return nil
 }
@@ -330,6 +398,19 @@ type tableRun struct {
 	topic       string
 	kafka       topicState
 
+	// target is the table the run merges into: the warehouse table, or a
+	// resync's copy.
+	target string
+	// copy is the resync attempt's row, for a run of its copy: it writes
+	// neither the table's status nor its metrics nor the consumer group's
+	// offsets, and fails its attempt where a table would stop.
+	copy *offsetsRow
+	// inPlace says the table starts in place, Loading until the source has
+	// copied it again; resyncing, that a resync's copy replaces it.
+	inPlace, resyncing bool
+	// caughtUp says the run caught up with the end of the topic it read to.
+	caughtUp bool
+
 	position Position
 	// merged says whether the table's changes have merged before.
 	merged bool
@@ -352,7 +433,7 @@ func (r *tableRun) catchUp(ctx context.Context) {
 		if err != nil {
 			// The warehouse table may not be as the sink thought.
 			r.columns = nil
-			r.engine.forgetColumns(r.destination, r.table)
+			r.engine.forgetColumns(r.destination, r.target)
 		}
 		if err == nil || ctx.Err() != nil || errors.Is(err, errStepped) {
 			return
@@ -363,11 +444,22 @@ func (r *tableRun) catchUp(ctx context.Context) {
 				fault, reason = snowflake.TableFault, sentence(strings.ReplaceAll(err.Error(), cannot.Error()+": ", ""))
 			}
 		}
-		r.engine.Metrics.failed(r.destination.Name, r.progress, fault)
-		if fault != snowflake.Transient {
-			r.progress.State, r.progress.Message = v1alpha1.TableStopped, reason
-			r.engine.report(ctx, r.destination, r.progress)
-			return
+		if r.copy != nil {
+			// A copy that cannot land a change fails its attempt; the
+			// customer's account failing, the table says so.
+			if fault == snowflake.TableFault {
+				r.failCopy(ctx, reason)
+			}
+			if fault != snowflake.Transient {
+				return
+			}
+		} else {
+			r.engine.Metrics.failed(r.destination.Name, r.progress, fault)
+			if fault != snowflake.Transient {
+				r.progress.State, r.progress.Message = v1alpha1.TableStopped, reason
+				r.engine.report(ctx, r.destination, r.progress)
+				return
+			}
 		}
 		r.engine.logger().Warn("catching a table up failed", "destination", r.destination.Name, "table", r.table.Table.String(), "attempt", attempt, "error", err.Error())
 		if attempt == attempts {
@@ -389,16 +481,31 @@ var errStepped = errors.New("stopped at a step")
 func (r *tableRun) attempt(ctx context.Context) error {
 	if !r.kafka.exists {
 		r.progress.State, r.progress.Message = v1alpha1.TablePending, fmt.Sprintf("Waiting for the source's topic %s.", r.topic)
-		r.engine.report(ctx, r.destination, r.progress)
+		r.report(ctx, r.progress)
 		return nil
 	}
-	position, found, err := r.session.Position(ctx, r.table.Warehouse)
+	position, found, err := r.session.Position(ctx, r.target)
 	if err != nil {
 		return err
 	}
 	r.position, r.merged = position, found
+	if r.copy != nil {
+		if !found {
+			// The attempt is over: another sink replaced the table, or a
+			// later request started another.
+			return nil
+		}
+		r.merged = r.copy.Merged
+	}
 	if stopped := r.positionProblem(found); stopped != "" {
+		if r.copy != nil {
+			r.failCopy(ctx, strings.ReplaceAll(stopped, ": resync the table.", ", so the copy misses changes: resync the table again."))
+			return nil
+		}
 		r.progress.State, r.progress.Message = v1alpha1.TableStopped, stopped
+		if r.resyncing {
+			r.progress.State, r.progress.Message = v1alpha1.TablePending, "A resync copies the table anew, as its topic no longer holds all of its changes."
+		}
 		r.engine.report(ctx, r.destination, r.progress)
 		return nil
 	}
@@ -413,15 +520,32 @@ func (r *tableRun) attempt(ctx context.Context) error {
 			return err
 		}
 	}
-	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, r.kafka.end)
+	r.caughtUp = true
+	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, r.kafka.end, r.copy != nil)
 	r.progress.State, r.progress.caughtUp = r.state(), true
 	if !r.merged {
 		r.progress.Message = "Waiting for the table's first change."
 	} else {
 		r.progress.Message = addedNote(r.added)
 	}
-	r.engine.report(ctx, r.destination, r.progress)
+	r.report(ctx, r.progress)
 	return nil
+}
+
+// failCopy fails a copy's attempt, with why.
+func (r *tableRun) failCopy(ctx context.Context, reason string) {
+	r.engine.logger().Info("a resync failed", "destination", r.destination.Name, "table", r.table.Table.String(), "attempt", r.copy.attempt(), "reason", reason)
+	if err := r.session.failResync(ctx, r.copy.Table, reason); err != nil {
+		r.engine.logger().Warn("could not record that a resync failed", "destination", r.destination.Name, "table", r.table.Table.String(), "error", err.Error())
+	}
+}
+
+// report reports a table's progress; a copy's is the resync's, which its
+// rows say.
+func (r *tableRun) report(ctx context.Context, progress Progress) {
+	if r.copy == nil {
+		r.engine.report(ctx, r.destination, progress)
+	}
 }
 
 // positionProblem says why the table cannot catch up from its position, if
@@ -444,7 +568,7 @@ func (r *tableRun) state() string {
 	switch {
 	case !r.merged:
 		return v1alpha1.TablePending
-	case r.table.Snapshotting:
+	case r.table.Snapshotting || r.inPlace:
 		return v1alpha1.TableLoading
 	}
 	return v1alpha1.TableMerging
@@ -523,7 +647,7 @@ func (r *tableRun) read(ctx context.Context) error {
 		// does not seem to have dropped changes once it drops them.
 		position := r.position
 		position.Next = r.kafka.end
-		if err := r.session.Record(ctx, r.table.Warehouse, position); err != nil {
+		if err := r.session.Record(ctx, r.target, position, r.copy != nil); err != nil {
 			return err
 		}
 		r.position = position
@@ -569,15 +693,18 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	to = max(to, r.position.Next)
 	position := r.position
 	position.Next = to
-	merged, err := r.session.Merge(ctx, r.table.Warehouse, table, position)
+	merged, err := r.session.Merge(ctx, r.target, table, position, r.copy != nil)
 	if err != nil {
 		return err
 	}
 	r.position, r.merged = position, true
+	if r.copy != nil {
+		r.copy.Merged = true
+	}
 	if err := r.engine.stepped("merged"); err != nil {
 		return err
 	}
-	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, to)
+	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, to, r.copy != nil)
 	if err := r.engine.stepped("copied"); err != nil {
 		return err
 	}
@@ -591,34 +718,38 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 // made sure of once it takes again without asking Snowflake, until a
 // catch-up of the table fails.
 func (r *tableRun) takeColumns(ctx context.Context, table *Table) error {
-	if verified := r.engine.verifiedColumns(r.destination, r.table); verified != nil && verified.SameColumns(table) {
+	if verified := r.engine.verifiedColumns(r.destination, r.target); verified != nil && verified.SameColumns(table) {
 		r.columns = table
 		return nil
 	}
-	exists, err := r.session.exists(ctx, r.table.Warehouse)
+	exists, err := r.session.exists(ctx, r.target)
 	if err != nil {
 		return err
 	}
 	if !exists {
-		if !r.merged {
-			r.engine.report(ctx, r.destination, Progress{Table: r.table.Table, State: v1alpha1.TableCreating})
+		if r.copy != nil && r.merged {
+			// Made again, it would miss the rows merged into it.
+			return fmt.Errorf("%w: the resync's copy %s is gone, though rows merged into it: resync the table again", ErrUndecodable, r.target)
 		}
-		if err := r.session.CreateTable(ctx, r.table.Warehouse, table); err != nil {
+		if !r.merged {
+			r.report(ctx, Progress{Table: r.table.Table, State: v1alpha1.TableCreating})
+		}
+		if err := r.session.CreateTable(ctx, r.target, table, r.copy != nil); err != nil {
 			return err
 		}
 	}
 	// A table just created is checked too, which proves the type mapping
 	// reads back as it wrote.
-	warehouse, err := r.session.Evolve(ctx, r.table.Warehouse, table)
+	warehouse, err := r.session.Evolve(ctx, r.target, table)
 	if err != nil {
 		return err
 	}
 	if added := slices.DeleteFunc(slices.Clone(warehouse.added), func(c string) bool { return slices.Contains(r.added, c) }); len(added) > 0 {
-		r.engine.logger().Info("added columns to a warehouse table", "destination", r.destination.Name, "table", r.table.Warehouse, "columns", added)
+		r.engine.logger().Info("added columns to a warehouse table", "destination", r.destination.Name, "table", r.target, "columns", added)
 	}
 	r.added, r.columns = warehouse.added, table
 	r.progress.Message = addedNote(r.added)
-	r.engine.verify(r.destination, r.table, table)
+	r.engine.verify(r.destination, r.target, table)
 	return nil
 }
 
@@ -632,24 +763,28 @@ func (r *tableRun) truncate(ctx context.Context, change Change) error {
 	exists := r.columns != nil
 	if !exists && r.merged {
 		var err error
-		if exists, err = r.session.exists(ctx, r.table.Warehouse); err != nil {
+		if exists, err = r.session.exists(ctx, r.target); err != nil {
 			return err
 		}
 	}
 	var marked int64
 	var err error
 	if exists {
-		marked, err = r.session.Truncate(ctx, r.table.Warehouse, change.Offset, change.CommittedAt, position)
+		marked, err = r.session.Truncate(ctx, r.target, change.Offset, change.CommittedAt, position, r.copy != nil)
 	}
 	position.TruncatedAt = max(position.TruncatedAt, change.Offset)
 	if !exists {
-		err = r.session.Record(ctx, r.table.Warehouse, position)
+		err = r.session.Record(ctx, r.target, position, r.copy != nil)
 	}
 	if err != nil {
 		return err
 	}
-	r.position, r.merged = position, true
-	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, position.Next)
+	r.position = position
+	if exists && r.copy != nil {
+		r.copy.Merged = true
+	}
+	r.merged = r.merged || r.copy == nil || exists
+	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, position.Next, r.copy != nil)
 	r.recordMerge(ctx, marked, change.CommittedAt)
 	return nil
 }
@@ -662,13 +797,17 @@ func (r *tableRun) recordMerge(ctx context.Context, merged int64, committedAt ti
 		r.progress.LatestChangeAt = committedAt
 	}
 	r.progress.State = r.state()
-	r.engine.report(ctx, r.destination, r.progress)
+	r.report(ctx, r.progress)
 	r.progress.Merged, r.progress.LatestChangeAt = 0, time.Time{}
 }
 
 // copyPosition commits a table's position to the destination's consumer
-// group, as a copy for the lag and the alerts; a failure only delays it.
-func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destination, topic string, next int64) {
+// group, as a copy for the lag and the alerts; a failure only delays it. A
+// resync's copy's position is no table's.
+func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destination, topic string, next int64, copy bool) {
+	if copy {
+		return
+	}
 	var offsets kadm.Offsets
 	offsets.Add(kadm.Offset{Topic: topic, Partition: 0, At: next, LeaderEpoch: -1})
 	responses, err := admin.CommitOffsets(ctx, Group(d.Name), offsets)
@@ -681,7 +820,9 @@ func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destina
 }
 
 func (e *Engine) report(ctx context.Context, d Destination, progress Progress) {
-	e.Metrics.observe(d.Name, progress)
+	if !progress.resyncOnly {
+		e.Metrics.observe(d.Name, progress)
+	}
 	if e.Reporter == nil {
 		return
 	}

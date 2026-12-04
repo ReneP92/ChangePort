@@ -8,8 +8,11 @@
 # with the snapshot's repeats, into their warehouse tables; inserts,
 # updates and deletes follow, deletes as marks. A table added to the source
 # and the destination lands, then follows its columns as they are added,
-# widened and dropped, and stops at a change it cannot follow; a table the
-# source no longer syncs stops, its warehouse table kept. Its metrics reach
+# widened and dropped, and stops at a change it cannot follow, which a
+# resync puts right while the source keeps writing, keeping the table's
+# grants; a table the source no longer syncs stops, its warehouse table
+# kept, and once synced again waits for a resync, which drops the rows
+# deleted meanwhile. Its metrics reach
 # VictoriaMetrics with the customer's labels, the agent sees the copy of its
 # positions in the destination's consumer group, which the customer's
 # credentials cannot reach, and deleting the destination removes all of the
@@ -83,6 +86,7 @@ cleanup() {
       sleep 3
     done
   done
+  [[ -z ${writer:-} ]] || kill "$writer" 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -187,6 +191,31 @@ postgres() {
   esac
 }
 table_state() { field snowflakedestination "$destination" ".status.tables[?(@.name==\"$1\")].$2"; }
+# Asks for a table's resync as the console's API does, as its service
+# account (web/e2e/clerk/destinations.spec.ts runs that API).
+request_resync() {
+  kubectl -n "$namespace" annotate --as "$console" --overwrite snowflakedestination "$destination" \
+    "changeport.io/resync-requested={\"public.$1\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" >/dev/null
+}
+# Waits until a table's resync is done, its warehouse table's old rows
+# readable while it copies, and the table merges again.
+wait_resynced() {
+  local table=$1 copying=""
+  for _ in $(seq 150); do
+    case $(table_state "$table" resync.state) in
+    Copying)
+      if [[ -z $copying ]]; then
+        copying=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$table")\";" | snowflake)
+        [[ $copying -gt 0 ]] || die "the warehouse table of $table is not readable while its resync copies"
+      fi
+      ;;
+    Done) [[ $(table_state "$table" state) == Merging ]] && return ;;
+    Failed) die "the resync of $table failed: $(table_state "$table" resync.message)" ;;
+    esac
+    sleep 4
+  done
+  die "the resync of $table is $(table_state "$table" resync.state) after 10 minutes, the table $(table_state "$table" state): $(table_state "$table" resync.message) $(table_state "$table" message)"
+}
 # The warehouse table's columns, but those Changeport adds, each with its
 # type and whether Changeport added it later or saw the source drop it.
 warehouse_columns() {
@@ -264,6 +293,38 @@ done
 [[ $(table_state "$items" state) == Stopped && $(table_state "$items" message) == *"AMOUNT is NUMBER(14,2) in the warehouse table and now NUMBER(18,4) in the source table"*"resync the table." ]] ||
   die "after a change of scale, the table is $(table_state "$items" state): $(table_state "$items" message)"
 
+log "A resync, the source writing throughout, gives the stopped table the source's rows, keeping the table and its grant"
+# A grant the customer made on the warehouse table, which the resync keeps,
+# and rows deleted while the table was stopped, which it no longer keeps.
+echo "GRANT SELECT ON TABLE CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$items")\" TO ROLE PUBLIC;" | snowflake >/dev/null
+pg -c "DELETE FROM $items WHERE id BETWEEN 40 AND 45"
+(
+  for i in $(seq 90); do
+    pg -c "INSERT INTO $items (id, amount, made_at) VALUES ($((100 + i)), $i.5, '2026-08-01 10:00:00'::timestamp + $i * interval '1 minute');
+      UPDATE $items SET amount = amount + 1, sku = 'W$i' WHERE id = $((i % 30 + 1));
+      DELETE FROM $items WHERE id = $((100 + i - 3))" >/dev/null 2>&1 || true
+    sleep 2
+  done
+) &
+writer=$!
+request_resync "$items"
+wait_resynced "$items"
+wait "$writer"
+writer=""
+# The source's rows as they are, the column of a new scale exactly; the
+# dropped column keeps the old rows' values.
+items_pg="SELECT id, CASE WHEN id <= 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 10000)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), coalesce(sku, 'NULL') FROM $items ORDER BY id"
+items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 10000)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL') FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
+wait_landed "$items"
+gone=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$items")\" WHERE ID BETWEEN 40 AND 45;" | snowflake)
+[[ $gone == 0 ]] || die "the resynced warehouse table keeps $gone rows deleted before the resync"
+columns=$(warehouse_columns "$items")
+[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT dropped\nMADE_AT TIMESTAMP_NTZ(6)\nSKU TEXT\nAMOUNT NUMBER(18,4)' ]] || die "the resynced table's warehouse table has the columns:"$'\n'"$columns"
+granted=$(echo "SHOW GRANTS ON TABLE CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$items")\";" | snowflake)
+awk -F'\t' '$2 == "SELECT" && $6 == "PUBLIC" { found = 1 } END { exit !found }' <<<"$granted" || die "the resync lost the grant on the warehouse table:"$'\n'"$granted"
+copies=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '$schema' AND STARTSWITH(TABLE_NAME, '_CHANGEPORT_RESYNC_');" | snowflake)
+[[ $copies == 0 ]] || die "the resync left $copies copies"
+
 log "A table the source no longer syncs stops, its warehouse table kept"
 cdcsql -step remove -tables public.orders -remaining "public.customers,public.$items" | pg
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type merge \
@@ -276,6 +337,23 @@ done
   die "orders, no longer synced, is $(table_state orders state): $(table_state orders message)"
 kept=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table orders)\";" | snowflake)
 [[ $kept -ge $(pg -c "SELECT count(*) FROM orders") ]] || die "the warehouse table of orders holds $kept rows once the source stopped syncing it"
+
+log "Synced again, it missed the deletes made meanwhile, until a resync drops them"
+pg -c "DELETE FROM orders WHERE id = $first_id"
+cdcsql -step add -tables public.orders | pg
+kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type json \
+  -p '[{"op":"add","path":"/spec/tables/-","value":{"schema":"public","name":"orders"}}]' >/dev/null
+for _ in $(seq 30); do
+  [[ $(table_state orders message) == *"missed the changes"* ]] && break
+  sleep 2
+done
+[[ $(table_state orders state) == Refused && $(table_state orders message) == *"missed the changes"*"resync the table." ]] ||
+  die "orders, synced again, is $(table_state orders state): $(table_state orders message)"
+request_resync orders
+wait_resynced orders
+wait_landed orders
+gone=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table orders)\" WHERE ID = $first_id;" | snowflake)
+[[ $gone == 0 ]] || die "the resynced warehouse table of orders keeps the order deleted while the source did not sync it"
 
 log "The sink's metrics reach VictoriaMetrics with the customer's labels"
 query="changeport_sink_rows_merged_total{tenant=\"$customer\", cluster=\"$customer\", destination=\"$destination\", table=\"public.customers\"}"

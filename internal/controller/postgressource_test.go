@@ -52,9 +52,10 @@ func (f *fakeSlots) Check(_ context.Context, target cdc.Target) cdc.Report {
 
 // fakeSnapshots records signals and returns the notifications a test sets.
 type fakeSnapshots struct {
-	signals       [][]string
-	notifications []Notification
-	signalErr     error
+	signals          [][]string
+	notifications    []Notification
+	signalErr        error
+	notificationsErr error
 }
 
 func (f *fakeSnapshots) Signal(_ context.Context, _ *v1alpha1.PostgresSource, _ cdc.Names, tables []cdc.Table) error {
@@ -70,6 +71,9 @@ func (f *fakeSnapshots) Signal(_ context.Context, _ *v1alpha1.PostgresSource, _ 
 }
 
 func (f *fakeSnapshots) Notifications(_ context.Context, _ *v1alpha1.PostgresSource, _ cdc.Names, from int64) ([]Notification, int64, error) {
+	if f.notificationsErr != nil {
+		return nil, from, f.notificationsErr
+	}
 	if from >= int64(len(f.notifications)) {
 		return nil, from, nil
 	}

@@ -1,3 +1,5 @@
+import { EllipsisIcon } from "lucide-react";
+import { useState } from "react";
 import { Link, useParams } from "react-router";
 import {
   errorText,
@@ -20,6 +22,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -35,7 +43,14 @@ import { CustomerArea } from "@/pages/CustomerArea";
 import { ChangeTablesDialog } from "@/pages/destinations/ChangeTablesDialog";
 import { DeleteDestinationDialog } from "@/pages/destinations/DeleteDestinationDialog";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
-import { behind, formatBehind, settingUp, tableStates } from "@/pages/destinations/progress";
+import {
+  behind,
+  formatBehind,
+  resyncNote,
+  settingUp,
+  tableStates,
+} from "@/pages/destinations/progress";
+import { ResyncTableDialog } from "@/pages/destinations/ResyncTableDialog";
 import { formatCredits } from "@/pages/destinations/wizard";
 import { CheckList } from "@/pages/sources/CheckList";
 import { EgressAddresses } from "@/pages/sources/EgressAddresses";
@@ -179,7 +194,13 @@ function TablesCard({
       <CardContent className="text-sm">
         <ul aria-label="Tables" className="flex flex-col divide-y">
           {destination.tables.map((table) => (
-            <TableRow key={tableName(table)} table={table} now={now} />
+            <TableRow
+              key={tableName(table)}
+              table={table}
+              now={now}
+              destination={destination.name}
+              admin={admin}
+            />
           ))}
         </ul>
       </CardContent>
@@ -187,11 +208,32 @@ function TablesCard({
   );
 }
 
-export function TableRow({ table, now }: { table: DestinationTableStatus; now: number }) {
+/**
+ * A table's progress, its resync's, and for admins the way to resync it,
+ * from its row's menu, or from the message that says it needs one.
+ */
+export function TableRow({
+  table,
+  now,
+  destination = "",
+  admin = false,
+}: {
+  table: DestinationTableStatus;
+  now: number;
+  destination?: string;
+  admin?: boolean;
+}) {
+  const [resyncing, setResyncing] = useState(false);
   const state = tableStates[table.state];
   const seconds = behind(table, now);
   const starting =
     table.state === "Pending" || table.state === "Creating" || table.state === "Loading";
+  const canResync = admin && table.resyncable;
+  const openResync = canResync
+    ? () => {
+        setResyncing(true);
+      }
+    : undefined;
   return (
     <li aria-label={tableName(table)} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -204,11 +246,30 @@ export function TableRow({ table, now }: { table: DestinationTableStatus; now: n
             </span>
           )}
         </span>
-        {state.problem ? (
-          <Badge variant="destructive">{state.label}</Badge>
-        ) : (
-          <span className="text-muted-foreground">{state.label}</span>
-        )}
+        <span className="flex items-baseline gap-2">
+          {state.problem ? (
+            <Badge variant="destructive">{state.label}</Badge>
+          ) : (
+            <span className="text-muted-foreground">{state.label}</span>
+          )}
+          {openResync && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 self-center"
+                  aria-label={`Actions for ${tableName(table)}`}
+                >
+                  <EllipsisIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={openResync}>Resync table…</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </span>
       </div>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 sm:flex sm:flex-wrap sm:gap-x-8">
         <Stat label="Rows merged" value={table.rowsMerged.toLocaleString("en-US")} />
@@ -221,8 +282,53 @@ export function TableRow({ table, now }: { table: DestinationTableStatus; now: n
           value={seconds !== null ? formatBehind(seconds) : starting ? "Not caught up yet" : "–"}
         />
       </dl>
-      {table.message && <TableMessage table={table} />}
+      {table.resync && <ResyncNote table={table} now={now} onResync={openResync} />}
+      {table.message && <TableMessage table={table} onResync={openResync} />}
+      {canResync && (
+        <ResyncTableDialog
+          destination={destination}
+          table={table}
+          open={resyncing}
+          onOpenChange={setResyncing}
+        />
+      )}
     </li>
+  );
+}
+
+/** How far the table's resync is; a failed one, with the way to try again. */
+function ResyncNote({
+  table,
+  now,
+  onResync,
+}: {
+  table: DestinationTableStatus;
+  now: number;
+  onResync: (() => void) | undefined;
+}) {
+  const resync = table.resync;
+  if (!resync) {
+    return null;
+  }
+  if (resync.state !== "Failed") {
+    return (
+      <p role="status" className="leading-snug text-muted-foreground">
+        {resyncNote(resync, now)}
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+      <p className="leading-snug break-words text-destructive">{resyncNote(resync, now)}</p>
+      <p className="leading-snug text-muted-foreground">
+        The warehouse table keeps the rows it had; resyncing again starts over.
+      </p>
+      {onResync && (
+        <Button size="sm" variant="outline" onClick={onResync}>
+          Resync again
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -238,25 +344,39 @@ function Stat({ label, value }: { label: string; value: string }) {
 /**
  * Why a table waits, or what to do about a table that is refused or
  * stopped: one whose changes the warehouse table cannot follow, or are
- * gone, needs a resync, which the console does not offer yet; the sink
- * tries a stopped table again at each catch-up, and the controller a
- * refused one whenever the destination or its source changes.
+ * gone, needs a resync, which admins start from here; the sink tries a
+ * stopped table again at each catch-up, and the controller a refused one
+ * whenever the destination or its source changes.
  */
-function TableMessage({ table }: { table: DestinationTableStatus }) {
+function TableMessage({
+  table,
+  onResync,
+}: {
+  table: DestinationTableStatus;
+  onResync: (() => void) | undefined;
+}) {
   if (!tableStates[table.state].problem) {
     return <p className="leading-snug text-muted-foreground">{table.message}</p>;
   }
   const resync = table.message?.toLowerCase().includes("resync the table") ?? false;
+  const running = table.resync?.state === "Requested" || table.resync?.state === "Copying";
   return (
-    <div className="flex flex-col gap-1.5 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+    <div className="flex flex-col items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
       <p className="leading-snug break-words text-destructive">{table.message}</p>
       <p className="leading-snug text-muted-foreground">
         {resync
-          ? "Resyncing copies the table anew from the source into a fresh warehouse table, which the console will offer here. Until then, the warehouse table keeps the rows it has."
+          ? running
+            ? "The resync under way puts it right. Until it is done, the warehouse table keeps the rows it has."
+            : "A resync copies the table anew from the source and replaces the warehouse table's rows. Until then, the warehouse table keeps the rows it has."
           : table.state === "Refused"
             ? "Changeport delivers the table once what the message says is put right."
             : "Changeport tries the table again at each catch-up."}
       </p>
+      {resync && !running && onResync && (
+        <Button size="sm" onClick={onResync}>
+          Resync table
+        </Button>
+      )}
     </div>
   );
 }

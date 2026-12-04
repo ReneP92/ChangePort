@@ -21,9 +21,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -90,6 +92,8 @@ const signalMemory = 10 * time.Minute
 func (r *PostgresSourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.PostgresSource{}).
+		// The destinations' resyncs ask for snapshots of the source's tables.
+		Watches(&v1alpha1.SnowflakeDestination{}, handler.EnqueueRequestsFromMapFunc(resyncSource), builder.WithPredicates(resyncsChanged)).
 		Named("postgressource").
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
@@ -134,7 +138,9 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.resnapshot(ctx, &source, status)
 	ready, connector := r.connectorState(ctx, &source, names, status)
 	if status.Phase == v1alpha1.PhaseStreaming {
-		ready = r.followSnapshots(ctx, &source, names, status, connector, ready)
+		if ready, err = r.followSnapshots(ctx, &source, names, status, connector, ready); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	requeue := r.PollInterval
 	// Snapshots are followed at the poll interval.
@@ -272,29 +278,50 @@ func (r *PostgresSourceReconciler) connectorState(ctx context.Context, source *v
 // and Ready says how far.
 func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names,
 	status *v1alpha1.PostgresSourceStatus, connector *unstructured.Unstructured, ready metav1.Condition,
-) metav1.Condition {
+) (metav1.Condition, error) {
 	log := ctrl.LoggerFrom(ctx)
 	syncTables(source, status)
-	if slices.ContainsFunc(status.Tables, func(t v1alpha1.TableStatus) bool { return t.Snapshot == v1alpha1.SnapshotRunning }) {
+	// Notifications are read while a scan may run: one Debezium has not
+	// answered may still start, late.
+	read := true
+	if slices.ContainsFunc(status.Tables, func(t v1alpha1.TableStatus) bool {
+		return t.Snapshot == v1alpha1.SnapshotRunning || t.SignalledAt != nil
+	}) {
 		notifications, next, err := r.Snapshots.Notifications(ctx, source, names, status.NotificationsOffset)
-		applyNotifications(status.Tables, notifications)
+		applyNotifications(status.Tables, notifications, r.now())
 		status.NotificationsOffset = next
 		if err != nil {
+			read = false
 			log.Info("could not read the snapshot notifications", "source", source.Name, "error", err.Error())
 		}
 	}
-	r.askAgainUnanswered(ctx, source, status)
+	// A snapshot that seems unanswered while the notifications cannot be
+	// read may well run: asking again then would start a second scan, and
+	// the first one's end could be taken for the second's.
+	if read {
+		r.askAgainUnanswered(ctx, source, status)
+		settle(status.Tables, r.now())
+	}
+	if outstanding, err := r.outstandingResyncs(ctx, source); err != nil {
+		log.Info("could not read the destinations' resyncs", "source", source.Name, "error", err.Error())
+	} else {
+		for _, table := range serveResyncs(status, outstanding) {
+			r.forget(source, table)
+		}
+	}
 	// A table asked for recently runs, even if the status lost it.
 	running := slices.ContainsFunc(status.Tables, func(t v1alpha1.TableStatus) bool {
 		return t.Snapshot == v1alpha1.SnapshotRunning || t.Snapshot == v1alpha1.SnapshotPending && r.asked(source, t)
 	})
 	if pending := r.pendingTables(source, status); len(pending) > 0 && !running && connectorHasTables(connector, source) {
-		r.requestSnapshot(ctx, source, names, status, pending)
+		if err := r.requestSnapshot(ctx, source, names, status, pending); err != nil {
+			return ready, err
+		}
 	}
 
 	copying := snapshotting(status.Tables)
 	if copying == 0 {
-		return ready
+		return ready, nil
 	}
 	status.Phase = v1alpha1.PhaseSnapshotting
 	message := fmt.Sprintf("Copying the existing rows of %d of %s, while changes stream.", copying, tables(len(status.Tables)))
@@ -305,7 +332,7 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		t := status.Tables[i]
 		message = fmt.Sprintf("%s %s.%s waits: %s", message, t.Schema, t.Name, t.Message)
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: v1alpha1.SourceReasonSnapshotting, Message: message}
+	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: v1alpha1.SourceReasonSnapshotting, Message: message}, nil
 }
 
 // pendingTables are the tables whose snapshot has not been asked for, and
@@ -333,8 +360,10 @@ func (r *PostgresSourceReconciler) asked(source *v1alpha1.PostgresSource, t v1al
 // passes the database checks, as the console runs them before a source
 // starts. Tables are copied one at a time: Debezium drops the rest of a
 // snapshot's tables when one fails. A table that fails a check stays
-// pending, with what to do.
-func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names, status *v1alpha1.PostgresSourceStatus, pending []cdc.Table) {
+// pending, with what to do. The status says the table is signalled before
+// the signal is sent, so that no resync joins a snapshot that may already
+// copy rows (resyncs.go); writing it failing, nothing is sent.
+func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names, status *v1alpha1.PostgresSourceStatus, pending []cdc.Table) error {
 	tableStatus := func(table cdc.Table) *v1alpha1.TableStatus {
 		i := slices.IndexFunc(status.Tables, func(t v1alpha1.TableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name })
 		return &status.Tables[i]
@@ -344,7 +373,7 @@ func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *
 		for _, table := range pending {
 			tableStatus(table).Message = capitalizeFirst(err.Error()) + "."
 		}
-		return
+		return nil
 	}
 	for _, table := range pending {
 		t := tableStatus(table)
@@ -359,14 +388,20 @@ func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *
 			}
 			continue
 		}
+		asked := ptr.To(metav1.NewTime(r.now()))
+		t.Snapshot, t.Message, t.RowsCopied, t.AskedAt, t.SignalledAt = v1alpha1.SnapshotRunning, "", 0, asked, asked
+		if err := r.updateStatus(ctx, source, status); err != nil {
+			return err
+		}
 		if err := r.Snapshots.Signal(ctx, source, names, []cdc.Table{table}); err != nil {
+			// Perhaps sent all the same; unanswered, it is asked for again.
 			t.Message = "Asking for the snapshot failed, and is retried: " + err.Error() + "."
-			return
+			return nil
 		}
 		r.remember(source, table)
-		t.Snapshot, t.Message, t.RowsCopied, t.AskedAt = v1alpha1.SnapshotRunning, "", 0, ptr.To(metav1.NewTime(r.now()))
-		return
+		return nil
 	}
+	return nil
 }
 
 // unansweredAfter is how long the controller waits for Debezium to answer
@@ -385,7 +420,7 @@ func (r *PostgresSourceReconciler) askAgainUnanswered(ctx context.Context, sourc
 			continue
 		}
 		ctrl.LoggerFrom(ctx).Info("asking again for a snapshot Debezium did not answer", "source", source.Name, "table", t.Schema+"."+t.Name)
-		t.Snapshot, t.AskedAt = v1alpha1.SnapshotPending, nil
+		t.Snapshot, t.AskedAt, t.AskedAgain = v1alpha1.SnapshotPending, nil, true
 		t.Message = "Debezium did not start copying the table within 5 minutes, so Changeport asks again."
 		r.forget(source, cdc.Table{Schema: t.Schema, Name: t.Name})
 	}

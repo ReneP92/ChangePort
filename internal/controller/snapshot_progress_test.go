@@ -1,8 +1,12 @@
 package controller
 
 import (
-	"slices"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 )
@@ -33,26 +37,26 @@ func pendingTables(names ...string) []v1alpha1.TableStatus {
 
 func TestApplyNotifications(t *testing.T) {
 	tables := pendingTables("customers", "orders", "notes")
-	applyNotifications(tables, snapshotOfTwoTables)
+	applyNotifications(tables, snapshotOfTwoTables, testNow)
 	want := []v1alpha1.TableStatus{
 		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotDone, RowsCopied: 100, RowsEstimated: 100},
 		{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, RowsCopied: 2048, RowsEstimated: 3000},
 		{Schema: "public", Name: "notes", Snapshot: v1alpha1.SnapshotPending},
 	}
-	if !slices.Equal(tables, want) {
+	if !equality.Semantic.DeepEqual(tables, want) {
 		t.Errorf("tables =\n%+v\nwant\n%+v", tables, want)
 	}
 
 	// Reading the notifications again changes nothing.
-	applyNotifications(tables, snapshotOfTwoTables)
-	if !slices.Equal(tables, want) {
+	applyNotifications(tables, snapshotOfTwoTables, testNow)
+	if !equality.Semantic.DeepEqual(tables, want) {
 		t.Errorf("after reading them again, tables =\n%+v", tables)
 	}
 
 	applyNotifications(tables, []Notification{
 		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "total_rows_scanned": "3017", "status": "SUCCEEDED"}),
 		note("COMPLETED", nil),
-	})
+	}, testNow)
 	if tables[1].Snapshot != v1alpha1.SnapshotDone || tables[1].RowsCopied != 3017 || tables[1].RowsEstimated != 3017 {
 		t.Errorf("orders = %+v, want done with its 3017 rows", tables[1])
 	}
@@ -64,7 +68,7 @@ func TestApplyNotifications(t *testing.T) {
 		note("IN_PROGRESS", map[string]string{"current_collection_in_progress": "public.orders", "chunk_index": "1", "total_rows": "1000"}),
 		note("IN_PROGRESS", map[string]string{"current_collection_in_progress": "public.orders", "chunk_index": "1", "total_rows": "1000"}),
 		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "total_rows": "1000", "total_rows_scanned": "2000", "status": "SUCCEEDED"}),
-	})
+	}, testNow)
 	if tables[0].RowsCopied != 1000 || tables[0].RowsEstimated != 1000 {
 		t.Errorf("orders = %+v, want its 1000 rows copied", tables[0])
 	}
@@ -79,7 +83,7 @@ func TestApplyNotificationsOfFailures(t *testing.T) {
 		note("ABORTED", map[string]string{"data_collections": "public.c"}),
 		// Another aggregate's notifications are ignored.
 		{Type: "TABLE_SCAN_COMPLETED", AggregateType: "Initial Snapshot", Data: map[string]string{"scanned_collection": "public.c", "status": "SUCCEEDED"}},
-	})
+	}, testNow)
 	for i, want := range []struct{ state, message string }{
 		{v1alpha1.SnapshotDone, ""},
 		{v1alpha1.SnapshotFailed, "The database refused to read the table. Check that the role may read it."},
@@ -103,7 +107,36 @@ func TestSyncTables(t *testing.T) {
 		{Schema: "public", Name: "orders", Topic: "app.public.orders", Snapshot: v1alpha1.SnapshotDone, RowsCopied: 10},
 		{Schema: "public", Name: "invoices", Topic: "app.public.invoices", Snapshot: v1alpha1.SnapshotPending},
 	}
-	if !slices.Equal(status.Tables, want) {
+	if !equality.Semantic.DeepEqual(status.Tables, want) {
 		t.Errorf("tables = %+v, want %+v", status.Tables, want)
+	}
+}
+
+// A scan asked for twice may run twice, the first signal late rather than
+// lost: the table stays signalled for a while after the first finishes, so
+// no resync joins the next snapshot while the second may start.
+func TestAScanAskedForTwiceStaysSignalledAWhile(t *testing.T) {
+	tables := []v1alpha1.TableStatus{{
+		Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, AskedAgain: true,
+		SignalledAt: ptr.To(metav1.NewTime(testNow.Add(-10 * time.Minute))),
+	}}
+	completed := []Notification{note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "status": "SUCCEEDED"})}
+	applyNotifications(tables, completed, testNow)
+	if tables[0].SignalledAt == nil || !tables[0].SignalledAt.Time.Equal(testNow) || tables[0].AskedAgain {
+		t.Fatalf("after the first scan, %+v", tables[0])
+	}
+	settle(tables, testNow.Add(4*time.Minute))
+	if tables[0].SignalledAt == nil {
+		t.Error("settled before a late signal would have started a scan")
+	}
+	settle(tables, testNow.Add(5*time.Minute))
+	if tables[0].SignalledAt != nil {
+		t.Error("still signalled once a late signal would have started a scan")
+	}
+	// Asked for once, the scan's end settles it at once.
+	tables[0].SignalledAt = ptr.To(metav1.NewTime(testNow))
+	applyNotifications(tables, completed, testNow)
+	if tables[0].SignalledAt != nil {
+		t.Errorf("a scan asked for once, finished, is still signalled: %+v", tables[0])
 	}
 }

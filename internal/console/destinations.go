@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,9 +10,11 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -33,6 +36,10 @@ type Destinations interface {
 	// destination's account again, and returns the request, which the
 	// checks in the destination's status then answer.
 	RequestChecks(ctx context.Context, destination *v1alpha1.SnowflakeDestination) (string, error)
+	// RequestResync asks the destination's sink to resync a table, and
+	// returns the request, which the table's resync in the destination's
+	// status then answers (docs/snowflake.md, Resyncing a table).
+	RequestResync(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error)
 }
 
 // ErrDestinationExists means a destination of that name exists already.
@@ -121,4 +128,56 @@ func (k KubeDestinations) RequestChecks(ctx context.Context, destination *v1alph
 		return "", fmt.Errorf("ask for the checks of destination %s: %w", destination.Name, err)
 	}
 	return requested, nil
+}
+
+// RequestResync implements Destinations. The requests of the destination's
+// tables share an annotation, a JSON object of each table's request, which
+// the request changes only as it was read, reading it again if it changed
+// meanwhile, so that requests at once of two tables both stay; it keeps
+// only the requests of the destination's tables.
+func (k KubeDestinations) RequestResync(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+	requested := time.Now().UTC().Format(time.RFC3339Nano)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var current v1alpha1.SnowflakeDestination
+		if err := k.Client.Get(ctx, client.ObjectKeyFromObject(destination), &current); err != nil {
+			return err
+		}
+		patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		value, err := withResync(current.Annotations[v1alpha1.ResyncRequestAnnotation], current.Spec.Tables, table, requested)
+		if err != nil {
+			return err
+		}
+		if current.Annotations == nil {
+			current.Annotations = map[string]string{}
+		}
+		current.Annotations[v1alpha1.ResyncRequestAnnotation] = value
+		if err := k.Client.Patch(ctx, &current, patch); err != nil {
+			return err
+		}
+		*destination = current
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("ask for the resync of %s in destination %s: %w", table, destination.Name, err)
+	}
+	return requested, nil
+}
+
+// withResync is the annotation of the destination's tables' resync requests
+// with a table's new request, keeping only the requests of its tables; a
+// value that is no JSON object is replaced.
+func withResync(value string, tables []v1alpha1.PostgresTable, table cdc.Table, requested string) (string, error) {
+	requests := map[string]string{}
+	if value != "" {
+		_ = json.Unmarshal([]byte(value), &requests)
+	}
+	kept := map[string]string{table.String(): requested}
+	for _, t := range tables {
+		name := cdc.Table{Schema: t.Schema, Name: t.Name}.String()
+		if request, ok := requests[name]; ok && name != table.String() {
+			kept[name] = request
+		}
+	}
+	encoded, err := json.Marshal(kept)
+	return string(encoded), err
 }

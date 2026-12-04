@@ -504,6 +504,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customer/destinations/{destination}/resyncs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
+         * @description The source copies the table again, read-only, and a fresh copy catches up beside the warehouse table, which stays readable and keeps merging, then replaces its rows in one step. A resync asked for while one runs starts over.
+         */
+        post: operations["resyncDestinationTable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customer/alerts": {
         parameters: {
             query?: never;
@@ -1619,6 +1642,45 @@ export interface components {
             caughtUpAt?: string;
             /** @description Why the table is refused, waits or stopped */
             message?: string;
+            /** @description Whether an admin can resync the table now; the resync endpoint says why not */
+            resyncable: boolean;
+            resync?: components["schemas"]["TableResync"];
+        };
+        /** @description The table's latest resync */
+        TableResync: {
+            /**
+             * @description Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
+             * @enum {string}
+             */
+            state: "Requested" | "Copying" | "Done" | "Failed";
+            /** @description Whether the sink started it, as the table's topic no longer held the source's first copy of its rows */
+            automatic: boolean;
+            /**
+             * Format: date-time
+             * @description When an admin asked for it
+             */
+            requestedAt?: string;
+            /**
+             * Format: date-time
+             * @description When the copy replaced the warehouse table's rows
+             */
+            finishedAt?: string;
+            /** @description What it waits for, or why it failed */
+            message?: string;
+            /**
+             * Format: int64
+             * @description How many rows the source has copied again, while it copies
+             */
+            rowsCopied?: number;
+            /**
+             * Format: int64
+             * @description About how many rows the table has, while the source copies it
+             */
+            rowsEstimated?: number;
+        };
+        ResyncRequest: {
+            schema: string;
+            name: string;
         };
         DestinationChecks: {
             /** @description Whether every check passed, for the destination as it now is */
@@ -3354,6 +3416,39 @@ export interface operations {
                     "application/json": components["schemas"]["Destination"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    resyncDestinationTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResyncRequest"];
+            };
+        };
+        responses: {
+            /** @description The destination, whose table's resync answers the request */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

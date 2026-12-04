@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/console/api"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
@@ -122,6 +124,26 @@ func (f *fakeDestinations) RequestChecks(_ context.Context, destination *v1alpha
 	return requested, nil
 }
 
+func (f *fakeDestinations) RequestResync(_ context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+	customerID := strings.TrimPrefix(destination.Namespace, "customer-")
+	i := f.index(customerID, destination.Name)
+	if i < 0 {
+		return "", errors.New("no such destination")
+	}
+	stored := &f.destinations[customerID][i]
+	requested := "2026-12-02T10:00:00Z"
+	value, err := withResync(stored.Annotations[v1alpha1.ResyncRequestAnnotation], stored.Spec.Tables, table, requested)
+	if err != nil {
+		return "", err
+	}
+	if stored.Annotations == nil {
+		stored.Annotations = map[string]string{}
+	}
+	stored.Annotations[v1alpha1.ResyncRequestAnnotation] = value
+	destination.Annotations = maps.Clone(stored.Annotations)
+	return requested, nil
+}
+
 // addWarehouse puts the destination warehouse of the source app, with ID
 // w4r3h5, into ACME_ANALYTICS.APP, its checks passed and its tables
 // merging.
@@ -178,6 +200,7 @@ func TestMembersReadDestinationsAndOnlyAdminsChangeThem(t *testing.T) {
 			{http.MethodPatch, "/api/customer/destinations/warehouse", `{"state":"Stopped"}`},
 			{http.MethodDelete, "/api/customer/destinations/warehouse?confirm=warehouse", ""},
 			{http.MethodPost, "/api/customer/destinations/warehouse/checks", ""},
+			{http.MethodPost, "/api/customer/destinations/warehouse/resyncs", `{"schema":"public","name":"orders"}`},
 		} {
 			status, body := send(t, f.handler, r.method, r.path, token, r.body)
 			if status != 403 {
@@ -215,9 +238,7 @@ func TestDestinationOptions(t *testing.T) {
 // and why it cannot land, if it cannot.
 func TestTheTablePickerSaysWhereEachTableLands(t *testing.T) {
 	f := newFixture(t)
-	f.sources.addApp("public.orders", "auth.users", "public.users", "public._changeport_audit", "public.order-items", "public.events")
-	// Retention dropped the first messages of events' topic.
-	f.clusters.starts["acme/app.public.events"] = 1200
+	f.sources.addApp("public.orders", "auth.users", "public.users", "public._changeport_audit", "public.order-items")
 	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
 	status, body, _ := get(t, f.handler, "/api/customer/destination-tables?source=app", admin)
 	if status != 200 {
@@ -240,7 +261,6 @@ func TestTheTablePickerSaysWhereEachTableLands(t *testing.T) {
 		"public.users USERS, as auth.users",
 		"public._changeport_audit _CHANGEPORT_AUDIT: Names starting with _CHANGEPORT_ are Changeport's own.",
 		"public.order-items order-items",
-		"public.events EVENTS: Its topic app.public.events no longer holds the source's first copy of its rows, which retention dropped, so it can land once Changeport can resync tables.",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the picker\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -512,6 +532,107 @@ func TestAdminsDeleteDestinationsAndGetTheCleanupSQL(t *testing.T) {
 	}
 	if status, body := send(t, f.handler, http.MethodDelete, "/api/customer/destinations/lake?confirm=lake", admin, ""); status != 404 {
 		t.Errorf("deleting a destination that does not exist = %d %s, want 404", status, body)
+	}
+}
+
+// An admin asks for a table's resync, which the destination's sink answers;
+// the table says how far it is, with the source's progress while it copies
+// the table again.
+func TestAdminsResyncATable(t *testing.T) {
+	f := newFixture(t)
+	source := f.sources.addApp("public.orders", "public.customers", "public.missed")
+	destination := f.destinations.addWarehouse("public.orders", "public.customers", "public.missed")
+	destination.Status.Tables = []v1alpha1.DestinationTableStatus{
+		{Schema: "public", Name: "orders", WarehouseTable: "ORDERS", State: v1alpha1.TableMerging},
+		{Schema: "public", Name: "customers", WarehouseTable: "CUSTOMERS", State: v1alpha1.TableRefused, Message: "Its warehouse table is another's."},
+		{
+			Schema: "public", Name: "missed", WarehouseTable: "MISSED", State: v1alpha1.TableRefused, Message: "It missed changes: resync the table.",
+			MissedChangesSince: &metav1.Time{Time: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)},
+		},
+	}
+	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
+	tableOf := func(body, name string) api.DestinationTableStatus {
+		t.Helper()
+		for _, table := range decode[api.Destination](t, body).Tables {
+			if table.Name == name {
+				return table
+			}
+		}
+		t.Fatalf("no table %s in %s", name, body)
+		return api.DestinationTableStatus{}
+	}
+	_, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	if orders, customers, missed := tableOf(body, "orders"), tableOf(body, "customers"), tableOf(body, "missed"); !orders.Resyncable || customers.Resyncable || !missed.Resyncable || orders.Resync != nil {
+		t.Errorf("resyncable: orders %+v, customers %+v, missed %+v", orders, customers, missed)
+	}
+
+	status, body := send(t, f.handler, http.MethodPost, "/api/customer/destinations/warehouse/resyncs", admin, `{"schema":"public","name":"orders"}`)
+	if status != 202 {
+		t.Fatalf("resyncing = %d %s, want 202", status, body)
+	}
+	if resync := tableOf(body, "orders").Resync; resync == nil || resync.State != api.TableResyncStateRequested || resync.RequestedAt == nil || !resync.RequestedAt.Equal(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("the requested resync %+v", resync)
+	}
+	if !strings.Contains(f.log.String(), `"msg":"table resync requested","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","destination":"warehouse","table":"public.orders"`) {
+		t.Errorf("no audit line for the request in %s", f.log.String())
+	}
+	// The table that missed changes resyncs too, keeping orders' request.
+	if status, body := send(t, f.handler, http.MethodPost, "/api/customer/destinations/warehouse/resyncs", admin, `{"schema":"public","name":"missed"}`); status != 202 {
+		t.Errorf("resyncing the table that missed changes = %d %s, want 202", status, body)
+	}
+	if got, want := destination.Annotations[v1alpha1.ResyncRequestAnnotation], `{"public.missed":"2026-12-02T10:00:00Z","public.orders":"2026-12-02T10:00:00Z"}`; got != want {
+		t.Errorf("the requests %s, want %s", got, want)
+	}
+
+	// The sink copies, while the source copies the table again for it.
+	destination.Status.Tables[0].Resync = &v1alpha1.TableResync{RequestedAt: "2026-12-02T10:00:00Z", Attempt: "A1B2C3D4", State: v1alpha1.ResyncCopying}
+	source.Status.Tables = []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, Resyncs: []string{"warehouse/A1B2C3D4"}, RowsCopied: 1200, RowsEstimated: 5000}}
+	_, body, _ = get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	if resync := tableOf(body, "orders").Resync; resync == nil || resync.State != api.TableResyncStateCopying || resync.RowsCopied == nil || *resync.RowsCopied != 1200 || *resync.RowsEstimated != 5000 {
+		t.Errorf("the copying resync %+v", resync)
+	}
+	source.Status.Tables[0].Snapshot, source.Status.Tables[0].RowsCopied = v1alpha1.SnapshotDone, 5000
+	_, body, _ = get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	if resync := tableOf(body, "orders").Resync; resync == nil || resync.Message == nil || !strings.HasPrefix(*resync.Message, "The source copied the table; the copy catches up") {
+		t.Errorf("the resync once the source copied the table %+v", resync)
+	}
+	finished := metav1.NewTime(time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC))
+	destination.Status.Tables[0].Resync = &v1alpha1.TableResync{RequestedAt: "2026-12-02T10:00:00Z", State: v1alpha1.ResyncDone, FinishedAt: &finished}
+	_, body, _ = get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	if resync := tableOf(body, "orders").Resync; resync == nil || resync.State != api.TableResyncStateDone || resync.FinishedAt == nil || !resync.FinishedAt.Equal(finished.Time) || resync.Automatic {
+		t.Errorf("the done resync %+v", resync)
+	}
+
+	for _, refused := range []struct {
+		table  string
+		change func()
+		status int
+		says   string
+	}{
+		{"customers", func() {}, 400, "The table is refused: Its warehouse table is another's."},
+		{"invoices", func() {}, 400, "The destination does not deliver the table public.invoices."},
+		{"orders", func() { source.Spec.Tables = source.Spec.Tables[1:] }, 400, "The source app does not sync the table public.orders; add it to the source first."},
+		{"orders", func() { destination.Spec.State = v1alpha1.StateStopped }, 409, "A stopped destination does not resync its tables; run it first."},
+	} {
+		refused.change()
+		status, body := send(t, f.handler, http.MethodPost, "/api/customer/destinations/warehouse/resyncs", admin, `{"schema":"public","name":"`+refused.table+`"}`)
+		if status != refused.status || !strings.Contains(body, refused.says) {
+			t.Errorf("resyncing %s = %d %s, want %d saying %q", refused.table, status, body, refused.status, refused.says)
+		}
+	}
+}
+
+func TestResyncRequestsKeepOnlyTheDestinationsTables(t *testing.T) {
+	tables := []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "customers"}}
+	for _, c := range []struct{ before, want string }{
+		{"", `{"public.orders":"now"}`},
+		{"not json", `{"public.orders":"now"}`},
+		{`{"public.customers":"then","public.gone":"then","public.orders":"then"}`, `{"public.customers":"then","public.orders":"now"}`},
+	} {
+		got, err := withResync(c.before, tables, cdc.Table{Schema: "public", Name: "orders"}, "now")
+		if err != nil || got != c.want {
+			t.Errorf("%q: %s %v, want %s", c.before, got, err, c.want)
+		}
 	}
 }
 

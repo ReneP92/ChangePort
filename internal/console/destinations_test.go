@@ -1,7 +1,9 @@
 package console
 
 import (
+	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -63,6 +66,29 @@ func TestKubeDestinationsAsTheConsole(t *testing.T) {
 	requested, err := destinations.RequestChecks(ctx, got)
 	if err != nil || got.Annotations[v1alpha1.CheckRequestAnnotation] != requested {
 		t.Fatalf("RequestChecks() = %q, %v; annotations %v", requested, err, got.Annotations)
+	}
+	// Resyncs of two tables asked for at once both stay, each from a
+	// destination read before the other.
+	got.Spec.Tables = append(got.Spec.Tables, v1alpha1.PostgresTable{Schema: "public", Name: "customers"})
+	if err := destinations.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, name := range []string{"orders", "customers"} {
+		stale := got.DeepCopy()
+		wg.Go(func() {
+			if _, err := destinations.RequestResync(ctx, stale, cdc.Table{Schema: "public", Name: name}); err != nil {
+				t.Errorf("RequestResync(%s) = %v", name, err)
+			}
+		})
+	}
+	wg.Wait()
+	if err := console.Get(ctx, client.ObjectKeyFromObject(got), got); err != nil {
+		t.Fatal(err)
+	}
+	var requests map[string]string
+	if err := json.Unmarshal([]byte(got.Annotations[v1alpha1.ResyncRequestAnnotation]), &requests); err != nil || len(requests) != 2 || requests["public.orders"] == "" || requests["public.customers"] == "" {
+		t.Errorf("the requests %v, %v", requests, err)
 	}
 	got.Spec.State = v1alpha1.StateStopped
 	if err := destinations.Update(ctx, got); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -13,9 +14,9 @@ import (
 
 // StatusReporter writes tables' progress into their destinations' status,
 // in a namespace. It writes only the tables' entries the destination's
-// controller made, and never one it refused, so that the two do not undo
-// each other's work; the controller works the destination's phase out
-// from the tables.
+// controller made, and of one it refused only the resync, so that the two do
+// not undo each other's work; the controller works the destination's phase
+// out from the tables.
 type StatusReporter struct {
 	Client    client.Client
 	Namespace string
@@ -31,7 +32,7 @@ func (s *StatusReporter) Report(ctx context.Context, destination string, progres
 		i := slices.IndexFunc(d.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool {
 			return t.Schema == progress.Table.Schema && t.Name == progress.Table.Name
 		})
-		if i < 0 || d.Status.Tables[i].State == v1alpha1.TableRefused {
+		if i < 0 || d.Status.Tables[i].State == v1alpha1.TableRefused && !progress.resyncOnly {
 			return nil
 		}
 		t := &d.Status.Tables[i]
@@ -44,6 +45,11 @@ func (s *StatusReporter) Report(ctx context.Context, destination string, progres
 
 // apply adds progress to a table's status, and reports whether it changed.
 func apply(t *v1alpha1.DestinationTableStatus, progress Progress) bool {
+	if progress.resyncOnly {
+		changed := !equality.Semantic.DeepEqual(t.Resync, progress.Resync)
+		t.Resync = progress.Resync
+		return changed
+	}
 	before := *t
 	t.State, t.Message = progress.State, progress.Message
 	t.RowsMerged += progress.Merged

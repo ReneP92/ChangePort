@@ -2,6 +2,7 @@ package sink
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -28,7 +29,7 @@ type Supervisor struct {
 	Client    client.Client
 	Namespace string
 	// Run runs a destination's engine until ctx ends (Engine.Run).
-	Run func(ctx context.Context, latest func() (Destination, time.Duration))
+	Run func(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{})
 	// Resync is how often the destinations are read again.
 	Resync time.Duration
 	Logger *slog.Logger
@@ -46,6 +47,10 @@ type running struct {
 	done        chan struct{}
 	destination Destination
 	interval    time.Duration
+	// wake wakes the engine for its resyncs' work when what they wait for
+	// changes, as signature says it.
+	wake      chan struct{}
+	signature string
 }
 
 // Start reads the destinations every Resync until ctx ends, then stops
@@ -144,8 +149,31 @@ func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDesti
 			Identifier: d.Spec.Account, User: names.User, Key: key,
 			Role: names.Role, Warehouse: d.Spec.Warehouse, Database: d.Spec.Database, Schema: d.Spec.Schema,
 		},
-		Tables: tablesOf(d, &sources[i]),
+		Tables:   tablesOf(d, &sources[i]),
+		Requests: s.requests(d),
 	}, true, nil
+}
+
+// requests are a destination's resync requests, by table, from its
+// annotation (docs/snowflake.md, Resyncing a table).
+func (s *Supervisor) requests(d *v1alpha1.SnowflakeDestination) map[cdc.Table]string {
+	value := d.Annotations[v1alpha1.ResyncRequestAnnotation]
+	if value == "" {
+		return nil
+	}
+	var byName map[string]string
+	if err := json.Unmarshal([]byte(value), &byName); err != nil {
+		s.Logger.Warn("a destination's resync requests are no JSON object of tables' requests", "destination", d.Name, "error", err.Error())
+		return nil
+	}
+	requests := map[cdc.Table]string{}
+	for _, t := range d.Spec.Tables {
+		table := cdc.Table{Schema: t.Schema, Name: t.Name}
+		if request := byName[table.String()]; request != "" {
+			requests[table] = request
+		}
+	}
+	return requests
 }
 
 // Lands reports whether a destination's engine should run: it runs, is not
@@ -165,19 +193,51 @@ func Lands(d *v1alpha1.SnowflakeDestination) bool {
 }
 
 // tablesOf are the destination's tables that are not refused, each loading
-// while its source copies its existing rows.
+// while its source copies its existing rows for the first time, and those
+// refused as they missed changes, of which only a resync runs, each with
+// the source's snapshot of it.
 func tablesOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource) []DestinationTable {
 	var tables []DestinationTable
 	for _, t := range d.Status.Tables {
-		if t.State == v1alpha1.TableRefused || t.WarehouseTable == "" {
+		copyOnly := t.State == v1alpha1.TableRefused && t.MissedChangesSince != nil
+		if t.State == v1alpha1.TableRefused && !copyOnly || t.WarehouseTable == "" {
 			continue
 		}
-		snapshotting := slices.ContainsFunc(source.Status.Tables, func(s v1alpha1.TableStatus) bool {
-			return s.Schema == t.Schema && s.Name == t.Name && (s.Snapshot == v1alpha1.SnapshotPending || s.Snapshot == v1alpha1.SnapshotRunning)
-		})
-		tables = append(tables, DestinationTable{Table: cdc.Table{Schema: t.Schema, Name: t.Name}, Warehouse: t.WarehouseTable, Snapshotting: snapshotting})
+		var scan Scan
+		if i := slices.IndexFunc(source.Status.Tables, func(s v1alpha1.TableStatus) bool { return s.Schema == t.Schema && s.Name == t.Name }); i >= 0 {
+			s := source.Status.Tables[i]
+			scan = Scan{State: s.Snapshot, Resyncs: s.Resyncs, Message: s.Message}
+		}
+		// A copy for a resync is no first copy: the other destinations of
+		// the source merge its rows as changes.
+		snapshotting := (scan.State == v1alpha1.SnapshotPending || scan.State == v1alpha1.SnapshotRunning) && len(scan.Resyncs) == 0
+		table := DestinationTable{
+			Table: cdc.Table{Schema: t.Schema, Name: t.Name}, Warehouse: t.WarehouseTable,
+			Snapshotting: snapshotting, CopyOnly: copyOnly, Scan: scan,
+		}
+		if copyOnly {
+			table.MissedChangesSince = t.MissedChangesSince.Time
+		}
+		tables = append(tables, table)
 	}
 	return tables
+}
+
+// resyncSignature sums up what a destination's resyncs wait for: its
+// requests, and its tables' scans, but not its own progress, so that its
+// reports do not wake it.
+func resyncSignature(d Destination) string {
+	type table struct {
+		Table   string
+		Request string
+		Scan    Scan
+	}
+	var tables []table
+	for _, t := range d.Tables {
+		tables = append(tables, table{t.Table.String(), d.Requests[t.Table], t.Scan})
+	}
+	signature, _ := json.Marshal(tables)
+	return string(signature)
 }
 
 // start starts a destination's engine, or gives its running engine the
@@ -188,12 +248,20 @@ func (s *Supervisor) start(ctx context.Context, d Destination, interval time.Dur
 	if s.running == nil {
 		s.running = map[string]*running{}
 	}
+	signature := resyncSignature(d)
 	if r, ok := s.running[d.Name]; ok {
 		r.destination, r.interval = d, interval
+		if signature != r.signature {
+			r.signature = signature
+			select {
+			case r.wake <- struct{}{}:
+			default:
+			}
+		}
 		return
 	}
 	engineCtx, cancel := context.WithCancel(ctx)
-	r := &running{cancel: cancel, done: make(chan struct{}), destination: d, interval: interval}
+	r := &running{cancel: cancel, done: make(chan struct{}), destination: d, interval: interval, wake: make(chan struct{}, 1), signature: signature}
 	s.running[d.Name] = r
 	s.Logger.Info("the destination's engine starts", "destination", d.Name, "tables", len(d.Tables))
 	go func() {
@@ -202,7 +270,7 @@ func (s *Supervisor) start(ctx context.Context, d Destination, interval time.Dur
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return r.destination, r.interval
-		})
+		}, r.wake)
 	}()
 }
 

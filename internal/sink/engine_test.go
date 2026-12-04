@@ -21,17 +21,23 @@ import (
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
-// reports are the progress an engine reported, by table.
+// reports are the progress an engine reported, by table, and apart from it
+// the table's resync, as its rows say.
 type reports struct {
 	mu     sync.Mutex
 	last   Progress
 	merged int64
 	states []string
+	resync *v1alpha1.TableResync
 }
 
 func (r *reports) Report(_ context.Context, _ string, progress Progress) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if progress.resyncOnly {
+		r.resync = progress.Resync
+		return nil
+	}
 	r.last = progress
 	r.merged += progress.Merged
 	if len(r.states) == 0 || r.states[len(r.states)-1] != progress.State {
@@ -270,19 +276,6 @@ func TestATableWhoseChangesAreGoneStops(t *testing.T) {
 	t.Parallel()
 	db, account := testAccount(t)
 	d := notesDestination(account)
-
-	t.Run("its first changes", func(t *testing.T) {
-		s := newSource(t)
-		s.poll(insert(1, "a"))
-		s.poll(insert(2, "b"))
-		s.dropFirst(2)
-		r := &reports{}
-		catchUp(t, newEngine(s, r), db, d)
-		want := "The source's topic app.public.notes no longer holds the table's first changes, which its retention dropped: resync the table."
-		if last := r.latest(); last.State != v1alpha1.TableStopped || last.Message != want {
-			t.Errorf("%+v", last)
-		}
-	})
 
 	t.Run("changes it has not merged", func(t *testing.T) {
 		s := newSource(t)

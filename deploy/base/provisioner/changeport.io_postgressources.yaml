@@ -435,6 +435,14 @@ spec:
                     name:
                       description: Name is the table's name.
                       type: string
+                    resyncs:
+                      description: |-
+                        Resyncs are the keys of the Snowflake destinations' resyncs,
+                        <destination>/<attempt>, that the table's current or last snapshot
+                        copies it again for (docs/cdc.md, Snapshots).
+                      items:
+                        type: string
+                      type: array
                     rowsCopied:
                       description: RowsCopied is how many existing rows the snapshot
                         has copied.
@@ -448,6 +456,14 @@ spec:
                       type: integer
                     schema:
                       description: Schema is the table's schema.
+                      type: string
+                    signalledAt:
+                      description: |-
+                        SignalledAt is when the source controller last signalled the table's
+                        snapshot, until a scan of it finishes: a scan may still run then,
+                        though Debezium did not answer, so no resync joins the table's next
+                        snapshot before it does.
+                      format: date-time
                       type: string
                     snapshot:
                       description: |-
