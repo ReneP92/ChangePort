@@ -131,6 +131,33 @@ type SourceSlotFillingAlert struct {
 	Percent int64 `json:"percent"`
 }
 
+// DestinationBehindAlert is the alert on a Snowflake destination's table
+// that has not caught up with its source for longer than its destination's
+// pace allows.
+type DestinationBehindAlert struct {
+	// Enabled turns the alert on.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+	// Seconds is how much longer than its destination's pace a table may go
+	// without catching up with everything its source sent.
+	// +kubebuilder:validation:Minimum=60
+	// +kubebuilder:validation:Maximum=86400
+	// +kubebuilder:default=1800
+	// +optional
+	Seconds int64 `json:"seconds"`
+}
+
+// DestinationStoppedAlert is the alert on a Snowflake destination's table
+// that stopped, as when the destination's account no longer lets the sink
+// in, or a change cannot land.
+type DestinationStoppedAlert struct {
+	// Enabled turns the alert on.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+}
+
 // AlertReceiver is where else a customer's alerts go: a write-once Secret of
 // type AlertReceiverSecretType in the customer's namespace, which the
 // console writes and only the provisioner reads.
@@ -207,6 +234,18 @@ type AlertSettingsSpec struct {
 	// +optional
 	SourceSlotFilling SourceSlotFillingAlert `json:"sourceSlotFilling"`
 
+	// DestinationBehind is the alert on a Snowflake destination's table
+	// that has not caught up with its source for longer than its pace.
+	// +kubebuilder:default={}
+	// +optional
+	DestinationBehind DestinationBehindAlert `json:"destinationBehind"`
+
+	// DestinationStopped is the alert on a Snowflake destination's table
+	// that stopped.
+	// +kubebuilder:default={}
+	// +optional
+	DestinationStopped DestinationStoppedAlert `json:"destinationStopped"`
+
 	// Receivers are where the alerts go besides the console.
 	// +kubebuilder:default={}
 	// +optional
@@ -224,12 +263,16 @@ var DefaultAlertSettings = AlertSettingsSpec{
 	SourceBehind:      SourceBehindAlert{Enabled: true, Seconds: 900},
 	SourceRetainedWAL: SourceRetainedWALAlert{Enabled: true, Gigabytes: 20},
 	SourceSlotFilling: SourceSlotFillingAlert{Enabled: true, Percent: 50},
+
+	DestinationBehind:  DestinationBehindAlert{Enabled: true, Seconds: 1800},
+	DestinationStopped: DestinationStoppedAlert{Enabled: true},
 }
 
 // AlertSettings are a customer's settings of the alerts about their own
 // applications: consumer lag, stuck consumers, throttling and errors, and
-// their Postgres sources falling behind or keeping WAL, and where the alerts
-// go besides the console. A customer has at most one, named
+// their Postgres sources falling behind or keeping WAL, and their Snowflake
+// destinations' tables falling behind or stopping, and where the alerts go
+// besides the console. A customer has at most one, named
 // alerts, in its namespace; without it the defaults apply.
 //
 // +kubebuilder:object:root=true

@@ -106,8 +106,14 @@ func (r *SnowflakeDestinationReconciler) Reconcile(ctx context.Context, req ctrl
 func (r *SnowflakeDestinationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var destination v1alpha1.SnowflakeDestination
 	if err := r.Client.Get(ctx, req.NamespacedName, &destination); err != nil {
+		if apierrors.IsNotFound(err) {
+			forgetDestinationMetrics(req.Namespace, req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// As the destination is now; the status this reconcile writes comes
+	// back as another.
+	recordDestination(&destination)
 	names, err := snowflake.NamesFor(destination.Name, destination.Spec.ID)
 	if err != nil || !destination.DeletionTimestamp.IsZero() {
 		// The CRD's validation keeps such names out, and a deleted

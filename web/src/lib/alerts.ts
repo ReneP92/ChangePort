@@ -7,6 +7,8 @@ const shortNames: Record<string, string> = {
   ClientThrottled: "Throttled",
   TopicRequestErrors: "Failing requests",
   ClientRecordErrors: "Failing records",
+  SnowflakeTableBehind: "Behind",
+  SnowflakeTableStopped: "Stopped",
 };
 
 /** When an alert started, for people. */
@@ -26,6 +28,15 @@ export function alertsAbout(
         ? alert.consumerGroup === undefined
         : alert.consumerGroup === about.consumerGroup),
   );
+}
+
+/**
+ * Whether an alert is about a Snowflake destination and not already shown by
+ * its page and the list: not that its tables stopped, which each stopped
+ * table says, with why.
+ */
+export function aboutDestination(destination: string): (alert: Alert) => boolean {
+  return (alert) => alert.destination === destination && alert.name !== "SnowflakeTableStopped";
 }
 
 /** What an alert is about, in a word or two, for badges. */

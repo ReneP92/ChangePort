@@ -182,3 +182,12 @@ func TestThroughputOfOneTopic(t *testing.T) {
 		t.Errorf("acme-orders' throughput = %d %s", status, body)
 	}
 }
+
+// Every kind of event the timeline records, the API can say.
+func TestTheAPISaysEveryKindOfEvent(t *testing.T) {
+	for _, kind := range events.Kinds() {
+		if !api.TimelineEventKind(kind).Valid() {
+			t.Errorf("the API's TimelineEvent has no kind %s", kind)
+		}
+	}
+}

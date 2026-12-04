@@ -1,0 +1,133 @@
+# Alerting rules for customers' Snowflake destinations (docs/snowflake.md),
+# which vmalert evaluates with the other rules here. Each alert is about a
+# destination, not each of its tables, as what holds one table up, such as
+# the destination's key or warehouse, often holds up all of them; the
+# destination's page in the console shows each table's state and how far
+# behind it is. Each carries tenant, cluster, env and destination, says who
+# it is for (audience) and how urgent (severity), and links its section of
+# docs/runbook.md, or for the customer's alerts, of the customer docs
+# (site/content/docs/alerts.md). The customer's alerts compare with the
+# customer's thresholds, changeport_alert_threshold (docs/alerts.md); one the
+# customer turned off has no threshold, and never fires. The operators' are
+# fixed. internal/alerts checks them.
+#
+# How far behind a table is: how long ago it last caught up with everything
+# its topic held. Its sink exports when (changeport_sink_caught_up_timestamp_seconds)
+# only once it has, so a sink that restarted has none until its first
+# catch-up: the rules take the latest of the last three days, of any of the
+# sink's pods, and without one, when the sink began landing the table
+# (changeport_sink_landing_since_timestamp_seconds), as for a table whose
+# first catch-up has yet to end. They count only the tables the destination
+# lands and that are not stopped (changeport_sink_table_stopped is 0), which
+# also leaves out tables no longer landed. A table catches up once each pace
+# (changeport_sink_interval_seconds), so it may be as far behind as its pace
+# and the catch-up take; the thresholds are on top of the pace.
+groups:
+  - name: snowflake-destinations
+    rules:
+      # A table of the destination has not caught up for longer than its
+      # pace and the customer's threshold.
+      - alert: SnowflakeTableBehind
+        expr: >-
+          max by (tenant, cluster, env, destination) (
+            time() - (
+              max by (tenant, cluster, env, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+              or max by (tenant, cluster, env, destination, table) (changeport_sink_landing_since_timestamp_seconds)
+            )
+            and on (tenant, destination, table) (max by (tenant, destination, table) (changeport_sink_table_stopped) == 0)
+          )
+          > on (tenant, destination) group_left () (
+            max by (tenant, destination) (changeport_sink_interval_seconds)
+            + on (tenant) group_left () max by (tenant) (changeport_alert_threshold{alert="SnowflakeTableBehind"})
+          )
+        for: 5m
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: "Snowflake destination {{ $labels.destination }} has a table {{ $value | humanizeDuration }} behind its source"
+          description: "A table has not caught up with its source for longer than the destination's pace and your threshold. Its warehouse table holds what it had then, and the changes since wait in Kafka."
+          docs: alerts.html#a-destinations-table-is-behind
+      # Tables of the destination stopped: the destination's account no
+      # longer lets the sink do its work, or a change cannot land. Each
+      # table's status says why.
+      - alert: SnowflakeTableStopped
+        expr: >-
+          count by (tenant, cluster, env, destination) (
+            max by (tenant, cluster, env, destination, table) (changeport_sink_table_stopped) == 1
+          )
+          and on (tenant) (max by (tenant) (changeport_alert_threshold{alert="SnowflakeTableStopped"}))
+        for: 5m
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: "{{ if eq $value 1.0 }}A table{{ else }}{{ $value }} tables{{ end }} of Snowflake destination {{ $labels.destination }} stopped"
+          description: "The destination's page says why, and what to do. A stopped table's changes wait in Kafka, as long as its topic keeps them, and land once it resumes."
+          docs: alerts.html#a-destinations-table-stopped
+      # The sink should land a destination, but is not up: no pod of it has
+      # been scraped for 15 minutes, as when it cannot start or be
+      # scheduled, which ScrapeTargetDown does not see without a pod.
+      - alert: SnowflakeSinkDown
+        expr: >-
+          max by (tenant, cluster, env) (changeport_destination_lands) == 1
+          unless on (tenant) (max by (tenant) (up{job="changeport-sink"}) == 1)
+        for: 15m
+        labels:
+          severity: warn
+          audience: operator
+        annotations:
+          summary: "The Snowflake sink of {{ $labels.tenant }} is not running"
+          description: "The customer has a destination the sink should land, but no pod of the sink has answered for 15 minutes. Nothing lands meanwhile; the changes wait in Kafka, as long as their topics keep them."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-sink-is-down
+      # The sink restarted three times or more in an hour: a restart in the
+      # same pod changes its process's start time, and a new pod is a new
+      # series, which VictoriaMetrics' changes counts as a change once it
+      # begins in the window, unlike Prometheus'.
+      - alert: SnowflakeSinkRestarting
+        expr: >-
+          sum by (tenant, cluster, env) (changes(process_start_time_seconds{job="changeport-sink"}[1h])) >= 3
+        labels:
+          severity: warn
+          audience: operator
+        annotations:
+          summary: "The Snowflake sink of {{ $labels.tenant }} restarted {{ $value }} times in an hour"
+          description: "The sink keeps restarting, as when it crashes or fails its health check. Each restart begins every destination's catch-up again."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-sink-restarts
+      # A table's catch-ups have kept failing on something the sink tries
+      # again, of Snowflake, Kafka, the schema registry or the network rather
+      # than anything the customer can fix, for its destination's pace and 30
+      # minutes: the sink tries a failed catch-up three times at once, then
+      # at the next pace, so at least two catch-ups failed.
+      - alert: SnowflakeSinkFailing
+        expr: >-
+          time() - min by (tenant, cluster, env, destination) (changeport_sink_failing_since_timestamp_seconds)
+          > on (tenant, destination) group_left () (max by (tenant, destination) (changeport_sink_interval_seconds) + 30 * 60)
+        labels:
+          severity: warn
+          audience: operator
+        annotations:
+          summary: "The Snowflake sink of {{ $labels.tenant }} keeps failing to land destination {{ $labels.destination }}"
+          description: "For {{ $value | humanizeDuration }}, longer than the destination's pace and 30 minutes, catch-ups of a table have failed on errors the sink tries again, of Snowflake, Kafka, the schema registry or the network."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-sink-keeps-failing
+      # A table of the destination is two hours later than its pace allows,
+      # whatever the customer allows: the sink cannot keep up, or is stuck
+      # without failing.
+      - alert: SnowflakeDestinationFarBehind
+        expr: >-
+          max by (tenant, cluster, env, destination) (
+            time() - (
+              max by (tenant, cluster, env, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+              or max by (tenant, cluster, env, destination, table) (changeport_sink_landing_since_timestamp_seconds)
+            )
+            and on (tenant, destination, table) (max by (tenant, destination, table) (changeport_sink_table_stopped) == 0)
+          )
+          > on (tenant, destination) group_left () (max by (tenant, destination) (changeport_sink_interval_seconds) + 2 * 3600)
+        for: 15m
+        labels:
+          severity: warn
+          audience: operator
+        annotations:
+          summary: "Snowflake destination {{ $labels.destination }} of {{ $labels.tenant }} has a table {{ $value | humanizeDuration }} behind its source"
+          description: "A table that is not stopped has not caught up for two hours longer than the destination's pace: the sink cannot keep up with its changes, or is stuck."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-destination-falls-behind

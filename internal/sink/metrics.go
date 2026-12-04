@@ -3,34 +3,41 @@ package sink
 import (
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
-	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
 // Metrics are the sink's metrics (docs/metrics-labels.md), each of a
 // destination's table, which VictoriaMetrics labels with the tenant and
 // the cluster.
 type Metrics struct {
-	merged       *prometheus.CounterVec
-	latestChange *prometheus.GaugeVec
-	caughtUp     *prometheus.GaugeVec
-	stopped      *prometheus.GaugeVec
-	failures     *prometheus.CounterVec
+	merged        *prometheus.CounterVec
+	batches       *prometheus.CounterVec
+	bytes         *prometheus.CounterVec
+	batchDuration *prometheus.HistogramVec
+	latestChange  *prometheus.GaugeVec
+	caughtUp      *prometheus.GaugeVec
+	stopped       *prometheus.GaugeVec
+	failures      *prometheus.CounterVec
+	failingSince  *prometheus.GaugeVec
+	landingSince  *prometheus.GaugeVec
+	// interval is each destination's pace.
+	interval *prometheus.GaugeVec
 
 	mu sync.Mutex
 	// tables are the tables with series, by destination.
 	tables map[string]map[string]bool
+	// failing are the tables whose catch-ups fail on what is tried again,
+	// by destination and table.
+	failing map[[2]string]bool
 }
 
-// The kinds of failures, by snowflake.Fault.
-var faultKinds = map[snowflake.Fault]string{
-	snowflake.Transient:  "transient",
-	snowflake.Customer:   "customer",
-	snowflake.TableFault: "table",
-}
+// kindChange is the kind of failure of a change the sink cannot read or
+// land, besides snowflake.Kind's.
+const kindChange = "change"
 
 // NewMetrics registers the sink's metrics.
 func NewMetrics(registry prometheus.Registerer) *Metrics {
@@ -39,6 +46,19 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 		merged: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "changeport_sink_rows_merged_total",
 			Help: "Rows of the warehouse table the table's changes inserted, updated or marked deleted.",
+		}, labels),
+		batches: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "changeport_sink_batches_merged_total",
+			Help: "Batches of the table's changes merged into the warehouse table, each in a transaction.",
+		}, labels),
+		bytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "changeport_sink_bytes_merged_total",
+			Help: "Bytes of the table's change messages, keys and values as the topic holds them, in the batches merged.",
+		}, labels),
+		batchDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "changeport_sink_batch_duration_seconds",
+			Help:    "How long a batch of the table's changes took to load into Snowflake and merge into the warehouse table.",
+			Buckets: []float64{1, 2.5, 5, 10, 30, 60, 120, 300, 600},
 		}, labels),
 		latestChange: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "changeport_sink_latest_change_timestamp_seconds",
@@ -54,11 +74,25 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 		}, labels),
 		failures: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "changeport_sink_failures_total",
-			Help: "Failed catch-ups of the table, by kind: transient, tried again; customer, which needs the customer; or table, of a change that cannot land.",
+			Help: "Failed catch-ups of the table, by kind: transient, tried again; authentication, account, privileges or warehouse_suspended, which need the customer; schema_change or change, of a change that cannot land.",
 		}, append(labels, "kind")),
-		tables: map[string]map[string]bool{},
+		failingSince: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "changeport_sink_failing_since_timestamp_seconds",
+			Help: "When the table's catch-ups began failing on errors the sink tries again; absent while they do not, or the table is stopped.",
+		}, labels),
+		landingSince: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "changeport_sink_landing_since_timestamp_seconds",
+			Help: "When the sink began landing the table: its start, or when the destination added the table since.",
+		}, labels),
+		interval: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "changeport_sink_interval_seconds",
+			Help: "How often the destination's tables catch up, its pace.",
+		}, []string{"destination"}),
+		tables:  map[string]map[string]bool{},
+		failing: map[[2]string]bool{},
 	}
-	registry.MustRegister(m.merged, m.latestChange, m.caughtUp, m.stopped, m.failures)
+	registry.MustRegister(m.merged, m.batches, m.bytes, m.batchDuration, m.latestChange, m.caughtUp, m.stopped, m.failures,
+		m.failingSince, m.landingSince, m.interval)
 	return m
 }
 
@@ -76,20 +110,62 @@ func (m *Metrics) observe(destination string, progress Progress) {
 	stopped := 0.0
 	if progress.State == v1alpha1.TableStopped {
 		stopped = 1
+		m.recovered(destination, table)
 	}
 	m.stopped.WithLabelValues(destination, table).Set(stopped)
 	if progress.caughtUp {
 		m.caughtUp.WithLabelValues(destination, table).SetToCurrentTime()
+		m.recovered(destination, table)
 	}
 }
 
-// failed counts a table's failed catch-up.
-func (m *Metrics) failed(destination string, progress Progress, fault snowflake.Fault) {
+// batch records a batch merged into a table's warehouse table.
+func (m *Metrics) batch(destination, table string, bytes int64, took time.Duration) {
 	if m == nil {
 		return
 	}
-	m.track(destination, progress.Table.String())
-	m.failures.WithLabelValues(destination, progress.Table.String(), faultKinds[fault]).Inc()
+	m.track(destination, table)
+	m.batches.WithLabelValues(destination, table).Inc()
+	m.bytes.WithLabelValues(destination, table).Add(float64(bytes))
+	m.batchDuration.WithLabelValues(destination, table).Observe(took.Seconds())
+}
+
+// failed counts a table's failed catch-up, by its kind, and notes when its
+// catch-ups began failing, unless the failure stopped it.
+func (m *Metrics) failed(destination, table, kind string, stopped bool) {
+	if m == nil {
+		return
+	}
+	m.track(destination, table)
+	m.failures.WithLabelValues(destination, table, kind).Inc()
+	if stopped {
+		m.recovered(destination, table)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := [2]string{destination, table}
+	if !m.failing[key] {
+		m.failing[key] = true
+		m.failingSince.WithLabelValues(destination, table).SetToCurrentTime()
+	}
+}
+
+// recovered notes that a table's catch-ups no longer fail on what is tried
+// again: it caught up, or stopped.
+func (m *Metrics) recovered(destination, table string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.failing, [2]string{destination, table})
+	m.failingSince.DeleteLabelValues(destination, table)
+}
+
+// pace records how often a destination's tables catch up.
+func (m *Metrics) pace(destination string, interval time.Duration) {
+	if m == nil {
+		return
+	}
+	m.interval.WithLabelValues(destination).Set(interval.Seconds())
 }
 
 func (m *Metrics) track(destination, table string) {
@@ -101,15 +177,35 @@ func (m *Metrics) track(destination, table string) {
 	m.tables[destination][table] = true
 }
 
-// keep drops the series of a destination's tables it no longer lands.
+// keep drops the series of a destination's tables it no longer lands, as
+// those refused that only resync, and gives those it lands a stopped series
+// from the start, as their status has them, which tells the alerts which
+// tables the destination lands, and when it began landing them.
 func (m *Metrics) keep(destination string, tables []DestinationTable) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tables[destination] == nil {
+		m.tables[destination] = map[string]bool{}
+	}
+	for _, t := range tables {
+		table := t.Table.String()
+		if t.CopyOnly || m.tables[destination][table] {
+			continue
+		}
+		// As its status says, until a catch-up says otherwise.
+		stopped := 0.0
+		if t.Stopped {
+			stopped = 1
+		}
+		m.stopped.WithLabelValues(destination, table).Set(stopped)
+		m.landingSince.WithLabelValues(destination, table).SetToCurrentTime()
+		m.tables[destination][table] = true
+	}
 	for table := range m.tables[destination] {
-		if !slices.ContainsFunc(tables, func(t DestinationTable) bool { return t.Table.String() == table }) {
+		if !slices.ContainsFunc(tables, func(t DestinationTable) bool { return t.Table.String() == table && !t.CopyOnly }) {
 			m.delete(prometheus.Labels{"destination": destination, "table": table})
 			delete(m.tables[destination], table)
 		}
@@ -117,8 +213,17 @@ func (m *Metrics) keep(destination string, tables []DestinationTable) {
 }
 
 func (m *Metrics) delete(labels prometheus.Labels) {
-	for _, vec := range []*prometheus.MetricVec{m.merged.MetricVec, m.latestChange.MetricVec, m.caughtUp.MetricVec, m.stopped.MetricVec, m.failures.MetricVec} {
+	for _, vec := range []*prometheus.MetricVec{
+		m.merged.MetricVec, m.batches.MetricVec, m.bytes.MetricVec, m.batchDuration.MetricVec,
+		m.latestChange.MetricVec, m.caughtUp.MetricVec, m.stopped.MetricVec, m.failures.MetricVec,
+		m.failingSince.MetricVec, m.landingSince.MetricVec,
+	} {
 		vec.DeletePartialMatch(labels)
+	}
+	for key := range m.failing {
+		if key[0] == labels["destination"] && (labels["table"] == "" || key[1] == labels["table"]) {
+			delete(m.failing, key)
+		}
 	}
 }
 
@@ -130,5 +235,6 @@ func (m *Metrics) forget(destination string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.delete(prometheus.Labels{"destination": destination})
+	m.interval.DeleteLabelValues(destination)
 	delete(m.tables, destination)
 }

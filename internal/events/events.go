@@ -1,7 +1,8 @@
 // Package events keeps the changes in customers' clusters, which the
 // console shows on a timeline over its graphs (docs/timeline.md), in
 // VictoriaLogs: topics created, deleted and changed, ACLs, consumer group
-// rebalances, broker restarts and throttling. Writers record events without
+// rebalances, broker restarts, throttling, and Snowflake destinations'
+// tables starting, stopping, resuming and resyncing. Writers record events without
 // waiting for the store; readers always select one customer's events.
 package events
 
@@ -56,6 +57,20 @@ const (
 	// and stopped throttling.
 	ClientThrottled   Kind = "client.throttled"
 	ClientUnthrottled Kind = "client.unthrottled"
+	// TableStarted is a Snowflake destination's table whose first rows
+	// landed.
+	TableStarted Kind = "table.started"
+	// TableStopped and TableResumed are a destination's table that stopped,
+	// as when a change cannot land, and that catches up again.
+	TableStopped Kind = "table.stopped"
+	TableResumed Kind = "table.resumed"
+	// TableResynced is a destination's table whose resync replaced its
+	// warehouse table's rows.
+	TableResynced Kind = "table.resynced"
+	// DestinationPaused and DestinationResumed are a destination paused and
+	// set running again.
+	DestinationPaused  Kind = "destination.paused"
+	DestinationResumed Kind = "destination.resumed"
 )
 
 // Kinds lists every kind.
@@ -63,6 +78,7 @@ func Kinds() []Kind {
 	return []Kind{
 		TopicCreated, TopicDeleted, TopicConfigChanged, TopicPartitionsAdded, ACLAdded, ACLRemoved,
 		GroupRebalanced, GroupMoved, GroupReplayed, BrokerRestarted, ClientThrottled, ClientUnthrottled,
+		TableStarted, TableStopped, TableResumed, TableResynced, DestinationPaused, DestinationResumed,
 	}
 }
 
@@ -80,6 +96,10 @@ type Event struct {
 	ConsumerGroup string `json:"consumer_group,omitempty"`
 	Broker        string `json:"broker,omitempty"`
 	ClientID      string `json:"client_id,omitempty"`
+	// Destination and Table are a Snowflake destination and its source
+	// table, as schema.name; a table's events name its topic too.
+	Destination string `json:"destination,omitempty"`
+	Table       string `json:"table,omitempty"`
 	// Actor is who made the change, where Changeport knows it.
 	Actor string `json:"actor,omitempty"`
 	// Source is what recorded the event: agent, console or provisioner.

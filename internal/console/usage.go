@@ -53,7 +53,9 @@ func (s *Server) GetUsage(ctx context.Context, _ api.GetUsageRequestObject) (api
 
 // usage reads a cluster's usage from the metrics: each full day's bytes from
 // a daily range, today's so far, the whole period's per topic, and what the
-// topics store now. The platform's topics are left out.
+// topics store now, and likewise the rows and bytes its Snowflake
+// destinations delivered, per destination. The platform's topics are left
+// out.
 func (s *Server) usage(ctx context.Context, tenant string, now time.Time) (api.Usage, error) {
 	start, today := usagePeriod(now)
 	day := metrics.Filter{Window: 24 * time.Hour}
@@ -73,6 +75,12 @@ func (s *Server) usage(ctx context.Context, tenant string, now time.Time) (api.U
 		{metrics.UsageOut, period, false},
 		{metrics.LocalSize, metrics.Filter{}, false},
 		{metrics.RemoteSize, metrics.Filter{}, false},
+		{metrics.DeliveredRows, day, true},
+		{metrics.DeliveredBytes, day, true},
+		{metrics.DeliveredRows, sofar, false},
+		{metrics.DeliveredBytes, sofar, false},
+		{metrics.DeliveredRows, period, false},
+		{metrics.DeliveredBytes, period, false},
 	}
 	results := make([][]metrics.Series, len(queries))
 	group, ctx := errgroup.WithContext(ctx)
@@ -93,8 +101,10 @@ func (s *Server) usage(ctx context.Context, tenant string, now time.Time) (api.U
 	}
 	dailyIn, dailyOut, todayIn, todayOut, periodIn, periodOut, local, remote :=
 		results[0], results[1], results[2], results[3], results[4], results[5], results[6], results[7]
+	dailyRows, dailyBytes, todayRows, todayBytes, periodRows, periodBytes :=
+		results[8], results[9], results[10], results[11], results[12], results[13]
 
-	usage := api.Usage{Days: make([]api.UsageDay, usageDays), Topics: []api.TopicUsage{}}
+	usage := api.Usage{Days: make([]api.UsageDay, usageDays), Topics: []api.TopicUsage{}, Destinations: []api.DestinationUsage{}}
 	for i := range usage.Days {
 		usage.Days[i].Date.Time = start.AddDate(0, 0, i)
 	}
@@ -114,8 +124,11 @@ func (s *Server) usage(ctx context.Context, tenant string, now time.Time) (api.U
 	}
 	addDaily(dailyIn, func(d *api.UsageDay) *int64 { return &d.BytesIn })
 	addDaily(dailyOut, func(d *api.UsageDay) *int64 { return &d.BytesOut })
+	addDaily(dailyRows, func(d *api.UsageDay) *int64 { return &d.RowsDelivered })
+	addDaily(dailyBytes, func(d *api.UsageDay) *int64 { return &d.BytesDelivered })
 	last := &usage.Days[usageDays-1]
 	last.BytesIn, last.BytesOut = sumBytes(todayIn), sumBytes(todayOut)
+	last.RowsDelivered, last.BytesDelivered = totalDelivered(deliveredBy(todayRows, todayBytes))
 
 	byTopic := map[string]*api.TopicUsage{}
 	topic := func(name string) *api.TopicUsage {
@@ -153,7 +166,51 @@ func (s *Server) usage(ctx context.Context, tenant string, now time.Time) (api.U
 	slices.SortFunc(usage.Topics, func(a, b api.TopicUsage) int {
 		return cmp.Or(cmp.Compare(b.BytesIn+b.BytesOut, a.BytesIn+a.BytesOut), cmp.Compare(a.Topic, b.Topic))
 	})
+	usage.Destinations = deliveredBy(periodRows, periodBytes)
+	usage.RowsDelivered, usage.BytesDelivered = totalDelivered(usage.Destinations)
 	return usage, nil
+}
+
+func totalDelivered(destinations []api.DestinationUsage) (rows, bytes int64) {
+	for _, d := range destinations {
+		rows += d.Rows
+		bytes += d.Bytes
+	}
+	return rows, bytes
+}
+
+// deliveredBy is what each Snowflake destination delivered over the period,
+// most rows first; one that delivered nothing is left out.
+func deliveredBy(rows, bytes []metrics.Series) []api.DestinationUsage {
+	byDestination := map[string]*api.DestinationUsage{}
+	for _, field := range []struct {
+		series []metrics.Series
+		value  func(*api.DestinationUsage) *int64
+	}{
+		{rows, func(d *api.DestinationUsage) *int64 { return &d.Rows }},
+		{bytes, func(d *api.DestinationUsage) *int64 { return &d.Bytes }},
+	} {
+		for _, one := range field.series {
+			name := one.Labels["destination"]
+			if name == "" {
+				continue
+			}
+			if byDestination[name] == nil {
+				byDestination[name] = &api.DestinationUsage{Destination: name}
+			}
+			*field.value(byDestination[name]) += wholeBytes(value(one))
+		}
+	}
+	destinations := []api.DestinationUsage{}
+	for _, d := range byDestination {
+		if d.Rows > 0 || d.Bytes > 0 {
+			destinations = append(destinations, *d)
+		}
+	}
+	slices.SortFunc(destinations, func(a, b api.DestinationUsage) int {
+		return cmp.Or(cmp.Compare(b.Rows, a.Rows), cmp.Compare(a.Destination, b.Destination))
+	})
+	return destinations
 }
 
 // periodUsage is the bytes a cluster processed over the usage period, on its

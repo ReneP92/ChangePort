@@ -699,18 +699,24 @@ func (e TimeRange) Valid() bool {
 
 // Defines values for TimelineEventKind.
 const (
-	AclAdded          TimelineEventKind = "acl.added"
-	AclRemoved        TimelineEventKind = "acl.removed"
-	BrokerRestarted   TimelineEventKind = "broker.restarted"
-	ClientThrottled   TimelineEventKind = "client.throttled"
-	ClientUnthrottled TimelineEventKind = "client.unthrottled"
-	GroupMoved        TimelineEventKind = "group.moved"
-	GroupRebalanced   TimelineEventKind = "group.rebalanced"
-	GroupReplayed     TimelineEventKind = "group.replayed"
-	TopicConfig       TimelineEventKind = "topic.config"
-	TopicCreated      TimelineEventKind = "topic.created"
-	TopicDeleted      TimelineEventKind = "topic.deleted"
-	TopicPartitions   TimelineEventKind = "topic.partitions"
+	AclAdded           TimelineEventKind = "acl.added"
+	AclRemoved         TimelineEventKind = "acl.removed"
+	BrokerRestarted    TimelineEventKind = "broker.restarted"
+	ClientThrottled    TimelineEventKind = "client.throttled"
+	ClientUnthrottled  TimelineEventKind = "client.unthrottled"
+	DestinationPaused  TimelineEventKind = "destination.paused"
+	DestinationResumed TimelineEventKind = "destination.resumed"
+	GroupMoved         TimelineEventKind = "group.moved"
+	GroupRebalanced    TimelineEventKind = "group.rebalanced"
+	GroupReplayed      TimelineEventKind = "group.replayed"
+	TableResumed       TimelineEventKind = "table.resumed"
+	TableResynced      TimelineEventKind = "table.resynced"
+	TableStarted       TimelineEventKind = "table.started"
+	TableStopped       TimelineEventKind = "table.stopped"
+	TopicConfig        TimelineEventKind = "topic.config"
+	TopicCreated       TimelineEventKind = "topic.created"
+	TopicDeleted       TimelineEventKind = "topic.deleted"
+	TopicPartitions    TimelineEventKind = "topic.partitions"
 )
 
 // Valid indicates whether the value is a known member of the TimelineEventKind enum.
@@ -726,11 +732,23 @@ func (e TimelineEventKind) Valid() bool {
 		return true
 	case ClientUnthrottled:
 		return true
+	case DestinationPaused:
+		return true
+	case DestinationResumed:
+		return true
 	case GroupMoved:
 		return true
 	case GroupRebalanced:
 		return true
 	case GroupReplayed:
+		return true
+	case TableResumed:
+		return true
+	case TableResynced:
+		return true
+	case TableStarted:
+		return true
+	case TableStopped:
 		return true
 	case TopicConfig:
 		return true
@@ -877,6 +895,9 @@ type Alert struct {
 	ConsumerGroup *string `json:"consumerGroup,omitempty"`
 	Description   string  `json:"description"`
 
+	// Destination The Snowflake destination, for a destination's alerts
+	Destination *string `json:"destination,omitempty"`
+
 	// Docs Its section in the customer docs, relative to the docs' address, such as alerts.html#a-consumer-group-is-stuck
 	Docs *string `json:"docs,omitempty"`
 
@@ -914,13 +935,17 @@ type AlertSettings struct {
 
 // AlertThresholds defines model for AlertThresholds.
 type AlertThresholds struct {
-	ConsumerLag       SecondsThreshold      `json:"consumerLag"`
-	ConsumerStuck     SecondsThreshold      `json:"consumerStuck"`
-	Errors            PercentThreshold      `json:"errors"`
-	SourceBehind      SecondsThreshold      `json:"sourceBehind"`
-	SourceRetainedWAL GigabytesThreshold    `json:"sourceRetainedWAL"`
-	SourceSlotFilling PercentThreshold      `json:"sourceSlotFilling"`
-	Throttling        MillisecondsThreshold `json:"throttling"`
+	ConsumerLag       SecondsThreshold `json:"consumerLag"`
+	ConsumerStuck     SecondsThreshold `json:"consumerStuck"`
+	DestinationBehind SecondsThreshold `json:"destinationBehind"`
+
+	// DestinationStopped An alert that is only on or off
+	DestinationStopped SwitchThreshold       `json:"destinationStopped"`
+	Errors             PercentThreshold      `json:"errors"`
+	SourceBehind       SecondsThreshold      `json:"sourceBehind"`
+	SourceRetainedWAL  GigabytesThreshold    `json:"sourceRetainedWAL"`
+	SourceSlotFilling  PercentThreshold      `json:"sourceSlotFilling"`
+	Throttling         MillisecondsThreshold `json:"throttling"`
 }
 
 // Broker defines model for Broker.
@@ -1229,6 +1254,13 @@ type DestinationTableStatus struct {
 
 // DestinationTableStatusState defines model for DestinationTableStatus.State.
 type DestinationTableStatusState string
+
+// DestinationUsage defines model for DestinationUsage.
+type DestinationUsage struct {
+	Bytes       int64  `json:"bytes"`
+	Destination string `json:"destination"`
+	Rows        int64  `json:"rows"`
+}
 
 // Diagnosis defines model for Diagnosis.
 type Diagnosis struct {
@@ -1925,6 +1957,11 @@ type Status struct {
 	Reason  string `json:"reason"`
 }
 
+// SwitchThreshold An alert that is only on or off
+type SwitchThreshold struct {
+	Enabled bool `json:"enabled"`
+}
+
 // TableRef defines model for TableRef.
 type TableRef struct {
 	Name   string `json:"name"`
@@ -2037,17 +2074,23 @@ type TimeRange string
 // TimelineEvent defines model for TimelineEvent.
 type TimelineEvent struct {
 	// Actor Who made the change, where Changeport knows it
-	Actor         *string           `json:"actor,omitempty"`
-	Broker        *string           `json:"broker,omitempty"`
-	ClientId      *string           `json:"clientId,omitempty"`
-	ConsumerGroup *string           `json:"consumerGroup,omitempty"`
-	Id            string            `json:"id"`
-	Kind          TimelineEventKind `json:"kind"`
+	Actor         *string `json:"actor,omitempty"`
+	Broker        *string `json:"broker,omitempty"`
+	ClientId      *string `json:"clientId,omitempty"`
+	ConsumerGroup *string `json:"consumerGroup,omitempty"`
+
+	// Destination The Snowflake destination, for a destination's events
+	Destination *string           `json:"destination,omitempty"`
+	Id          string            `json:"id"`
+	Kind        TimelineEventKind `json:"kind"`
 
 	// Message What happened, in plain language
-	Message string    `json:"message"`
-	Time    time.Time `json:"time"`
-	Topic   *string   `json:"topic,omitempty"`
+	Message string `json:"message"`
+
+	// Table The source table, as schema.name, for the events of a destination's table
+	Table *string   `json:"table,omitempty"`
+	Time  time.Time `json:"time"`
+	Topic *string   `json:"topic,omitempty"`
 }
 
 // TimelineEventKind defines model for TimelineEvent.Kind.
@@ -2335,13 +2378,18 @@ type TrialRetention string
 // TrialThroughput Roughly how much they write at peak
 type TrialThroughput string
 
-// Usage The data a cluster processed over the last 30 days, in bytes: what producers wrote to its topics and consumers read from them, each byte once, without replication or the platform's own topics; and what its topics store now
+// Usage The data a cluster processed over the last 30 days, in bytes: what producers wrote to its topics and consumers read from them, each byte once, without replication or the platform's own topics; what its topics store now; and what its Snowflake destinations delivered
 type Usage struct {
-	BytesIn  int64 `json:"bytesIn"`
-	BytesOut int64 `json:"bytesOut"`
+	// BytesDelivered Bytes of the change messages those rows came from, as their topics hold them
+	BytesDelivered int64 `json:"bytesDelivered"`
+	BytesIn        int64 `json:"bytesIn"`
+	BytesOut       int64 `json:"bytesOut"`
 
 	// Days The last 30 days in UTC, oldest first; the last is today so far
 	Days []UsageDay `json:"days"`
+
+	// Destinations The Snowflake destinations that delivered rows, most rows first
+	Destinations []DestinationUsage `json:"destinations"`
 
 	// LocalBytes What the topics keep on the brokers' disks now, one copy
 	LocalBytes int64 `json:"localBytes"`
@@ -2349,15 +2397,20 @@ type Usage struct {
 	// RemoteBytes What the topics keep in tiered storage now
 	RemoteBytes int64 `json:"remoteBytes"`
 
+	// RowsDelivered Rows of warehouse tables the Snowflake destinations inserted, updated or marked deleted
+	RowsDelivered int64 `json:"rowsDelivered"`
+
 	// Topics The topics, most data processed first, with what they store now
 	Topics []TopicUsage `json:"topics"`
 }
 
 // UsageDay defines model for UsageDay.
 type UsageDay struct {
-	BytesIn  int64              `json:"bytesIn"`
-	BytesOut int64              `json:"bytesOut"`
-	Date     openapi_types.Date `json:"date"`
+	BytesDelivered int64              `json:"bytesDelivered"`
+	BytesIn        int64              `json:"bytesIn"`
+	BytesOut       int64              `json:"bytesOut"`
+	Date           openapi_types.Date `json:"date"`
+	RowsDelivered  int64              `json:"rowsDelivered"`
 }
 
 // ConsumerGroupName defines model for ConsumerGroupName.

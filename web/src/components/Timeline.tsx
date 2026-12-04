@@ -1,10 +1,15 @@
 import {
   CircleMinus,
+  CirclePause,
+  CirclePlay,
   CirclePlus,
+  CircleStop,
   Columns3,
+  DatabaseZap,
   Gauge,
   History,
   KeyRound,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
@@ -29,6 +34,12 @@ const icons: Record<TimelineEvent["kind"], LucideIcon> = {
   "broker.restarted": RotateCcw,
   "client.throttled": Gauge,
   "client.unthrottled": CircleMinus,
+  "table.started": DatabaseZap,
+  "table.stopped": CircleStop,
+  "table.resumed": CirclePlay,
+  "table.resynced": RefreshCw,
+  "destination.paused": CirclePause,
+  "destination.resumed": CirclePlay,
 };
 
 /** When an event happened, for people. */

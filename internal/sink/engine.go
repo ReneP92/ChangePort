@@ -55,6 +55,9 @@ type DestinationTable struct {
 	MissedChangesSince time.Time
 	// Scan is the source's snapshot of the table, for its resyncs.
 	Scan Scan
+	// Stopped says the table's status has it stopped, which its metrics
+	// say from the start, until a catch-up says otherwise.
+	Stopped bool
 }
 
 // Group is a destination's consumer group, which the sink commits each
@@ -214,6 +217,7 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		d, interval := latest()
 		name = d.Name
 		e.Metrics.keep(d.Name, d.Tables)
+		e.Metrics.pace(d.Name, interval)
 		if db == nil || !sameAccount(account, d.Account) {
 			if db != nil {
 				_ = db.Close()
@@ -275,6 +279,18 @@ func (e *Engine) Resync(ctx context.Context, db *sql.DB, d Destination) error {
 
 // resyncing reports whether a table may have a resync's work to do: it has
 // a request, the source copies it again for one, or only its resync runs.
+// failedAll counts a failure of a destination's catch-up before any of its
+// tables', which each table's catch-up failed with, and is tried again, and
+// returns it; one of the sink stopping is none.
+func (e *Engine) failedAll(ctx context.Context, d Destination, err error) error {
+	for _, t := range d.Tables {
+		if !t.CopyOnly && ctx.Err() == nil {
+			e.Metrics.failed(d.Name, t.Table.String(), snowflake.Kind(err), false)
+		}
+	}
+	return err
+}
+
 func resyncing(d Destination, t DestinationTable) bool {
 	return d.Requests[t.Table] != "" || len(t.Scan.Resyncs) > 0 || t.CopyOnly
 }
@@ -292,7 +308,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 				continue
 			}
 			progress := Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason}
-			e.Metrics.failed(d.Name, progress, fault)
+			e.Metrics.failed(d.Name, t.Table.String(), snowflake.Kind(err), fault != snowflake.Transient)
 			if fault != snowflake.Transient {
 				e.report(ctx, d, progress)
 			}
@@ -308,7 +324,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	}
 	client, err := kgo.NewClient(e.Kafka...)
 	if err != nil {
-		return err
+		return e.failedAll(ctx, d, err)
 	}
 	defer client.Close()
 	topics := make([]string, len(d.Tables))
@@ -317,13 +333,13 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	}
 	kafka, err := listTopics(ctx, kadm.NewClient(client), topics)
 	if err != nil {
-		return fmt.Errorf("list the topics: %w", err)
+		return e.failedAll(ctx, d, fmt.Errorf("list the topics: %w", err))
 	}
 	// The columns added to each warehouse table, which its status names,
 	// for all of them at once.
 	added, err := session.addedColumns(ctx)
 	if err != nil {
-		return err
+		return e.failedAll(ctx, d, err)
 	}
 	if full {
 		delivered := make([]string, len(d.Tables))
@@ -331,10 +347,10 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 			delivered[i] = t.Warehouse
 		}
 		if forgot, err := session.forgetAttempts(ctx, delivered); err != nil {
-			return err
+			return e.failedAll(ctx, d, err)
 		} else if forgot {
 			if err := session.dropOrphanCopies(ctx); err != nil {
-				return err
+				return e.failedAll(ctx, d, err)
 			}
 		}
 	}
@@ -442,9 +458,13 @@ func (r *tableRun) catchUp(ctx context.Context) {
 			return
 		}
 		fault, reason := snowflake.Classify(err)
-		for _, cannot := range []error{ErrUndecodable, ErrCannotEvolve} {
-			if errors.Is(err, cannot) {
-				fault, reason = snowflake.TableFault, sentence(strings.ReplaceAll(err.Error(), cannot.Error()+": ", ""))
+		kind := snowflake.Kind(err)
+		for _, cannot := range []struct {
+			err  error
+			kind string
+		}{{ErrUndecodable, kindChange}, {ErrCannotEvolve, snowflake.KindSchemaChange}} {
+			if errors.Is(err, cannot.err) {
+				fault, kind, reason = snowflake.TableFault, cannot.kind, sentence(strings.ReplaceAll(err.Error(), cannot.err.Error()+": ", ""))
 			}
 		}
 		if r.copy != nil {
@@ -457,7 +477,7 @@ func (r *tableRun) catchUp(ctx context.Context) {
 				return
 			}
 		} else {
-			r.engine.Metrics.failed(r.destination.Name, r.progress, fault)
+			r.engine.Metrics.failed(r.destination.Name, r.table.Table.String(), kind, fault != snowflake.Transient)
 			if fault != snowflake.Transient {
 				r.progress.State, r.progress.Message = v1alpha1.TableStopped, reason
 				r.engine.report(ctx, r.destination, r.progress)
@@ -625,6 +645,7 @@ func (r *tableRun) read(ctx context.Context) error {
 			if !ok {
 				continue
 			}
+			change.Size = len(record.Key) + len(record.Value)
 			if change.Op == OpTruncate {
 				if err := r.flush(ctx, batch, record.Offset); err != nil {
 					return err
@@ -687,6 +708,7 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	if err := r.session.Load(ctx, table, rows); err != nil {
 		return err
 	}
@@ -703,6 +725,8 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	r.position, r.merged = position, true
 	if r.copy != nil {
 		r.copy.Merged = true
+	} else {
+		r.engine.Metrics.batch(r.destination.Name, r.table.Table.String(), batchSize(batch), time.Since(started))
 	}
 	if err := r.engine.stepped("merged"); err != nil {
 		return err
@@ -713,6 +737,14 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	}
 	r.recordMerge(ctx, merged, batch[len(batch)-1].CommittedAt)
 	return r.engine.stepped("reported")
+}
+
+func batchSize(batch []Change) int64 {
+	var size int64
+	for _, change := range batch {
+		size += int64(change.Size)
+	}
+	return size
 }
 
 // takeColumns makes sure the warehouse table takes a batch's columns: it

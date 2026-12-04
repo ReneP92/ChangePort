@@ -11,8 +11,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
@@ -120,7 +118,7 @@ func (s *Supervisor) Sync(ctx context.Context) error {
 // destination is a destination as its engine catches it up, or false if it
 // does not land.
 func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDestination, sources []v1alpha1.PostgresSource) (Destination, bool, error) {
-	if !Lands(d) {
+	if !d.Lands() {
 		return Destination{}, false, nil
 	}
 	i := slices.IndexFunc(sources, func(source v1alpha1.PostgresSource) bool { return source.Name == d.Spec.Source })
@@ -176,22 +174,6 @@ func (s *Supervisor) requests(d *v1alpha1.SnowflakeDestination) map[cdc.Table]st
 	return requests
 }
 
-// Lands reports whether a destination's engine should run: it runs, is not
-// being deleted, has passed its checks, and is neither refused nor waiting
-// for its source.
-func Lands(d *v1alpha1.SnowflakeDestination) bool {
-	if d.Spec.State == v1alpha1.StateStopped || !d.DeletionTimestamp.IsZero() || d.Status.PublicKey == "" {
-		return false
-	}
-	checked := meta.FindStatusCondition(d.Status.Conditions, v1alpha1.ConditionChecked)
-	ready := meta.FindStatusCondition(d.Status.Conditions, v1alpha1.ConditionReady)
-	if checked == nil || checked.Status != metav1.ConditionTrue || ready == nil {
-		return false
-	}
-	return ready.Reason != v1alpha1.DestinationReasonRefused && ready.Reason != v1alpha1.DestinationReasonWaitingForSource &&
-		ready.Reason != v1alpha1.DestinationReasonNotChecked && ready.Reason != v1alpha1.DestinationReasonStopped
-}
-
 // tablesOf are the destination's tables that are not refused, each loading
 // while its source copies its existing rows for the first time, and those
 // refused as they missed changes, of which only a resync runs, each with
@@ -213,7 +195,7 @@ func tablesOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource)
 		snapshotting := (scan.State == v1alpha1.SnapshotPending || scan.State == v1alpha1.SnapshotRunning) && len(scan.Resyncs) == 0
 		table := DestinationTable{
 			Table: cdc.Table{Schema: t.Schema, Name: t.Name}, Warehouse: t.WarehouseTable,
-			Snapshotting: snapshotting, CopyOnly: copyOnly, Scan: scan,
+			Snapshotting: snapshotting, CopyOnly: copyOnly, Scan: scan, Stopped: t.State == v1alpha1.TableStopped,
 		}
 		if copyOnly {
 			table.MissedChangesSince = t.MissedChangesSince.Time

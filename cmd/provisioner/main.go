@@ -509,7 +509,8 @@ func cacheByObject(timeline bool) map[client.Object]cache.ByObject {
 	return byObject
 }
 
-// setupTimeline records brokers' restarts, and the throttling of clients
+// setupTimeline records brokers' restarts, Snowflake destinations' tables
+// starting, stopping, resuming and resyncing, and the throttling of clients
 // that Alertmanager reports, in VictoriaLogs for the console's timeline
 // (docs/timeline.md).
 func setupTimeline(mgr ctrl.Manager, eventsURL, address string, logger *slog.Logger) error {
@@ -526,6 +527,9 @@ func setupTimeline(mgr ctrl.Manager, eventsURL, address string, logger *slog.Log
 	}
 	brokers := &controller.BrokerEvents{Client: mgr.GetClient(), Recorder: recorder, ReplacementGrace: 30 * time.Second}
 	if err := brokers.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := (&controller.DestinationEvents{Recorder: recorder}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	routes := http.NewServeMux()

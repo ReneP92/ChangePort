@@ -260,7 +260,7 @@ func toAPIEvent(e events.Event) api.TimelineEvent {
 	return api.TimelineEvent{
 		Id: e.ID, Time: e.Time.UTC(), Kind: api.TimelineEventKind(e.Kind), Message: e.Message,
 		Topic: optional(e.Topic), ConsumerGroup: optional(e.ConsumerGroup), Broker: optional(e.Broker),
-		ClientId: optional(e.ClientID), Actor: optional(e.Actor),
+		ClientId: optional(e.ClientID), Destination: optional(e.Destination), Table: optional(e.Table), Actor: optional(e.Actor),
 	}
 }
 

@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { errorText, type Usage } from "@/api/client";
-import { useTopics, useUsage } from "@/api/queries";
+import { useDestinations, useTopics, useUsage } from "@/api/queries";
 import { Notice } from "@/components/Notice";
 import { Page } from "@/components/Page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +22,32 @@ const chartConfig = {
   bytesOut: { label: "Out", color: "var(--chart-2)" },
 } satisfies ChartConfig;
 
+const deliveredConfig = {
+  rowsDelivered: { label: "Rows", color: "var(--chart-1)" },
+} satisfies ChartConfig;
+
+/** A usage day's label for a tooltip, such as "Tue, Nov 3, so far". */
+function tooltipDay(payload: readonly { payload?: unknown }[], today: string | undefined): string {
+  const date = (payload[0]?.payload as { date?: string } | undefined)?.date;
+  if (date === undefined) {
+    return "";
+  }
+  const day = formatDay(date, { weekday: "short" });
+  return date === today ? `${day}, so far` : day;
+}
+
+/**
+ * The usage charts' margins: on the right, room for half of the last tick,
+ * today, which is centered on the last bar, so that a narrow screen does not
+ * cut it off.
+ */
+const chartMargin = { left: 8, right: 20, top: 4 };
+
+/** The ticks of a usage chart: a week apart, back from today, so that they are evenly spaced. */
+function weekTicks(usage: Usage): string[] {
+  return usage.days.map((day) => day.date).filter((_, i) => (usage.days.length - 1 - i) % 7 === 0);
+}
+
 /** A usage day's date, such as "Nov 3", in UTC as the days are. */
 function formatDay(date: string, options: Intl.DateTimeFormatOptions = {}): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {
@@ -34,7 +60,8 @@ function formatDay(date: string, options: Intl.DateTimeFormatOptions = {}): stri
 
 /**
  * The data the environment's cluster processed over the last 30 days, per
- * day and per topic, and what its topics store now (docs/console.md).
+ * day and per topic, what its topics store now, and what its Snowflake
+ * destinations delivered (docs/console.md).
  */
 export function UsagePage() {
   return <CustomerArea>{() => <UsageView />}</CustomerArea>;
@@ -56,6 +83,7 @@ function UsageView() {
           <Totals usage={usage.data} />
           <DailyCard usage={usage.data} />
           <TopicsCard usage={usage.data} />
+          {usage.data.destinations.length > 0 && <DeliveredCard usage={usage.data} />}
         </>
       )}
     </Page>
@@ -99,10 +127,7 @@ function DailyCard({ usage }: { usage: Usage }) {
     bytesOut: day.bytesOut,
   }));
   const empty = usage.days.every((day) => day.bytesIn === 0 && day.bytesOut === 0);
-  // A label a week apart, back from today, so that they are evenly spaced.
-  const ticks = usage.days
-    .map((day) => day.date)
-    .filter((_, i) => (usage.days.length - 1 - i) % 7 === 0);
+  const ticks = weekTicks(usage);
   return (
     <Card>
       <CardHeader>
@@ -118,7 +143,7 @@ function DailyCard({ usage }: { usage: Usage }) {
           </p>
         ) : (
           <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-            <BarChart data={points} margin={{ left: 8, right: 8, top: 4 }} barGap={2}>
+            <BarChart data={points} margin={chartMargin} barGap={2}>
               <CartesianGrid vertical={false} />
               <XAxis
                 dataKey="date"
@@ -137,14 +162,7 @@ function DailyCard({ usage }: { usage: Usage }) {
               <ChartTooltip
                 content={
                   <ChartTooltipContent
-                    labelFormatter={(_, payload) => {
-                      const date = (payload[0]?.payload as { date?: string } | undefined)?.date;
-                      if (date === undefined) {
-                        return "";
-                      }
-                      const day = formatDay(date, { weekday: "short" });
-                      return date === today ? `${day}, so far` : day;
-                    }}
+                    labelFormatter={(_, payload) => tooltipDay(payload, today)}
                     formatter={(value, name) => (
                       <span>
                         {chartConfig[name as keyof typeof chartConfig].label}{" "}
@@ -233,6 +251,110 @@ function TopicsCard({ usage }: { usage: Usage }) {
             </table>
           </div>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * What the Snowflake destinations delivered: rows per day, and each
+ * destination's rows and the bytes of the changes they came from over the
+ * 30 days.
+ */
+function DeliveredCard({ usage }: { usage: Usage }) {
+  const envPath = useEnvironmentPath();
+  // Destinations deleted within the 30 days still count, but have no page.
+  const existing = new Set(useDestinations().data?.map((destination) => destination.name));
+  const today = usage.days.at(-1)?.date;
+  const points = usage.days.map((day) => ({ date: day.date, rowsDelivered: day.rowsDelivered }));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>Delivered to Snowflake</h2>
+        </CardTitle>
+        <CardDescription>
+          {usage.rowsDelivered.toLocaleString()} rows of warehouse tables inserted, updated or
+          marked deleted, from {formatBytes(usage.bytesDelivered)} of changes. Days in UTC; resyncs
+          do not count.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6 text-sm">
+        <ChartContainer config={deliveredConfig} className="aspect-auto h-48 w-full">
+          <BarChart data={points} margin={chartMargin}>
+            <CartesianGrid vertical={false} />
+            <XAxis
+              dataKey="date"
+              ticks={weekTicks(usage)}
+              interval={0}
+              tickFormatter={(date: string) => formatDay(date)}
+              tickLine={false}
+              axisLine={false}
+            />
+            <YAxis
+              tickFormatter={(rows: number) =>
+                rows.toLocaleString(undefined, { notation: "compact" })
+              }
+              tickLine={false}
+              axisLine={false}
+              width={72}
+            />
+            <ChartTooltip
+              content={
+                <ChartTooltipContent
+                  labelFormatter={(_, payload) => tooltipDay(payload, today)}
+                  formatter={(value) => (
+                    <span>
+                      Rows{" "}
+                      <span className="font-mono tabular-nums">
+                        {Number(value).toLocaleString()}
+                      </span>
+                    </span>
+                  )}
+                />
+              }
+            />
+            <Bar
+              dataKey="rowsDelivered"
+              fill="var(--color-rowsDelivered)"
+              radius={[4, 4, 0, 0]}
+              isAnimationActive={false}
+            />
+          </BarChart>
+        </ChartContainer>
+        <div className="relative -mx-1 overflow-x-auto px-1">
+          <table className="w-full text-left whitespace-nowrap [&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-3 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
+            <thead className="border-b text-muted-foreground">
+              <tr>
+                <th className="py-2 font-medium">Destination</th>
+                <th className="py-2 text-right font-medium">Rows</th>
+                <th className="py-2 text-right font-medium">Changes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {usage.destinations.map((destination) => (
+                <tr key={destination.destination}>
+                  <td className="py-2">
+                    {existing.has(destination.destination) ? (
+                      <Link
+                        to={envPath(`/destinations/${destination.destination}`)}
+                        className="font-medium underline-offset-4 hover:underline"
+                      >
+                        {destination.destination}
+                      </Link>
+                    ) : (
+                      <span className="font-medium">{destination.destination}</span>
+                    )}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">
+                    {destination.rows.toLocaleString()}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">{formatBytes(destination.bytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </CardContent>
     </Card>
   );

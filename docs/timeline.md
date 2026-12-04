@@ -19,6 +19,7 @@ restarts, which affect everything, show everywhere.
 | A consumer group moved by an admin, or created to replay another's topics ([console.md](console.md#moving-a-consumer-group)) | The console, which names who did it | At once |
 | A broker restarted: a rolling update, a certificate renewal, a crash, or its pod replaced | The provisioner | At once |
 | The brokers started or stopped throttling a client | vmalert, Alertmanager and the provisioner | Within a minute or two, stamped with when it started and stopped |
+| A Snowflake destination's table started landing, stopped, with why, or catches up again, a resync replaced its rows, or the destination was paused or resumed ([snowflake.md](snowflake.md)) | The provisioner | Within seconds of the sink's report; a resync stamped with when it finished |
 
 Changes are found by comparing the cluster from one look to the next, so a
 change the agent finds is stamped with when it found it, up to 30 seconds
@@ -41,7 +42,7 @@ For operators:
   VictoriaMetrics in the `metrics` namespace, and kept as long: 30 days. Each
   event is a log entry in its customer's stream (`tenant`), with its `kind`,
   a plain-language `_msg`, and what it is about: `topic`,
-  `consumer_group`, `broker` or `client_id`. A group's change of members
+  `consumer_group`, `broker`, `client_id`, or `destination` and `table`. A group's change of members
   carries `rebalance` when the group had members before and after it, as
   opposed to starting or emptying, which the diagnoses count
   ([diagnosis.md](diagnosis.md)). Its NetworkPolicy lets only the
@@ -56,6 +57,11 @@ For operators:
   Strimzi (`internal/controller/brokerevents.go`). It also receives the
   timeline's alerts (`deploy/base/alerting/rules/timeline.yaml`), which
   Alertmanager sends only to it, and records when each fired and resolved.
+  It compares each update of a Snowflake destination with the one before
+  (`internal/controller/destinationevents.go`): its tables' states, their
+  resyncs and its own state. What changed while the provisioner did not
+  run goes unrecorded. A table's events name its destination, the source
+  table and its topic, so they show on the topic's page too.
 - **Writers never wait for the store:** each keeps events in memory and
   writes them in batches, again while VictoriaLogs is down, up to 10,000
   events (`internal/events`). The `changeport_events_*` metrics count what

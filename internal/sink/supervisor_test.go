@@ -262,14 +262,31 @@ func TestAStoppedDestinationsMetricsGo(t *testing.T) {
 	m := NewMetrics(registry)
 	for _, destination := range []string{"warehouse", "lake"} {
 		m.observe(destination, Progress{Table: tableNamed("orders"), State: v1alpha1.TableMerging, Merged: 3, caughtUp: true})
-		m.failed(destination, Progress{Table: tableNamed("orders")}, snowflake.Customer)
+		m.failed(destination, "public.orders", snowflake.KindTransient, false)
+		m.batch(destination, "public.orders", 512, 3*time.Second)
+		m.pace(destination, 15*time.Minute)
 	}
 	// A table the destination no longer lands loses its series, its others
 	// keep theirs.
 	m.observe("lake", Progress{Table: tableNamed("customers"), State: v1alpha1.TableStopped, Merged: 1})
-	m.keep("lake", []DestinationTable{{Table: tableNamed("orders")}})
-	if n := testutil.CollectAndCount(m.stopped); n != 2 {
-		t.Errorf("%d tables stopped or not, want orders of both destinations", n)
+	m.observe("lake", Progress{Table: tableNamed("items"), State: v1alpha1.TableMerging, Merged: 1})
+	m.keep("lake", []DestinationTable{
+		{Table: tableNamed("orders")},
+		{Table: tableNamed("items"), CopyOnly: true},
+		{Table: tableNamed("lines")},
+		{Table: tableNamed("notes"), Stopped: true},
+	})
+	if n := testutil.CollectAndCount(m.stopped); n != 4 {
+		t.Errorf("%d tables stopped or not, want orders of both destinations, and lake's lines and notes, which have yet to catch up", n)
+	}
+	// Until a catch-up says otherwise, as their status has them, with when
+	// the sink began landing them.
+	if testutil.ToFloat64(m.stopped.WithLabelValues("lake", "public.lines")) != 0 || testutil.ToFloat64(m.stopped.WithLabelValues("lake", "public.notes")) != 1 {
+		t.Errorf("lines is stopped %v, notes %v, want 0 and 1", testutil.ToFloat64(m.stopped.WithLabelValues("lake", "public.lines")),
+			testutil.ToFloat64(m.stopped.WithLabelValues("lake", "public.notes")))
+	}
+	if n := testutil.CollectAndCount(m.landingSince); n != 2 {
+		t.Errorf("%d tables have when the sink began landing them, want lake's lines and notes", n)
 	}
 	m.forget("warehouse")
 	families, err := registry.Gather()
@@ -285,8 +302,11 @@ func TestAStoppedDestinationsMetricsGo(t *testing.T) {
 			}
 		}
 	}
-	if len(families) != 4 {
-		t.Errorf("%d families, want lake's 4 without a change's commit time", len(families))
+	if len(families) != 10 {
+		t.Errorf("%d families, want lake's 10 without a change's commit time", len(families))
+	}
+	if got := testutil.ToFloat64(m.bytes.WithLabelValues("lake", "public.orders")); got != 512 {
+		t.Errorf("lake's orders merged %v bytes, want 512", got)
 	}
 }
 
@@ -385,5 +405,30 @@ func TestResyncRequestsAndScansWakeTheEngine(t *testing.T) {
 	}
 	if d := e.latest(t); d.Tables[0].Snapshotting || !d.Tables[0].Scan.serves("warehouse/A1B2C3D4") {
 		t.Errorf("tables %+v", d.Tables)
+	}
+}
+
+// A table's catch-ups fail since the first of a run of failures the sink
+// tries again, until it catches up or stops.
+func TestATablesFailuresSayWhenTheyBegan(t *testing.T) {
+	m := NewMetrics(prometheus.NewRegistry())
+	m.failed("lake", "public.orders", snowflake.KindTransient, false)
+	since := testutil.ToFloat64(m.failingSince.WithLabelValues("lake", "public.orders"))
+	if since == 0 {
+		t.Fatal("no time the failures began")
+	}
+	time.Sleep(10 * time.Millisecond)
+	m.failed("lake", "public.orders", snowflake.KindTransient, false)
+	if again := testutil.ToFloat64(m.failingSince.WithLabelValues("lake", "public.orders")); again != since {
+		t.Errorf("a second failure moved when they began from %v to %v", since, again)
+	}
+	m.observe("lake", Progress{Table: tableNamed("orders"), State: v1alpha1.TableMerging, caughtUp: true})
+	if n := testutil.CollectAndCount(m.failingSince); n != 0 {
+		t.Errorf("a table caught up still fails: %d series", n)
+	}
+	m.failed("lake", "public.orders", snowflake.KindTransient, false)
+	m.failed("lake", "public.orders", snowflake.KindAuthentication, true)
+	if n := testutil.CollectAndCount(m.failingSince); n != 0 {
+		t.Errorf("a stopped table still fails: %d series", n)
 	}
 }

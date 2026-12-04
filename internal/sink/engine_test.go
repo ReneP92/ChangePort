@@ -165,6 +165,15 @@ func TestTheEngineLandsTheSourcesRows(t *testing.T) {
 	if got := testutil.ToFloat64(e.Metrics.stopped.WithLabelValues("notes", table)); got != 0 {
 		t.Errorf("stopped %v", got)
 	}
+	// Each batch merged counts, with its messages' bytes and how long it
+	// took; the truncate, which merges no batch, does not.
+	batches := testutil.ToFloat64(e.Metrics.batches.WithLabelValues("notes", table))
+	if batches == 0 || testutil.ToFloat64(e.Metrics.bytes.WithLabelValues("notes", table)) < 10*batches {
+		t.Errorf("%v batches of %v bytes", batches, testutil.ToFloat64(e.Metrics.bytes.WithLabelValues("notes", table)))
+	}
+	if n := testutil.CollectAndCount(e.Metrics.batchDuration); n != 1 {
+		t.Errorf("%d batch durations, want the table's", n)
+	}
 }
 
 func TestATableResumesFromSnowflakesPositionNotKafkas(t *testing.T) {
@@ -311,9 +320,14 @@ func TestATableOfChangesItCannotLandStops(t *testing.T) {
 	s.poll(insert(1, "a"))
 	s.writeRaw([]byte(`{"id": 2}`))
 	r := &reports{}
-	catchUp(t, newEngine(s, r), db, notesDestination(account))
+	e := newEngine(s, r)
+	e.Metrics = NewMetrics(prometheus.NewRegistry())
+	catchUp(t, e, db, notesDestination(account))
 	if last := r.latest(); last.State != v1alpha1.TableStopped || last.Message != "Not Avro in Confluent's wire format." {
 		t.Errorf("%+v", last)
+	}
+	if got := testutil.ToFloat64(e.Metrics.failures.WithLabelValues("notes", notesTable.String(), kindChange)); got != 1 {
+		t.Errorf("%v failures of a change, want 1", got)
 	}
 	if got := landed(t, db); got != "1 a" {
 		t.Errorf("landed %s, want the change before", got)
@@ -327,6 +341,7 @@ func TestAFaultOfTheCustomersStopsTheTableUntilFixed(t *testing.T) {
 	s.poll(insert(1, "a"))
 	r := &reports{}
 	e := newEngine(s, r)
+	e.Metrics = NewMetrics(prometheus.NewRegistry())
 
 	broken := account
 	broken.Warehouse = "CHANGEPORT_NO_SUCH_WAREHOUSE"
@@ -335,6 +350,9 @@ func TestAFaultOfTheCustomersStopsTheTableUntilFixed(t *testing.T) {
 	catchUp(t, e, brokenDB, notesDestination(broken))
 	if last := r.latest(); last.State != v1alpha1.TableStopped || !strings.HasPrefix(last.Message, "The destination's role may no longer use its warehouse") {
 		t.Errorf("without its warehouse: %+v", last)
+	}
+	if got := testutil.ToFloat64(e.Metrics.failures.WithLabelValues("notes", notesTable.String(), snowflake.KindPrivileges)); got != 1 {
+		t.Errorf("%v failures of privileges, want 1", got)
 	}
 
 	catchUp(t, e, db, notesDestination(account))

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	sf "github.com/snowflakedb/gosnowflake"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -105,6 +106,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	registry := prometheus.NewRegistry()
+	// The process's start time tells the operators' alerts that the sink
+	// restarted (docs/runbook.md, A Snowflake sink restarts).
+	registry.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), collectors.NewGoCollector())
 	engine := &sink.Engine{
 		Kafka:    []kgo.Opt{kgo.SeedBrokers(o.bootstrap), kgo.DialTLSConfig(tlsConfig)},
 		Decoder:  &sink.Decoder{Schemas: &tail.Registry{URL: o.registryURL}},

@@ -178,10 +178,23 @@ deleted, and a table's once the destination no longer lands it.
 | Metric | Meaning |
 | --- | --- |
 | `changeport_sink_rows_merged_total` | Rows of the warehouse table the table's changes inserted, updated or marked deleted |
+| `changeport_sink_batches_merged_total` | Batches of the table's changes merged, each in a transaction; a truncate, which merges no batch, does not count |
+| `changeport_sink_bytes_merged_total` | Bytes of the change messages, keys and values as the topic holds them, in the batches merged; the console's usage shows them as delivered |
+| `changeport_sink_batch_duration_seconds` | A histogram of how long each batch took to load into Snowflake and merge into the warehouse table |
 | `changeport_sink_latest_change_timestamp_seconds` | When the latest change merged into the warehouse table committed in Postgres. Its age grows while nothing changes the table in Postgres, so it tells how fresh the data is, not whether the sink keeps up |
 | `changeport_sink_caught_up_timestamp_seconds` | When the table last caught up with everything its topic held; it moves every catch-up, at the destination's pace, while the sink keeps up, and stops while the table is stopped or failing |
-| `changeport_sink_table_stopped` | 1 while the table is stopped, with why in the destination's status |
-| `changeport_sink_failures_total` | Failed catch-ups of the table, by `kind`: `transient`, tried again; `customer`, which needs the customer; or `table`, of a change that cannot land |
+| `changeport_sink_table_stopped` | 1 while the table is stopped, with why in the destination's status, else 0, for each table the destination lands from the start of its engine, as its status has it until a catch-up says otherwise; a refused table, which only resyncs, has none, so the alerts read it as the tables the destination lands |
+| `changeport_sink_failures_total` | Failed catch-ups of the table, by `kind`: `transient`, of Snowflake, Kafka, the registry or the network, tried again; `authentication`, `account`, `privileges` or `warehouse_suspended`, which need the customer; `schema_change` or `change`, of a change that cannot land (`snowflake.Kind`) |
+| `changeport_sink_failing_since_timestamp_seconds` | When the table's catch-ups began failing on errors the sink tries again, including those of the destination's catch-up before any table's, such as Kafka not answering; absent while they do not, and once the table catches up or stops |
+| `changeport_sink_landing_since_timestamp_seconds` | When the sink began landing the table: its start, or when the destination added the table since; the alerts' stand-in for a table that has yet to catch up |
+| `changeport_sink_interval_seconds` | How often the destination's tables catch up, its pace, by `destination` only |
+| `process_start_time_seconds` | When the sink's process started, from Go's process collector with the rest of `process_*` and `go_*`; a change, or a new pod's series, is a restart |
+
+The provisioner exports `changeport_destination_lands`, by `tenant` and
+`destination`, 1 while the sink should run a destination's engine (`SnowflakeDestination.Lands`:
+it runs, has passed its checks, and is neither refused nor waiting for its
+source), else 0; the operators' `SnowflakeSinkDown` compares it with the
+sink's `up`.
 
 The sink's consumer group of each destination, `changeport.sink.<destination>`,
 gets the agent's lag series like any group, as the sink copies each table's

@@ -2,19 +2,23 @@
 
 Changeport watches how your applications use your cluster, and alerts you
 when something looks wrong: a consumer group that falls behind or stops,
-clients that are throttled, requests that fail, and Postgres sources that
-hold back your database. This page says what each alert means and what to
-do.
+clients that are throttled, requests that fail, Postgres sources that hold
+back your database, and Snowflake destinations whose tables fall behind or
+stop. This page says what each alert means and what to do.
 
-These alerts are about your applications and your sources. Changeport's
+These alerts are about your applications, your sources and your
+destinations. Changeport's
 operators are paged about the cluster itself, such as a broker that is
 down, and act on it.
 
 ## Where alerts show
 
 Every alert shows in the console as it fires and clears: at the top of the
-overview, as a badge on the topic or consumer group it is about, and on the
-**Alerts** page, which the sidebar counts them next to.
+overview, as a badge on the topic, consumer group or destination it is
+about, at the top of a destination's page, and on the **Alerts** page, which
+the sidebar counts them next to. That a destination's tables stopped shows
+on the overview and the Alerts page; the destination's page and list show
+each stopped table, with why, instead.
 
 Admins choose on the Alerts page where else alerts go, any or all of:
 
@@ -33,9 +37,10 @@ to change one, enter it again.
 
 ## Thresholds
 
-Admins set when the alerts about your applications and
-[Postgres sources](#postgres-sources) fire, on the Alerts page, and can turn
-each one off. Changes take effect within two minutes.
+Admins set when the alerts about your applications,
+[Postgres sources](#postgres-sources) and
+[Snowflake destinations](#snowflake-destinations) fire, on the Alerts page,
+and can turn each one off. Changes take effect within two minutes.
 
 | Alert                                | Fires when                                                                                                                           | Default    |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
@@ -46,6 +51,8 @@ each one off. Changes take effect within two minutes.
 | A source is behind its database      | The changes a source writes happened longer ago in the database than the threshold, for 5 minutes                                    | 15 minutes |
 | A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                    | 20 GB      |
 | A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes | 50%        |
+| A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                   | 30 minutes |
+| A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                        | On         |
 
 ## A consumer group falls behind
 
@@ -170,3 +177,37 @@ whether the history it holds back grows.
 The source has been paused for a day (`PostgresSourcePausedLong`). A paused
 source keeps its place, so your database keeps every change since it
 paused. Resume it, or delete it if you no longer need it.
+
+## Snowflake destinations
+
+These alerts are about a [Snowflake destination](snowflake.md), one alert
+per destination however many of its tables it is about, as what holds one
+table up often holds up all of them. The destination's page shows each
+table, how far behind it is, and why one stopped. You set both, as
+[above](#thresholds).
+
+### A destination's table is behind
+
+A table of the destination has not caught up with its source for longer
+than the destination's pace plus your threshold (`SnowflakeTableBehind`).
+A table catches up [once each pace](snowflake.md#how-often-tables-catch-up),
+so a table of a destination that catches up every hour is up to an hour
+behind by design; the threshold is on top of that. Its warehouse table keeps
+what it had, and the changes since wait in Kafka.
+
+- A large first copy or resync, or a burst of changes, takes longer to
+  land, and the table catches up once it is done.
+- A warehouse that is small, or busy with your own queries, makes each
+  catch-up slow: give the destination a larger warehouse, or one of its
+  own.
+- If neither explains it, contact us; we are told when a table is two
+  hours later than its pace.
+
+### A destination's table stopped
+
+Tables of the destination stopped (`SnowflakeTableStopped`), as when the
+account no longer lets Changeport in, or a change cannot land. The
+destination's page says why for each table, and what to do; see
+[When a table stops](snowflake.md#when-a-table-stops). A stopped table's
+changes wait in Kafka for as long as its topic keeps them, and land once it
+resumes.

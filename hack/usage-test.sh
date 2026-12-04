@@ -8,8 +8,12 @@
 # counters whose samples the store missed around midnight, as while it
 # restarts, which must count what each grew by rather than its whole value;
 # the active brokers while one is cut off from the others, which must be
-# the active controller's count; and the operators' fleet queries, which
-# must give each cluster what its own queries give it.
+# the active controller's count; the operators' fleet queries, which
+# must give each cluster what its own queries give it; and the rows and
+# bytes delivered to each Snowflake destination. Last, the Snowflake
+# destinations' alert rules (internal/alerts) run on such series, for what
+# needs days of a sink's metrics: a table behind or stopped, a sink that is
+# down, restarts or keeps failing.
 # Usage: hack/usage-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -71,6 +75,10 @@ kafka kafka-topics.sh --bootstrap-server "$bootstrap" --command-config /config/c
 log "The console's queries on series imported into the metrics store"
 metrics_port_forward
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
-  -run 'TestUsageAgainstVictoriaMetrics|TestControllerCountsAgainstVictoriaMetrics|TestFleetAgainstVictoriaMetrics' ./internal/metrics/ ||
+  -run 'TestUsageAgainstVictoriaMetrics|TestControllerCountsAgainstVictoriaMetrics|TestFleetAgainstVictoriaMetrics|TestDeliveredAgainstVictoriaMetrics' ./internal/metrics/ ||
   die "the console's queries got the imported series wrong"
+log "The Snowflake destinations' alerting rules on series imported into the metrics store"
+CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
+  -run 'TestSnowflakeRulesAgainstVictoriaMetrics' ./internal/alerts/ ||
+  die "the Snowflake destinations' rules got the imported series wrong"
 log "Usage test passed for customer $customer: each byte counted once, of $replicas copies"

@@ -12,6 +12,9 @@ const usage: Usage = {
   topics: [],
   localBytes: 300_000_000,
   remoteBytes: 2_000_000_000,
+  rowsDelivered: 0,
+  bytesDelivered: 0,
+  destinations: [],
 };
 
 describe("Totals", () => {

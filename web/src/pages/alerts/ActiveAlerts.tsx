@@ -29,7 +29,14 @@ export function AlertRows({ alerts, className }: { alerts: Alert[]; className?: 
     <ul className={cn("flex flex-col divide-y", className)}>
       {alerts.map((alert) => (
         <li
-          key={`${alert.name}\u0000${alert.topic ?? ""}\u0000${alert.consumerGroup ?? ""}\u0000${alert.clientId ?? ""}`}
+          key={[
+            alert.name,
+            alert.topic,
+            alert.consumerGroup,
+            alert.clientId,
+            alert.source,
+            alert.destination,
+          ].join("\u0000")}
           className="flex flex-col gap-0.5 py-2 first:pt-0 last:pb-0"
         >
           <span className="font-medium [overflow-wrap:anywhere]">{alert.summary}</span>
@@ -44,16 +51,18 @@ export function AlertRows({ alerts, className }: { alerts: Alert[]; className?: 
 }
 
 /**
- * The cluster's active alerts at the top of the overview, live; nothing
- * while all is well.
+ * The cluster's active alerts at the top of the overview, or those about one
+ * thing, such as a destination, at the top of its page, live; nothing while
+ * all is well.
  */
-export function AlertsBanner() {
+export function AlertsBanner({ about }: { about?: (alert: Alert) => boolean }) {
   const envPath = useEnvironmentPath();
   const alerts = useAlerts();
-  if (!alerts.data || alerts.data.length === 0) {
+  const shown = about ? alerts.data?.filter(about) : alerts.data;
+  if (!shown || shown.length === 0) {
     return null;
   }
-  const count = alerts.data.length;
+  const count = shown.length;
   return (
     <section
       aria-labelledby="active-alerts"
@@ -68,7 +77,7 @@ export function AlertsBanner() {
           Alert settings
         </Link>
       </div>
-      <AlertRows alerts={alerts.data} />
+      <AlertRows alerts={shown} />
     </section>
   );
 }

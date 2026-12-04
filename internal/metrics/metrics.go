@@ -132,6 +132,14 @@ const (
 	UsageIn  Query = "usage_in"
 	UsageOut Query = "usage_out"
 
+	// DeliveredRows and DeliveredBytes are the rows of warehouse tables
+	// each Snowflake destination's changes inserted, updated or marked
+	// deleted over the window, and the bytes of those changes' messages,
+	// per destination, as the sink counts them, counted as usageIncrease
+	// says.
+	DeliveredRows  Query = "delivered_rows"
+	DeliveredBytes Query = "delivered_bytes"
+
 	// SinkCaughtUp is when each table of each Snowflake destination last
 	// caught up with everything its topic held, as the sink reports it,
 	// per destination and table, such as public.orders: its warehouse
@@ -160,7 +168,7 @@ const (
 	// of the customer's own clients.
 	perProducer
 	// perSinkTable queries have a series per Snowflake destination and
-	// table.
+	// table, or per destination.
 	perSinkTable
 )
 
@@ -215,25 +223,29 @@ var definitions = map[Query]definition{
 	GroupHealth:   {`max by (consumer_group) (max_over_time(changeport_health_level{%s, consumer_group!=""}[{window}]))`, perGroup},
 	HealthChecked: {`max(max_over_time(changeport_health_checked{%s}[{window}]))`, perCluster},
 
-	UsageIn:  {usageIncrease("kafka_server_brokertopicmetrics_bytesinpersec_total"), perTopic},
-	UsageOut: {usageIncrease("kafka_server_brokertopicmetrics_bytesoutpersec_total"), perTopic},
+	UsageIn:  {usageIncrease("kafka_server_brokertopicmetrics_bytesinpersec_total", "topic"), perTopic},
+	UsageOut: {usageIncrease("kafka_server_brokertopicmetrics_bytesoutpersec_total", "topic"), perTopic},
+
+	DeliveredRows:  {usageIncrease("changeport_sink_rows_merged_total", "destination"), perSinkTable},
+	DeliveredBytes: {usageIncrease("changeport_sink_bytes_merged_total", "destination"), perSinkTable},
 
 	SinkCaughtUp: {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[30d]))`, perSinkTable},
 }
 
-// usageIncrease is how much a byte counter grew over the window, per topic,
-// counting each series from where it was before the window when it has a
-// sample in the 31 days before (increase), and from 0 when it has none, as a
-// series born in the window, such as a new topic's, starts there
-// (increase_pure). increase_pure alone would count a series' whole value
-// whenever the store missed its samples around the window's start, as while
-// it restarts; increase alone would miss what a new topic received before
-// its first sample. What a counter grew while the store had no samples of it
-// at a window's start is left out, rather than guessed. A broker's restart
-// resets its counters, which both see.
-func usageIncrease(counter string) string {
+// usageIncrease is how much a counter grew over the window, per topic or
+// destination, as by says, counting each series from where it was before
+// the window when it has a sample in the 31 days before (increase), and from
+// 0 when it has none, as a series born in the window, such as a new topic's
+// or a restarted sink's, starts there (increase_pure). increase_pure alone
+// would count a series' whole value whenever the store missed its samples
+// around the window's start, as while it restarts; increase alone would
+// miss what a new topic received before its first sample. What a counter
+// grew while the store had no samples of it at a window's start is left
+// out, rather than guessed. A broker's or the sink's restart resets its
+// counters, which both see.
+func usageIncrease(counter, by string) string {
 	series := counter + "{%[1]s}"
-	return `sum by (topic) ((increase_pure(` + series + `[{window}]) unless count_over_time(` + series + `[31d] offset {window})) or increase(` + series + `[{window}]))`
+	return `sum by (` + by + `) ((increase_pure(` + series + `[{window}]) unless count_over_time(` + series + `[31d] offset {window})) or increase(` + series + `[{window}]))`
 }
 
 // Queries lists every named query.
@@ -244,7 +256,7 @@ func Queries() []Query {
 		ProducerBytes, ConsumerBytes,
 		MessagesInRecent, ConsumedMessages, LagSecondsEarlier, LostPartitions, OffsetResets, PartitionSize,
 		ProducerSends, ProducerErrors, ProducerRetries, ProducerTopicErrors, ProducerAborts, BytesRejected,
-		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp,
+		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp, DeliveredRows, DeliveredBytes,
 	}
 }
 

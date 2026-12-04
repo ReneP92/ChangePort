@@ -21,7 +21,9 @@ import (
 // usageMetrics answers the usage queries for 15 November 2026 at 13:00 UTC:
 // orders processed i bytes in and 2i out on the i-th day of the period,
 // 7 and 3 today so far, and payments only over the whole period; the
-// platform's __consumer_offsets is in every answer, to be left out.
+// platform's __consumer_offsets is in every answer, to be left out. The
+// destination warehouse delivered 10i rows of 100i bytes on the i-th day, 5
+// rows of 50 bytes today, and lake only over the period.
 type usageMetrics struct {
 	t *testing.T
 	// ranges are the daily ranges asked for, which the console asks for at
@@ -34,6 +36,10 @@ var usageNow = time.Date(2026, 11, 15, 13, 0, 0, 0, time.UTC)
 
 func usageSeries(topic string, at time.Time, v float64) metrics.Series {
 	return metrics.Series{Labels: map[string]string{"topic": topic}, Points: []metrics.Point{{Time: at, Value: v}}}
+}
+
+func deliveredSeries(destination string, at time.Time, v float64) metrics.Series {
+	return metrics.Series{Labels: map[string]string{"destination": destination}, Points: []metrics.Point{{Time: at, Value: v}}}
 }
 
 func (m *usageMetrics) Instant(_ context.Context, _ string, q metrics.Query, filter metrics.Filter, at time.Time) ([]metrics.Series, error) {
@@ -51,6 +57,14 @@ func (m *usageMetrics) Instant(_ context.Context, _ string, q metrics.Query, fil
 		return []metrics.Series{usageSeries("orders", at, 500), usageSeries("payments", at, 100.4), reserved}, nil
 	case filter.Window == 29*24*time.Hour+13*time.Hour && q == metrics.UsageOut:
 		return []metrics.Series{usageSeries("orders", at, 300), usageSeries("payments", at, 900), reserved}, nil
+	case filter.Window == 13*time.Hour && q == metrics.DeliveredRows:
+		return []metrics.Series{deliveredSeries("warehouse", at, 5)}, nil
+	case filter.Window == 13*time.Hour && q == metrics.DeliveredBytes:
+		return []metrics.Series{deliveredSeries("warehouse", at, 50)}, nil
+	case filter.Window == 29*24*time.Hour+13*time.Hour && q == metrics.DeliveredRows:
+		return []metrics.Series{deliveredSeries("warehouse", at, 4000), deliveredSeries("lake", at, 7000), deliveredSeries("idle", at, 0)}, nil
+	case filter.Window == 29*24*time.Hour+13*time.Hour && q == metrics.DeliveredBytes:
+		return []metrics.Series{deliveredSeries("warehouse", at, 40000.4), deliveredSeries("lake", at, 9000), deliveredSeries("idle", at, 0)}, nil
 	}
 	m.t.Errorf("unexpected instant query %s with %+v", q, filter)
 	return nil, nil
@@ -65,8 +79,19 @@ func (m *usageMetrics) Range(_ context.Context, _ string, q metrics.Query, filte
 	defer m.mu.Unlock()
 	m.ranges = append(m.ranges, fmt.Sprintf("%s %v %s..%s every %v", q, filter.Window, start.Format(time.DateOnly), end.Format(time.DateOnly), step))
 	scale := 1.0
-	if q == metrics.UsageOut {
+	switch q {
+	case metrics.UsageOut:
 		scale = 2
+	case metrics.DeliveredRows, metrics.DeliveredBytes:
+		scale = 10
+		if q == metrics.DeliveredBytes {
+			scale = 100
+		}
+		warehouse := metrics.Series{Labels: map[string]string{"destination": "warehouse"}}
+		for t, i := start, 1.0; !t.After(end); t, i = t.Add(step), i+1 {
+			warehouse.Points = append(warehouse.Points, metrics.Point{Time: t, Value: i * scale})
+		}
+		return []metrics.Series{warehouse}, nil
 	}
 	orders := metrics.Series{Labels: map[string]string{"topic": "orders"}}
 	reserved := metrics.Series{Labels: map[string]string{"topic": "__consumer_offsets"}}
@@ -86,8 +111,8 @@ func TestUsage(t *testing.T) {
 	}
 	// One range per direction, over the 29 full days: each point at a
 	// midnight counts the day before it.
-	if want := "usage_in 24h0m0s 2026-10-18..2026-11-15 every 24h0m0s"; len(m.ranges) != 2 || !strings.Contains(strings.Join(m.ranges, "|"), want) {
-		t.Errorf("ranges %v, want %q and its usage_out", m.ranges, want)
+	if want := "usage_in 24h0m0s 2026-10-18..2026-11-15 every 24h0m0s"; len(m.ranges) != 4 || !strings.Contains(strings.Join(m.ranges, "|"), want) {
+		t.Errorf("ranges %v, want %q, its usage_out, and the rows and bytes delivered", m.ranges, want)
 	}
 	if len(usage.Days) != 30 {
 		t.Fatalf("%d days, want 30", len(usage.Days))
@@ -114,6 +139,21 @@ func TestUsage(t *testing.T) {
 	}
 	if fmt.Sprint(usage.Topics) != fmt.Sprint(want) {
 		t.Errorf("topics %+v, want %+v", usage.Topics, want)
+	}
+
+	// What the destinations delivered, each day, today so far, and over the
+	// period per destination, the most rows first, without one that
+	// delivered nothing.
+	if first.RowsDelivered != 10 || first.BytesDelivered != 100 || before.RowsDelivered != 290 || today.RowsDelivered != 5 || today.BytesDelivered != 50 {
+		t.Errorf("delivered %d rows of %d bytes the first day, %d yesterday, %d of %d today", first.RowsDelivered, first.BytesDelivered,
+			before.RowsDelivered, today.RowsDelivered, today.BytesDelivered)
+	}
+	if usage.RowsDelivered != 11000 || usage.BytesDelivered != 49000 {
+		t.Errorf("delivered %d rows of %d bytes over the period, want 11000 of 49000", usage.RowsDelivered, usage.BytesDelivered)
+	}
+	destinations := []api.DestinationUsage{{Destination: "lake", Rows: 7000, Bytes: 9000}, {Destination: "warehouse", Rows: 4000, Bytes: 40000}}
+	if fmt.Sprint(usage.Destinations) != fmt.Sprint(destinations) {
+		t.Errorf("destinations %+v, want %+v", usage.Destinations, destinations)
 	}
 }
 

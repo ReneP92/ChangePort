@@ -1,12 +1,14 @@
 import { Link } from "react-router";
 import { errorText, type Destination } from "@/api/client";
-import { useDestinations, useSources } from "@/api/queries";
+import { useAlerts, useDestinations, useSources } from "@/api/queries";
 import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { useNow } from "@/lib/useNow";
 import { CustomerArea } from "@/pages/CustomerArea";
+import { aboutDestination } from "@/lib/alerts";
+import { AlertBadge } from "@/pages/alerts/ActiveAlerts";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
 import { formatBehind, furthestBehind } from "@/pages/destinations/progress";
 
@@ -19,6 +21,7 @@ function DestinationList({ admin }: { admin: boolean }) {
   const envPath = useEnvironmentPath();
   const crumbs = useEnvironmentCrumb();
   const destinations = useDestinations();
+  const alerts = useAlerts();
   const now = useNow();
   return (
     <Page
@@ -82,7 +85,14 @@ function DestinationList({ admin }: { admin: boolean }) {
                           </Link>
                         </td>
                         <td className="py-2">
-                          <DestinationBadge destination={destination} />
+                          <div className="flex items-center gap-1.5">
+                            <DestinationBadge destination={destination} />
+                            <AlertBadge
+                              alerts={(alerts.data ?? []).filter(
+                                aboutDestination(destination.name),
+                              )}
+                            />
+                          </div>
                         </td>
                         <td className="py-2 text-muted-foreground max-sm:hidden">
                           {destination.source}
