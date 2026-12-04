@@ -323,6 +323,8 @@ func TestAWokenEngineResyncsBetweenItsCatchUps(t *testing.T) {
 	s.poll(insert(1, "a"), insert(2, "b"))
 	r := &reports{}
 	e := newEngine(s, r)
+	// The other tests' transactions are the shared test user's too.
+	e.keepOthers = true
 	var mu sync.Mutex
 	d := notesDestination(account)
 	latest := func() (Destination, time.Duration) {

@@ -137,6 +137,9 @@ type Engine struct {
 	// step, in tests, runs after each step of a batch; its error stops the
 	// catch-up there, as a sink killed there would stop.
 	step func(name string) error
+	// keepOthers, in tests sharing one Snowflake user, keeps Run from
+	// aborting the user's other transactions, which are the other tests'.
+	keepOthers bool
 }
 
 // DefaultConcurrent is how many tables catch up at once by default: a
@@ -217,7 +220,7 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 			}
 			db, account, aborted = snowflake.Open(d.Account), d.Account, false
 		}
-		if !aborted {
+		if !aborted && !e.keepOthers {
 			aborted = e.abortOthers(ctx, db, d)
 		}
 		started := time.Now()
