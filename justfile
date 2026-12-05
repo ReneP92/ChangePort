@@ -264,6 +264,11 @@ cdc-recovery-test customer="demo":
 snowflake-sink-test customer="demo":
     hack/snowflake-sink-test.sh {{customer}}
 
+# Prove that every row lands in Snowflake exactly once while the sink, the Connect worker and a broker are killed and Snowflake refuses for a minute (needs the test account)
+[group('Local development (kind + Strimzi)')]
+snowflake-exactly-once-test customer="demo":
+    hack/snowflake-exactly-once-test.sh {{customer}}
+
 # Tune a Postgres CDC source's alerts as the customer, then stall the source until they fire
 [group('Local development (kind + Strimzi)')]
 cdc-alerts-test customer="demo":
@@ -349,7 +354,7 @@ provision customer="acme" profile="dev":
 deprovision customer="acme":
     go run ./cmd/provisioner deprovision -context {{ kube_context }} -customer {{ customer }} -wait
 
-# Run the end-to-end suites on kind: core, failover, cdc, chaos, alerts or all (chaos takes 25 minutes); KEEP=1 keeps the customers
+# Run the end-to-end suites on kind: core, failover, cdc, destinations, chaos, alerts or all (chaos takes 25 minutes); KEEP=1 keeps the customers
 [group('Local development (kind + Strimzi)')]
 e2e suite="all" customer="acme":
     SUITE={{ suite }} hack/e2e.sh {{ customer }}

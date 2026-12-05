@@ -173,7 +173,10 @@ smoke tests both clusters, runs the metrics, deletion protection, agent, lag,
 client telemetry, console, tiered storage, host access, connection guide,
 Postgres and CDC runtime tests, and removes the second customer again; its failover suite freezes a zone and drains a
 broker of a three-zone customer; its cdc suite takes a Postgres CDC source
-from created through streaming and paused to deleted; its chaos suite
+from created through streaming and paused to deleted; its destinations
+suite lands a source's tables in Snowflake and proves every row lands
+exactly once while the sink, the Connect worker and a broker are killed
+(it needs the Snowflake test account, see Snowflake below); its chaos suite
 disrupts a three-broker customer at the worst moments; and its alerts suite
 tunes a source's alerts and stalls it until they fire. CI runs them on
 separate clusters at once; locally `just e2e` runs them one after the other:
@@ -596,9 +599,11 @@ account admin runs in a Snowsight worksheet:
 
 `just snowflake-test` runs the tests with the account, the user and the
 private key from `.env` (see `.env.sample`); `just test` skips them, as they
-use credits. CI's Go job runs them for the changes that can change their
-results, with the variables `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_TEST_USER` and
-the secret `SNOWFLAKE_TEST_PRIVATE_KEY`. To rotate
+use credits. CI's Go job runs them, and the destinations suite on kind
+(`just e2e destinations`) and the console's destination test, for the
+changes that can change their results, on pushes to main too, and every
+job runs once a week, with the variables `SNOWFLAKE_ACCOUNT` and
+`SNOWFLAKE_TEST_USER` and the secret `SNOWFLAKE_TEST_PRIVATE_KEY`. To rotate
 the key, make a new pair, put the private key in `.env` and the secret, and
 run the script again with the public key: it changes nothing else.
 

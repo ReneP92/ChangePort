@@ -20,17 +20,16 @@
 # Usage: hack/snowflake-sink-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=snowflake-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/snowflake-lib.sh"
 
 customer=${1:-demo}
 namespace=customer-$customer
 
-for variable in SNOWFLAKE_ACCOUNT SNOWFLAKE_TEST_USER SNOWFLAKE_TEST_PRIVATE_KEY; do
-  [[ -n ${!variable:-} ]] || export "$variable=$(dotenv_value "$variable")"
-  if [[ -z ${!variable} ]]; then
-    log "Snowflake sink test skipped: no $variable in the environment or .env (README.md, Snowflake)"
-    exit 0
-  fi
-done
+if ! snowflake_test_account; then
+  log "Snowflake sink test skipped: no $SNOWFLAKE_MISSING in the environment or .env (README.md, Snowflake)"
+  exit 0
+fi
 
 source_name="lake-$RANDOM"
 source_id=$(random_string a-z0-9 6)
@@ -98,63 +97,14 @@ log "Snowflake sink test for customer $customer: streaming source $source_name"
 cdcsql -step role -password "$password" | pg
 cdcsql -step tables -tables "$tables" | pg
 create_source_as_console "$namespace" "$source_name" "$source_id" "$password" "$tables" 3600000
-for _ in $(seq 150); do
-  [[ $(field postgressource "$source_name" .status.phase) == Streaming ]] && break
-  sleep 4
-done
-[[ $(field postgressource "$source_name" .status.phase) == Streaming ]] ||
-  die "source $source_name is not streaming after 10 minutes: $(field postgressource "$source_name" '.status.conditions[?(@.type=="Ready")].message')"
+wait_source_streaming "$namespace" "$source_name"
 
-# As the console's service account, as the console's API creates it
-# (web/e2e/clerk/destinations.spec.ts runs that API).
 log "Creating destination $destination of $source_name in schema $schema"
-kubectl create --as system:serviceaccount:changeport:changeport-console -f - >/dev/null <<DESTINATION
-apiVersion: changeport.io/v1alpha1
-kind: SnowflakeDestination
-metadata:
-  name: $destination
-  namespace: $namespace
-spec:
-  id: $destination_id
-  source: $source_name
-  account: $SNOWFLAKE_ACCOUNT
-  database: CHANGEPORT_TEST
-  schema: $schema
-  warehouse: CHANGEPORT_TEST_WH
-  tables:
-    - {schema: public, name: customers}
-    - {schema: public, name: orders}
-  intervalSeconds: 60
-DESTINATION
-for _ in $(seq 30); do
-  public_key=$(field snowflakedestination "$destination" .status.publicKey)
-  [[ -n $public_key ]] && break
-  sleep 2
-done
-[[ -n $public_key ]] || die "destination $destination has no public key after a minute"
-
-# The sink signs in from the same address as this machine, through the
-# kind nodes' NAT, and so does the provisioner's checks.
-address=$(echo "SELECT CURRENT_IP_ADDRESS();" | snowflake)
-log "Running the destination's setup SQL as the customer would, letting in $address"
-snowflakesql -step setup -public-key "$public_key" -address "$address" | snowflake >/dev/null
-# The test user reads the warehouse tables as the customer's administrators
-# do, whose role the setup SQL grants the destination's (SYSADMIN).
-echo "GRANT ROLE CHANGEPORT_RUN_$(tr '[:lower:]' '[:upper:]' <<<"$destination_id") TO ROLE CHANGEPORT_TEST;" | snowflake >/dev/null
-# The console's Check again, rather than waiting a minute for the retry.
-kubectl -n "$namespace" annotate snowflakedestination "$destination" --overwrite "changeport.io/check-requested=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
-for _ in $(seq 60); do
-  [[ $(field snowflakedestination "$destination" '.status.conditions[?(@.type=="Checked")].status') == True ]] && break
-  sleep 3
-done
-[[ $(field snowflakedestination "$destination" '.status.conditions[?(@.type=="Checked")].status') == True ]] ||
-  die "destination $destination fails its checks: $(field snowflakedestination "$destination" '.status.conditions[?(@.type=="Checked")].message')"
+start_snowflake_destination "$namespace" "$destination" "$destination_id" "$source_name" "$schema" 60 "$tables"
 
 # On kind, which has no nodes of a customer's own (EKS's are checked in
 # internal/provisioning's tests), the sink keeps off the brokers' nodes.
-log "The sink comes up, off the brokers' nodes"
-kubectl -n "$namespace" rollout status deployment/changeport-sink --timeout=5m >/dev/null ||
-  die "the sink is not ready: $(kubectl -n "$namespace" describe pods -l app.kubernetes.io/name=changeport-sink | tail -20)"
+log "The sink runs off the brokers' nodes"
 sink_node=$(kubectl -n "$namespace" get pods -l app.kubernetes.io/name=changeport-sink -o jsonpath='{.items[0].spec.nodeName}')
 broker_nodes=$(kubectl -n "$namespace" get pods -l "strimzi.io/cluster=$customer,strimzi.io/broker-role=true" -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}')
 [[ -n $sink_node && -n $broker_nodes ]] || die "found no node of the sink ('$sink_node') or of the brokers ('$broker_nodes')"
