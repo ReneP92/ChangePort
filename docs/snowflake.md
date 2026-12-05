@@ -845,8 +845,8 @@ Against the Snowflake test account (#220), with the tests in
   cannot land; and a warehouse missing and then back. Each ends with the
   warehouse table equal to the source's rows. Debezium's own messages, of
   a table with a column of every type, land through the engine too.
-- **On kind** (`hack/snowflake-sink-test.sh`, in the cdc suite): the sink
-  reaches Snowflake over the internet, as on EKS. A destination of a
+- **On kind** (`hack/snowflake-sink-test.sh`, in the destinations suite):
+  the sink reaches Snowflake over the internet, as on EKS. A destination of a
   source of the demo customer, set up with the setup SQL in a schema of
   its own (`cmd/snowflakesql`), lands the stand-in database's tables,
   their snapshot's repeats included, then inserts, updates and deletes,
@@ -854,9 +854,46 @@ Against the Snowflake test account (#220), with the tests in
   metrics and its group's lag reach VictoriaMetrics, the customer cannot
   reach its group, and deleting the destination removes all of the sink.
   Without the test account in the environment or `.env`, it skips.
-- **The destinations suite** (#230), on a kind cluster of its own in CI,
-  compares each warehouse table with its source table row by row, while the
-  sink, the Connect worker and a broker are killed.
+- **Exactly once, through failures** (`hack/snowflake-exactly-once-test.sh`,
+  `just snowflake-exactly-once-test`, in the destinations suite): a writer
+  in the stand-in database inserts, updates and deletes rows of two tables
+  throughout, in small transactions, from before the source's snapshot on,
+  deleting rows and inserting some of them again. Meanwhile the sink is
+  killed outright twice, once while a batch loads and once while one
+  commits inside its transaction, each confirmed by Snowflake's query
+  history; the Kafka Connect worker and then the customer's broker crash,
+  each until the source's changes reach Kafka again; and
+  Snowflake refuses the sink's connections for a minute. Snowflake goes on
+  with a transaction whose sink was killed, so the sink that starts again
+  must find it committed rather than merge its batch twice; and the
+  Snowflake driver tries refused requests again for minutes, so a minute's
+  refusal slows the catch-ups without failing them. Once the writer stops, each warehouse table must equal its
+  source table row by row, hold no row twice, and mark deleted every row
+  deleted while the source streamed and no row Postgres kept.
+- **The destinations suite** (`just e2e destinations`) runs both on a kind
+  cluster of its own in CI, for the changes that can change their results
+  (`hack/ci-changes.sh`), on pull requests and pushes to main alike, and in
+  CI's weekly run of every job, as it uses the test account's capped
+  credits; without the test account, as in pull requests from forks, it
+  skips with a notice.
+
+What the destinations suite takes, measured on kind in December 2026:
+
+| Test | Time | Warehouse awake | Credits, extra small |
+|---|---|---|---|
+| `hack/snowflake-sink-test.sh` | about 17 minutes | about 15 minutes | about 0.25 |
+| `hack/snowflake-exactly-once-test.sh` | 8 to 10 minutes | 6 to 8 minutes | about 0.1 to 0.15 |
+| The suite, after `just dev-up` | about 25 minutes | about 21 minutes | about 0.35 |
+
+Both destinations catch up every minute, the fastest pace, which keeps the
+warehouse awake from their first catch-up to their deletion; the
+exactly-once test prints how long its destination kept it awake. Of the 60
+commits to main in the four weeks to 5 December 2026, 23 would have run the
+suite, most of them building the destination: about 8 credits a month from
+pushes to main, besides the pull requests' runs, a weekly run of every job
+(about 1.5 credits a month) and the Go tests', against the test account's
+20. That is why the suite, the Go tests and the console's destination test
+run only for the changes that need them (`hack/ci-changes.sh`).
 
 ## Steps
 

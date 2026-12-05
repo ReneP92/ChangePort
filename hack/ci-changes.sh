@@ -5,24 +5,37 @@
 # results it can change; a file this does not know marks the platform's,
 # which run nearly everything. Each end-to-end suite on kind counts as a job
 # of its own: a change to one suite's scripts runs that suite alone. Pushes
-# to main and runs started by hand run every job (--all), whatever changed.
+# to main and runs started by hand run every job (--all), whatever changed,
+# but the jobs that use the Snowflake test account's credits, of which it
+# has 20 a month (README.md, Snowflake): on a push, those run for the
+# changes since the commit before it that need them, as on a pull request.
 #
-# Usage: hack/ci-changes.sh [base]   the files changed since base (default
-#                                    HEAD^1: the merge commit GitHub checks
-#                                    out for a pull request has the base
-#                                    branch as its first parent)
-#        hack/ci-changes.sh - <files the files on stdin, one per line
-#        hack/ci-changes.sh --all    every job
+# Usage: hack/ci-changes.sh [base]       the files changed since base
+#                                        (default HEAD^1: the merge commit
+#                                        GitHub checks out for a pull
+#                                        request has the base branch as its
+#                                        first parent)
+#        hack/ci-changes.sh - <files     the files on stdin, one per line
+#        hack/ci-changes.sh --all [base] every job, but those using credits
+#                                        only for the files changed since
+#                                        base, when given and known
 #
 # Prints job=true or job=false, one per line, then e2e_suites, the suites
 # to run as a JSON list for the end-to-end job's matrix, which CI appends to
 # $GITHUB_OUTPUT; and which file marked each job, on stderr.
 set -euo pipefail
 
+# The suites a change to the platform runs; the destinations suite runs for
+# the changes that can change its results only, as it uses credits.
 suites=(e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts)
-# snowflake is the Go job's tests against the Snowflake test account, which
-# use its credits: they run for changes that can change their results.
-jobs=(go snowflake terraform web site "${suites[@]}" console kafka_image connect_image images)
+# snowflake is the Go job's tests against the Snowflake test account, and
+# e2e_destinations the suite that lands sources' tables in it.
+credits=(snowflake e2e_destinations)
+jobs=(go snowflake terraform web site "${suites[@]}" e2e_destinations console kafka_image connect_image images)
+free=()
+for job in "${jobs[@]}"; do
+  [[ " ${credits[*]} " == *" $job "* ]] || free+=("$job")
+done
 declare -A need why
 for job in "${jobs[@]}"; do need[$job]=false; done
 
@@ -36,8 +49,16 @@ mark() {
   done
 }
 
+all_but_credits=false
 case ${1:-} in
---all) files=--all ;;
+--all)
+  if [[ -n ${2:-} ]] && git cat-file -e "$2^{commit}" 2>/dev/null; then
+    files=$(git diff --name-only "$2" HEAD)
+    all_but_credits=true
+  else
+    files=--all
+  fi
+  ;;
 -) files=$(cat) ;;
 *) files=$(git diff --name-only "${1:-HEAD^1}" HEAD) ;;
 esac
@@ -45,9 +66,11 @@ esac
 while IFS= read -r file; do
   [[ -n $file ]] || continue
   case $file in
-  # Every job runs on these: the workflow and its actions, what decides
-  # which jobs run, the recipes, and the tools hack/lib.sh pins.
-  --all | .github/* | hack/ci-changes.sh | justfile | hack/lib.sh) mark "$file" "${jobs[@]}" ;;
+  --all) mark "$file" "${jobs[@]}" ;;
+  # Every job runs on these, but those using credits: the workflow and its
+  # actions, what decides which jobs run, the recipes, and the tools
+  # hack/lib.sh pins. The weekly run on main runs those too (ci.yml).
+  .github/* | hack/ci-changes.sh | justfile | hack/lib.sh) mark "$file" "${free[@]}" ;;
   # The shell job, which runs for every change, runs its test.
   hack/ci-changes-test.sh) ;;
   # The customer docs: Go's tests check the alerts' links into them, the web
@@ -67,10 +90,24 @@ while IFS= read -r file; do
   terraform/* | hack/terraform.sh) mark "$file" terraform ;;
   # The Snowflake destination's code and its sink's, the driver it is built
   # on, and the scripts that run its tests.
-  internal/snowflake/* | internal/sink/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" console images ;;
-  # The Kafka and Connect images run in every cluster on kind.
-  images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" console ;;
-  images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" console ;;
+  internal/snowflake/* | internal/sink/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" e2e_destinations console images ;;
+  # The rest of what lands a source's tables in Snowflake: the sink's
+  # command and image, the sources and the resources of both, the
+  # controllers that run them, the template that renders their runtimes,
+  # the stand-in database, and the commands that print the SQL the
+  # destinations suite runs as the customer.
+  cmd/sink/* | images/sink/* | internal/cdc/* | api/v1alpha1/snowflakedestination* | api/v1alpha1/postgressource* | \
+    internal/provisioning/templates/* | \
+    internal/controller/snowflakedestination* | internal/controller/destination* | internal/controller/postgressource* | \
+    internal/controller/resyncs* | internal/controller/snapshot* | deploy/base/source-postgres/* | cmd/cdcsql/* | cmd/snowflakesql/*)
+    mark "$file" go "${suites[@]}" e2e_destinations console images
+    ;;
+  # The Kafka and Connect images run in every cluster on kind, and carry
+  # the sources' changes to the sink.
+  images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" e2e_destinations console ;;
+  images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" e2e_destinations console ;;
+  # What only the destinations suite's tests source.
+  hack/snowflake-lib.sh) mark "$file" e2e_destinations ;;
   # The scripts of one suite or two (hack/e2e.sh), and what only they use.
   hack/smoke-test.sh) mark "$file" go "${suites[@]}" console images ;;
   hack/*-test.sh | hack/kafka-with.sh | hack/Transaction.java | hack/host-dns.sh | hack/load.sh)
@@ -79,7 +116,8 @@ while IFS= read -r file; do
     failover-test.sh | alerting-test.sh) mark "$file" e2e_failover ;;
     load.sh) mark "$file" e2e_failover e2e_chaos ;;
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
-    cdc-test.sh | cdc-recovery-test.sh | snowflake-sink-test.sh) mark "$file" e2e_cdc ;;
+    cdc-test.sh | cdc-recovery-test.sh) mark "$file" e2e_cdc ;;
+    snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh) mark "$file" e2e_alerts ;;
     # The core suite's lag test and the console's signed-in tests run
     # Kafka's tools with these.
@@ -105,8 +143,13 @@ while IFS= read -r file; do
   esac
 done <<<"$files"
 
+# A push runs every job, those using credits as its files need them.
+if [[ $all_but_credits == true ]]; then
+  mark --all "${free[@]}"
+fi
+
 run=()
-for suite in "${suites[@]}"; do
+for suite in "${suites[@]}" e2e_destinations; do
   [[ ${need[$suite]} == false ]] || run+=("\"${suite#e2e_}\"")
 done
 

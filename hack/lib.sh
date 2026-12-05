@@ -724,6 +724,16 @@ stringData:
 SECRET
 }
 
+# Waits until a PostgresSource streams, for up to 10 minutes.
+wait_source_streaming() {
+  local namespace=$1 source=$2
+  for _ in $(seq 150); do
+    [[ $(kubectl -n "$namespace" get postgressource "$source" -o jsonpath='{.status.phase}' 2>/dev/null) == Streaming ]] && return
+    sleep 4
+  done
+  die "source $source is not streaming after 10 minutes: $(kubectl -n "$namespace" get postgressource "$source" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null)"
+}
+
 # Port-forwards to a Service of the metrics namespace, such as
 # victoria-metrics, in the background, and sets FORWARD_PORT to the local port
 # and FORWARD_PID to the process, which the caller kills.

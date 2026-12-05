@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the per-customer approach end to end on kind, in four suites that
+# Proves the per-customer approach end to end on kind, in six suites that
 # CI runs on separate clusters, as the failover test freezes a zone. The core
 # suite: the
 # provisioning service creates a second customer's namespace and Kafka cluster
@@ -25,14 +25,18 @@
 # alerting pages, and the page resolves once it is back. The cdc suite takes a Postgres CDC source
 # of the demo customer from created through streaming and paused to deleted,
 # then makes the database lose a source's slot and recovers it as the
-# runbook says, and lands a source's tables in a Snowflake destination of
-# the test account, where it has one (hack/snowflake-sink-test.sh). The alerts suite sets the demo customer's source thresholds
+# runbook says. The destinations suite lands a source's tables in a
+# Snowflake destination of the test account (hack/snowflake-sink-test.sh),
+# then proves that every row lands exactly once while the sink, the Connect
+# worker and a broker are killed and Snowflake refuses for a minute
+# (hack/snowflake-exactly-once-test.sh); without the test account it skips.
+# The alerts suite sets the demo customer's source thresholds
 # and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh). The chaos suite crashes a three-broker customer's active
 # controller, cuts one broker off the others, and takes down the Kafka agent,
 # the provisioning controller, the Strimzi operator and tiered storage's
 # object store, each at the worst moment, under load (hack/chaos-test.sh).
-# SUITE=core, failover, cdc, chaos or alerts runs one (default: all five, one
-# after the other). Set KEEP=1 to keep the customers. Run just dev-up first.
+# SUITE=core, failover, cdc, destinations, chaos or alerts runs one
+# (default: all six, one after the other). Set KEEP=1 to keep the customers. Run just dev-up first.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -49,8 +53,8 @@ stay_awake
 
 SUITE=${SUITE:-all}
 case $SUITE in
-core | failover | cdc | chaos | alerts | all) ;;
-*) die "SUITE must be core, failover, cdc, chaos, alerts or all, not $SUITE" ;;
+core | failover | cdc | destinations | chaos | alerts | all) ;;
+*) die "SUITE must be core, failover, cdc, destinations, chaos, alerts or all, not $SUITE" ;;
 esac
 
 core_suite() {
@@ -111,7 +115,10 @@ fi
 if [[ $SUITE == cdc || $SUITE == all ]]; then
   "$ROOT/hack/cdc-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-recovery-test.sh" "$DEMO_CUSTOMER"
+fi
+if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/snowflake-exactly-once-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"

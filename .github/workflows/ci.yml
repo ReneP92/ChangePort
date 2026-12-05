@@ -6,23 +6,32 @@ on:
   pull_request:
   # Runs CI on demand, for example to check the end-to-end job for flakiness.
   workflow_dispatch:
+  # Runs every job on main once a week, those using the Snowflake test
+  # account's credits too, which other runs only start for the changes
+  # that need them; GitHub emails a failure to whoever last changed this.
+  schedule:
+    - cron: "23 6 * * 1"
 
 permissions:
   contents: read
 
 # Runners are pinned, like everything else.
 
-# A new push cancels the run it supersedes; runs started by hand each get
-# their own group, so several can run side by side.
+# A new push cancels the run it supersedes; runs started by hand or by the
+# schedule each get their own group, so several can run side by side and no
+# push cancels them.
 concurrency:
-  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
+  group: ci-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   # Which jobs a pull request needs, from the files it changes
   # (hack/ci-changes.sh): a change to the landing site, say, runs the site's
   # checks without the end-to-end suites on kind. Pushes to main and runs
-  # started by hand run every job, so main is always checked in full. A job
+  # started by hand run every job, so main is always checked in full, but
+  # pushes run the jobs that use the Snowflake test account's credits only
+  # for the changes that need them, as its credits are capped; the weekly
+  # run runs them all. A job
   # a pull request does not need shows as skipped, which counts as passed.
   # GitHub names each run of a matrix job after its matrix values, as in
   # "End to end on kind (core)"; a name that included them itself would show
@@ -37,6 +46,7 @@ jobs:
       web: ${{ steps.changes.outputs.web }}
       site: ${{ steps.changes.outputs.site }}
       e2e_suites: ${{ steps.changes.outputs.e2e_suites }}
+      e2e_destinations: ${{ steps.changes.outputs.e2e_destinations }}
       console: ${{ steps.changes.outputs.console }}
       kafka_image: ${{ steps.changes.outputs.kafka_image }}
       connect_image: ${{ steps.changes.outputs.connect_image }}
@@ -50,9 +60,12 @@ jobs:
       - id: changes
         env:
           EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [[ $EVENT == pull_request ]]; then
             hack/ci-changes.sh >>"$GITHUB_OUTPUT"
+          elif [[ $EVENT == push ]]; then
+            hack/ci-changes.sh --all "$BEFORE" >>"$GITHUB_OUTPUT"
           else
             hack/ci-changes.sh --all >>"$GITHUB_OUTPUT"
           fi
@@ -246,14 +259,14 @@ jobs:
   # The end-to-end suites on kind, each on a cluster of its own: the failover
   # and chaos suites disrupt clusters, which would disturb the others' tests.
   # The chaos suite's six disruptions take about 25 minutes of their own,
-  # and the cdc suite's Snowflake sink test waits on the destination's pace.
+  # and the destinations suite's tests wait on their destinations' pace.
   # A pull request runs the suites its files can affect (hack/ci-changes.sh).
   e2e:
     name: End to end on kind
     needs: changes
     if: needs.changes.outputs.e2e_suites != '[]'
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ matrix.suite == 'chaos' && 75 || matrix.suite == 'cdc' && 60 || 45 }}
+    timeout-minutes: ${{ (matrix.suite == 'chaos' || matrix.suite == 'destinations') && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -289,12 +302,12 @@ jobs:
       - run: just dev-up
         env:
           # (An empty string is false in expressions, so the demo is the true branch.)
-          DEMO_CUSTOMER: ${{ (matrix.suite == 'core' || matrix.suite == 'cdc' || matrix.suite == 'alerts') && 'demo' || '' }}
-      # The cdc suite lands a source in the Snowflake test account, as the
-      # Go tests do, and skips that from forks, which have no secrets.
+          DEMO_CUSTOMER: ${{ (matrix.suite == 'core' || matrix.suite == 'cdc' || matrix.suite == 'destinations' || matrix.suite == 'alerts') && 'demo' || '' }}
+      # The destinations suite lands sources in the Snowflake test account,
+      # as the Go tests do, and skips from forks, which have no secrets.
       - id: snowflake
         name: Check for the Snowflake test account
-        if: matrix.suite == 'cdc'
+        if: matrix.suite == 'destinations'
         env:
           SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
           SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
@@ -304,7 +317,7 @@ jobs:
           if [ -n "$SNOWFLAKE_TEST_PRIVATE_KEY" ] && [ -n "$SNOWFLAKE_ACCOUNT" ] && [ -n "$SNOWFLAKE_TEST_USER" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           elif [ "$FROM_FORK" = true ]; then
-            echo "::notice title=Snowflake sink test skipped::The Snowflake test account is not available to pull requests from forks, so the Snowflake sink's test on kind did not run."
+            echo "::notice title=Destinations suite skipped::The Snowflake test account is not available to pull requests from forks, so the destinations suite's tests on kind did not run."
           else
             echo "::error title=No Snowflake test account::The variables SNOWFLAKE_ACCOUNT and SNOWFLAKE_TEST_USER and the secret SNOWFLAKE_TEST_PRIVATE_KEY are needed (README.md, Snowflake)."
             exit 1
@@ -355,13 +368,16 @@ jobs:
           SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
           SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
           SNOWFLAKE_TEST_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_TEST_PRIVATE_KEY }}
+          DESTINATIONS: ${{ needs.changes.outputs.e2e_destinations }}
         run: |
           if [ -z "$CLERK_SECRET_KEY" ] || [ -z "$CLERK_PUBLISHABLE_KEY" ] || [ -z "$CHANGEPORT_STAFF_ORG_ID" ]; then
             echo "::notice title=Console end to end skipped::The Clerk test instance is not available to this run, so the signed-in console tests did not run."
             echo "available=false" >> "$GITHUB_OUTPUT"
           else
             echo "available=true" >> "$GITHUB_OUTPUT"
-            if [ -z "$SNOWFLAKE_ACCOUNT" ] || [ -z "$SNOWFLAKE_TEST_USER" ] || [ -z "$SNOWFLAKE_TEST_PRIVATE_KEY" ]; then
+            if [ "$DESTINATIONS" != true ]; then
+              echo "::notice title=Snowflake destinations skipped::This change cannot change what the console's destination tests check, which use the Snowflake test account's credits, so they skip (hack/ci-changes.sh)."
+            elif [ -z "$SNOWFLAKE_ACCOUNT" ] || [ -z "$SNOWFLAKE_TEST_USER" ] || [ -z "$SNOWFLAKE_TEST_PRIVATE_KEY" ]; then
               echo "::notice title=Snowflake destinations skipped::The Snowflake test account is not available to this run, so the console's destination tests skip."
             fi
           fi
@@ -408,13 +424,14 @@ jobs:
         env:
           DEMO_CUSTOMER: ""
       # The destinations' tests land a source in the Snowflake test account,
-      # and skip without it.
+      # for the changes that need them, as its credits are capped, and skip
+      # without it.
       - if: steps.clerk.outputs.available == 'true'
         run: just ui-e2e --shard=${{ matrix.shard }}
         env:
-          SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
-          SNOWFLAKE_TEST_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_TEST_PRIVATE_KEY }}
+          SNOWFLAKE_ACCOUNT: ${{ needs.changes.outputs.e2e_destinations == 'true' && vars.SNOWFLAKE_ACCOUNT || '' }}
+          SNOWFLAKE_TEST_USER: ${{ needs.changes.outputs.e2e_destinations == 'true' && vars.SNOWFLAKE_TEST_USER || '' }}
+          SNOWFLAKE_TEST_PRIVATE_KEY: ${{ needs.changes.outputs.e2e_destinations == 'true' && secrets.SNOWFLAKE_TEST_PRIVATE_KEY || '' }}
       - name: Collect diagnostics
         if: failure() && steps.clerk.outputs.available == 'true'
         run: hack/diagnostics.sh diagnostics
