@@ -37,3 +37,8 @@ output "terraform_plan_role_arn" {
   description = "The role CI plans this account with: set it as the TERRAFORM_PLAN_ROLE_ARN_DEV repository variable on GitHub."
   value       = module.github_oidc.plan_role_arn
 }
+
+output "terraform_apply_role_arn" {
+  description = "The role the Terraform workflow applies this account with: set it as the TERRAFORM_APPLY_ROLE_ARN variable of the GitHub environment dev."
+  value       = module.github_oidc.apply_role_arn
+}

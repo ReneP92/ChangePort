@@ -45,6 +45,12 @@ module "eks" {
   }
   deletion_protection = var.deletion_protection
 
+  # The cluster's secrets encryption key. Its policy lets IAM decide who may
+  # use and administer it, so the administrators' roles reach it anyway; the
+  # module would otherwise also name whoever planned, and CI plans with the
+  # read-only plan role, which must never administer a key.
+  kms_key_administrators = var.kms_key_administrators
+
   vpc_id     = var.vpc_id
   subnet_ids = var.subnet_ids
 
