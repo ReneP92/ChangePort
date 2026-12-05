@@ -271,7 +271,7 @@ func AlertmanagerConfig(base []byte, customers []CustomerReceivers, docsURL stri
 		customerRoutes = append(customerRoutes, map[string]any{
 			"receiver": customerReceiver(c.Tenant),
 			"matchers": []any{`audience="customer"`, fmt.Sprintf(`tenant=%q`, c.Tenant)},
-			"group_by": []any{"alertname", "tenant", "consumer_group", "topic", "client_id", "source"},
+			"group_by": []any{"alertname", "tenant", "consumer_group", "topic", "client_id", "source", "destination"},
 		})
 		receiver := map[string]any{"name": customerReceiver(c.Tenant)}
 		if c.Slack != "" {

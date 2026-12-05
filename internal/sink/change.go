@@ -46,6 +46,9 @@ type Change struct {
 	// Table is the table's columns as the change's schemas have them; nil
 	// for a truncate, which has no row.
 	Table *Table
+	// Size is the bytes of the change's message in its topic, key and
+	// value, which the sink counts as delivered once it merges.
+	Size int
 }
 
 // Table is a table's columns as a version of its topic's schemas has them.

@@ -92,13 +92,8 @@ function ActiveCard() {
   );
 }
 
-/** One threshold of the form: how it reads, and how its value converts. */
-interface Threshold {
-  key: keyof AlertThresholds;
-  /** What the alert is about: the customer's applications, or their Postgres sources. */
-  group: "applications" | "sources";
-  title: string;
-  description: string;
+/** A threshold's value: how it reads, and how it converts. */
+interface ThresholdValue {
   unit: string;
   min: number;
   max: number;
@@ -108,42 +103,58 @@ interface Threshold {
   format: (t: AlertThresholds) => string;
 }
 
+/** One alert of the form, with its threshold, or only on or off. */
+interface Threshold {
+  key: keyof AlertThresholds;
+  /** What the alert is about: the customer's applications, Postgres sources or Snowflake destinations. */
+  group: "applications" | "sources" | "destinations";
+  title: string;
+  description: string;
+  value?: ThresholdValue;
+}
+
 const thresholds: Threshold[] = [
   {
     key: "consumerLag",
     group: "applications",
     title: "A consumer group falls behind",
     description: "When its oldest unconsumed message on a topic is older than",
-    unit: "minutes",
-    min: 1,
-    max: 1440,
-    get: (t) => t.consumerLag.seconds / 60,
-    set: (t, value) => ({ ...t, consumerLag: { ...t.consumerLag, seconds: value * 60 } }),
-    format: (t) => formatDuration(t.consumerLag.seconds),
+    value: {
+      unit: "minutes",
+      min: 1,
+      max: 1440,
+      get: (t) => t.consumerLag.seconds / 60,
+      set: (t, value) => ({ ...t, consumerLag: { ...t.consumerLag, seconds: value * 60 } }),
+      format: (t) => formatDuration(t.consumerLag.seconds),
+    },
   },
   {
     key: "consumerStuck",
     group: "applications",
     title: "A consumer group is stuck",
     description: "When it has not committed on a topic, while messages wait and arrive, for",
-    unit: "minutes",
-    min: 5,
-    max: 1440,
-    get: (t) => t.consumerStuck.seconds / 60,
-    set: (t, value) => ({ ...t, consumerStuck: { ...t.consumerStuck, seconds: value * 60 } }),
-    format: (t) => formatDuration(t.consumerStuck.seconds),
+    value: {
+      unit: "minutes",
+      min: 5,
+      max: 1440,
+      get: (t) => t.consumerStuck.seconds / 60,
+      set: (t, value) => ({ ...t, consumerStuck: { ...t.consumerStuck, seconds: value * 60 } }),
+      format: (t) => formatDuration(t.consumerStuck.seconds),
+    },
   },
   {
     key: "throttling",
     group: "applications",
     title: "A client is throttled",
     description: "When the brokers delay a client's requests, for 5 minutes, by more than",
-    unit: "ms",
-    min: 10,
-    max: 60000,
-    get: (t) => t.throttling.milliseconds,
-    set: (t, value) => ({ ...t, throttling: { ...t.throttling, milliseconds: value } }),
-    format: (t) => `${String(t.throttling.milliseconds)} ms`,
+    value: {
+      unit: "ms",
+      min: 10,
+      max: 60000,
+      get: (t) => t.throttling.milliseconds,
+      set: (t, value) => ({ ...t, throttling: { ...t.throttling, milliseconds: value } }),
+      format: (t) => `${String(t.throttling.milliseconds)} ms`,
+    },
   },
   {
     key: "errors",
@@ -151,12 +162,14 @@ const thresholds: Threshold[] = [
     title: "Requests fail",
     description:
       "When, for 5 minutes, the share of a topic's requests or a producer's records that fail is over",
-    unit: "%",
-    min: 1,
-    max: 100,
-    get: (t) => t.errors.percent,
-    set: (t, value) => ({ ...t, errors: { ...t.errors, percent: value } }),
-    format: (t) => `${String(t.errors.percent)}%`,
+    value: {
+      unit: "%",
+      min: 1,
+      max: 100,
+      get: (t) => t.errors.percent,
+      set: (t, value) => ({ ...t, errors: { ...t.errors, percent: value } }),
+      format: (t) => `${String(t.errors.percent)}%`,
+    },
   },
   {
     key: "sourceBehind",
@@ -164,12 +177,14 @@ const thresholds: Threshold[] = [
     title: "A source is behind its database",
     description:
       "When, for 5 minutes, the changes a source writes happened in its database longer ago than",
-    unit: "minutes",
-    min: 1,
-    max: 1440,
-    get: (t) => t.sourceBehind.seconds / 60,
-    set: (t, value) => ({ ...t, sourceBehind: { ...t.sourceBehind, seconds: value * 60 } }),
-    format: (t) => formatDuration(t.sourceBehind.seconds),
+    value: {
+      unit: "minutes",
+      min: 1,
+      max: 1440,
+      get: (t) => t.sourceBehind.seconds / 60,
+      set: (t, value) => ({ ...t, sourceBehind: { ...t.sourceBehind, seconds: value * 60 } }),
+      format: (t) => formatDuration(t.sourceBehind.seconds),
+    },
   },
   {
     key: "sourceRetainedWAL",
@@ -177,12 +192,17 @@ const thresholds: Threshold[] = [
     title: "A source holds back a lot of history",
     description:
       "When, for 30 minutes, a database without max_slot_wal_keep_size keeps more of a source's history than",
-    unit: "GB",
-    min: 1,
-    max: 10000,
-    get: (t) => t.sourceRetainedWAL.gigabytes,
-    set: (t, value) => ({ ...t, sourceRetainedWAL: { ...t.sourceRetainedWAL, gigabytes: value } }),
-    format: (t) => `${String(t.sourceRetainedWAL.gigabytes)} GB`,
+    value: {
+      unit: "GB",
+      min: 1,
+      max: 10000,
+      get: (t) => t.sourceRetainedWAL.gigabytes,
+      set: (t, value) => ({
+        ...t,
+        sourceRetainedWAL: { ...t.sourceRetainedWAL, gigabytes: value },
+      }),
+      format: (t) => `${String(t.sourceRetainedWAL.gigabytes)} GB`,
+    },
   },
   {
     key: "sourceSlotFilling",
@@ -190,18 +210,46 @@ const thresholds: Threshold[] = [
     title: "A source's slot is filling up",
     description:
       "When, for 10 minutes, a source's slot keeps more of what its database's max_slot_wal_keep_size allows than",
-    unit: "%",
-    min: 10,
-    max: 95,
-    get: (t) => t.sourceSlotFilling.percent,
-    set: (t, value) => ({ ...t, sourceSlotFilling: { ...t.sourceSlotFilling, percent: value } }),
-    format: (t) => `${String(t.sourceSlotFilling.percent)}%`,
+    value: {
+      unit: "%",
+      min: 10,
+      max: 95,
+      get: (t) => t.sourceSlotFilling.percent,
+      set: (t, value) => ({ ...t, sourceSlotFilling: { ...t.sourceSlotFilling, percent: value } }),
+      format: (t) => `${String(t.sourceSlotFilling.percent)}%`,
+    },
+  },
+  {
+    key: "destinationBehind",
+    group: "destinations",
+    title: "A destination's table is behind",
+    description:
+      "When, for 5 minutes, a table has not caught up with its source for longer than its destination's pace plus",
+    value: {
+      unit: "minutes",
+      min: 1,
+      max: 1440,
+      get: (t) => t.destinationBehind.seconds / 60,
+      set: (t, value) => ({
+        ...t,
+        destinationBehind: { ...t.destinationBehind, seconds: value * 60 },
+      }),
+      format: (t) => formatDuration(t.destinationBehind.seconds),
+    },
+  },
+  {
+    key: "destinationStopped",
+    group: "destinations",
+    title: "A destination's table stopped",
+    description:
+      "When, for 5 minutes, a table is stopped, as when the account no longer lets Changeport in or a change cannot land.",
   },
 ];
 
 const groups = [
   { key: "applications", title: "Your applications" },
   { key: "sources", title: "Postgres sources" },
+  { key: "destinations", title: "Snowflake destinations" },
 ] as const;
 
 function ThresholdsCard({
@@ -216,9 +264,12 @@ function ThresholdsCard({
   const [draft, setDraft] = useState(settings.thresholds);
   // What admins type, as typed, until it is a number.
   const [typed, setTyped] = useState<Partial<Record<keyof AlertThresholds, string>>>({});
-  const invalid = thresholds.filter((threshold) => {
-    const value = threshold.get(draft);
-    return !Number.isInteger(value) || value < threshold.min || value > threshold.max;
+  const invalid = thresholds.filter(({ value: v }) => {
+    if (!v) {
+      return false;
+    }
+    const value = v.get(draft);
+    return !Number.isInteger(value) || value < v.min || value > v.max;
   });
   const changed = JSON.stringify(draft) !== JSON.stringify(settings.thresholds);
   return (
@@ -257,6 +308,7 @@ function ThresholdsCard({
                   .filter((threshold) => threshold.group === group.key)
                   .map((threshold) => {
                     const enabled = draft[threshold.key].enabled;
+                    const v = threshold.value;
                     const id = `threshold-${threshold.key}`;
                     const bad = invalid.includes(threshold);
                     return (
@@ -284,41 +336,39 @@ function ThresholdsCard({
                             <Label htmlFor={`${id}-enabled`}>{threshold.title}</Label>
                             <span className="text-muted-foreground">
                               {threshold.description}
-                              {!admin && ` ${threshold.format(settings.thresholds)}.`}
+                              {!admin && v && ` ${v.format(settings.thresholds)}.`}
                               {!admin && !settings.thresholds[threshold.key].enabled && " Off."}
                             </span>
                           </div>
                         </div>
-                        {admin && (
+                        {admin && v && (
                           <div className="flex shrink-0 flex-col gap-1 pl-7 sm:items-end sm:pl-0">
                             <div className="flex items-center gap-2">
                               <Input
                                 id={id}
-                                aria-label={`${threshold.title}, in ${threshold.unit}`}
+                                aria-label={`${threshold.title}, in ${v.unit}`}
                                 aria-invalid={bad}
                                 type="number"
                                 inputMode="numeric"
-                                min={threshold.min}
-                                max={threshold.max}
+                                min={v.min}
+                                max={v.max}
                                 className="w-24 text-right tabular-nums"
                                 disabled={!enabled}
-                                value={typed[threshold.key] ?? String(threshold.get(draft))}
+                                value={typed[threshold.key] ?? String(v.get(draft))}
                                 onChange={(event) => {
                                   setTyped({ ...typed, [threshold.key]: event.target.value });
                                   const value = Number(event.target.value);
-                                  setDraft(
-                                    threshold.set(draft, event.target.value === "" ? NaN : value),
-                                  );
+                                  setDraft(v.set(draft, event.target.value === "" ? NaN : value));
                                 }}
                               />
-                              <span className="w-14 text-muted-foreground">{threshold.unit}</span>
+                              <span className="w-14 text-muted-foreground">{v.unit}</span>
                             </div>
                             <span
                               className={bad ? "text-destructive" : "text-xs text-muted-foreground"}
                             >
                               {bad
-                                ? `From ${String(threshold.min)} to ${String(threshold.max)}`
-                                : `Default ${threshold.format(settings.defaults)}`}
+                                ? `From ${String(v.min)} to ${String(v.max)}`
+                                : `Default ${v.format(settings.defaults)}`}
                             </span>
                           </div>
                         )}

@@ -2,11 +2,12 @@
 
 Changeport watches how customers' applications use their clusters and tells
 them when something looks wrong: a consumer group that falls behind or
-stops, clients that are throttled, requests that fail, and Postgres sources
-that hold back their database. Alerts show in the console as they fire and
-clear, and go to the customer's own Slack, PagerDuty or webhook. Admins
-choose the thresholds of the alerts about their applications and their
-Postgres sources.
+stops, clients that are throttled, requests that fail, Postgres sources
+that hold back their database, and Snowflake destinations whose tables fall
+behind or stop. Alerts show in the console as they fire and clear, and go
+to the customer's own Slack, PagerDuty or webhook. Admins choose the
+thresholds of the alerts about their applications, their Postgres sources
+and their Snowflake destinations.
 
 What each alert means for the customer, and what to do about it, is in the
 customer docs: [site/content/docs/alerts.md](../site/content/docs/alerts.md),
@@ -29,6 +30,8 @@ that is down, and act on it; see [runbook.md](runbook.md).
 | `PostgresSourceBehind` | The changes a Postgres source writes happened in its database longer ago than the threshold, for 5 minutes | 15 minutes |
 | `PostgresSourceRetainedWALHigh` | A source's slot keeps more WAL than the threshold in a database without `max_slot_wal_keep_size`, for 30 minutes | 20 GB |
 | `PostgresSourceSlotFilling` | A source's slot keeps more than the threshold's share of what the database's `max_slot_wal_keep_size` allows, for 10 minutes | 50% |
+| `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, for 5 minutes | 30 minutes |
+| `SnowflakeTableStopped` | Tables of a destination are stopped, for 5 minutes; only on or off | On |
 
 Each alert can be turned off. The errors threshold is shared by the two
 error alerts. Settings take effect within two minutes: the provisioner
@@ -54,6 +57,42 @@ thresholds are fixed:
   hour behind, whatever the customer allows, before its slot nears the
   limit, where `PostgresSourceSlotNearLimit` pages at 80%.
 
+The Snowflake destinations' rules are in
+`deploy/base/alerting/rules/snowflake-destinations.yaml`. Each alert is about
+a destination rather than each of its tables, as what holds one table up,
+such as the destination's key or warehouse, often holds up all of them, and
+the destination's page in the console shows each table. How far behind a
+table is comes from when its sink last saw it catch up
+(`changeport_sink_caught_up_timestamp_seconds`), the latest of the last three
+days, so that a sink that restarted, which has none until its first
+catch-up, does not hide it, and without one, from when the sink began
+landing the table (`changeport_sink_landing_since_timestamp_seconds`), as for
+a table whose first catch-up has yet to end; only the tables the destination
+lands and that are not stopped count. A restarted sink starts each table as
+stopped or not as its status has it, so that a stopped table's alert does
+not resolve and fire again. A table catches up once each pace, so the behind
+threshold is on top of the pace. The stopped alert has no threshold, as no
+rule can wait a time a setting gives; it fires after 5 minutes. The
+operators' alerts, with fixed thresholds:
+
+- `SnowflakeDestinationFarBehind`: a table two hours later than its pace.
+- `SnowflakeSinkFailing`: a table's catch-ups failing on errors the sink
+  tries again, of Snowflake, Kafka, the registry or the network, for longer
+  than the destination's pace and 30 minutes
+  (`changeport_sink_failing_since_timestamp_seconds`). The sink tries a
+  failed catch-up three times at once, then at the next pace, so a count of
+  failures over a fixed window would miss a destination at a slow pace.
+- `SnowflakeSinkRestarting`: the sink restarted three times or more in an
+  hour, from its process's start time.
+- `SnowflakeSinkDown`: the provisioner says the sink should land a
+  destination (`changeport_destination_lands`), and no pod of it has been
+  scraped for 15 minutes.
+
+`internal/alerts`' `TestSnowflakeRulesAgainstVictoriaMetrics` runs these
+rules on series imported into a VictoriaMetrics, in situations hard to stage
+on kind: tables days behind, a sink that restarted, or one that keeps
+restarting; `hack/usage-test.sh` runs it on kind.
+
 ## How it works
 
 For operators:
@@ -63,9 +102,10 @@ For operators:
   (`v1alpha1.DefaultAlertSettings`, which the CRD's defaults match). The
   provisioner exports each customer's thresholds as
   `changeport_alert_threshold{tenant, alert}`, and the rules in
-  `deploy/base/alerting/rules/customers.yaml` and `postgres-sources.yaml`
-  compare with them, so one set of rules serves every customer. An alert
-  that is off has no threshold.
+  `deploy/base/alerting/rules/customers.yaml`, `postgres-sources.yaml` and
+  `snowflake-destinations.yaml` compare with them, so one set of rules serves
+  every customer. An alert that is off has no threshold, and one only on or
+  off has 1.
 - **Receivers:** the console writes each receiver's secret once into a
   Secret of type `changeport.io/alert-receiver` in the customer's namespace,
   which the console's admission policy allows it and nothing else, and

@@ -350,6 +350,13 @@ Members see it as admins do.
 - **Per day:** data in and out per day, in UTC, today so far last.
 - **Topics:** each topic's data in and out over the 30 days, the most first,
   with what it stores now.
+- **Delivered to Snowflake,** once the environment's destinations have
+  delivered something: the rows of warehouse tables their changes inserted,
+  updated or marked deleted per day, and each destination's rows and the
+  bytes of the change messages they came from over the 30 days, as the sink
+  counts them (`changeport_sink_rows_merged_total` and
+  `changeport_sink_bytes_merged_total`). A resync's copy does not count, as
+  its sink writes no metrics for it.
 
 The organization's Environments page shows what each environment processed
 over the 30 days, linking to its Usage page, and operators see each
@@ -364,15 +371,20 @@ there are no prices yet (docs/PROJECT_PLAN.md).
 
 ## Alerts
 
-Alerts about the customer's own applications and Postgres sources (see
-[alerts.md](alerts.md)), under Alerts in the sidebar, which counts the active
-ones. Admins set each alert's threshold, in two groups, the applications'
-and the sources', and where alerts go: Slack, PagerDuty or a webhook. A
-receiver's secret is never shown again once entered, only a hint.
+Alerts about the customer's own applications, Postgres sources and
+Snowflake destinations (see [alerts.md](alerts.md)), under Alerts in the
+sidebar, which counts the active ones. Admins set each alert's threshold, in
+three groups, the applications', the sources' and the destinations', and
+where alerts go: Slack, PagerDuty or a webhook. An alert that is only on or
+off, as a destination's table stopped, has no number to set. A receiver's
+secret is never shown again once entered, only a hint.
 
-An alert shows at the top of the overview and as a badge on the topic or
-group it is about, as it fires and without a reload, and goes once it
-clears. The Alerts page lists the active alerts, the thresholds, and where
+An alert shows at the top of the overview and as a badge on the topic, group
+or destination it is about, and a destination's at the top of its page too,
+as it fires and without a reload, and goes once it clears. That a
+destination's tables stopped shows only on the overview and the Alerts page:
+the destination's page and the list already say so for each table, with
+why. The Alerts page lists the active alerts, the thresholds, and where
 alerts go; members see them, and only admins change them.
 
 ## Postgres sources

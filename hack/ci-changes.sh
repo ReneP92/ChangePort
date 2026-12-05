@@ -92,9 +92,10 @@ while IFS= read -r file; do
     *) mark "$file" go "${suites[@]}" console images ;;
     esac
     ;;
-  # The runbook and the timeline, whose sections the alerts link, which Go's
-  # tests check.
-  docs/runbook.md | docs/timeline.md) mark "$file" go ;;
+  # The runbook and the timeline, whose sections the alerts link, and the
+  # metrics' labels, which describe each metric the alerts use, all of which
+  # Go's tests check.
+  docs/runbook.md | docs/timeline.md | docs/metrics-labels.md) mark "$file" go ;;
   # The other docs and notes, which only the text checks read; they run for
   # every change.
   docs/* | *.md) ;;

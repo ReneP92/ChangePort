@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -371,4 +372,20 @@ type SnowflakeDestinationList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []SnowflakeDestination `json:"items"`
+}
+
+// Lands reports whether the sink runs the destination's engine: it runs, is not
+// being deleted, has passed its checks, and is neither refused nor waiting
+// for its source.
+func (d *SnowflakeDestination) Lands() bool {
+	if d.Spec.State == StateStopped || !d.DeletionTimestamp.IsZero() || d.Status.PublicKey == "" {
+		return false
+	}
+	checked := meta.FindStatusCondition(d.Status.Conditions, ConditionChecked)
+	ready := meta.FindStatusCondition(d.Status.Conditions, ConditionReady)
+	if checked == nil || checked.Status != metav1.ConditionTrue || ready == nil {
+		return false
+	}
+	return ready.Reason != DestinationReasonRefused && ready.Reason != DestinationReasonWaitingForSource &&
+		ready.Reason != DestinationReasonNotChecked && ready.Reason != DestinationReasonStopped
 }

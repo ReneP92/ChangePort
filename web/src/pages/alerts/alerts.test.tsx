@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { Alert } from "@/api/client";
-import { alertsAbout } from "@/lib/alerts";
+import { aboutDestination, alertsAbout } from "@/lib/alerts";
 import { testDocsUrl, withConfig } from "@/lib/withConfig";
 import { AlertBadge, AlertRows } from "@/pages/alerts/ActiveAlerts";
 
@@ -33,6 +33,28 @@ describe("alertsAbout", () => {
     ).toEqual(["ConsumerGroupLagHigh", "ConsumerGroupStuck"]);
     expect(alertsAbout(alerts, { topic: "orders", consumerGroup: "shipping" })).toEqual([]);
     expect(alertsAbout(undefined, { topic: "orders" })).toEqual([]);
+  });
+});
+
+describe("aboutDestination", () => {
+  test("keeps a destination's alerts but that its tables stopped, which its tables show", () => {
+    const about = (name: string, destination: string) =>
+      ({
+        name,
+        destination,
+        severity: "warn",
+        summary: name,
+        description: "",
+        startsAt: "2026-12-04T12:00:00Z",
+      }) as Alert;
+    const got = [
+      about("SnowflakeTableBehind", "review"),
+      about("SnowflakeTableStopped", "review"),
+      about("SnowflakeTableBehind", "lake"),
+    ].filter(aboutDestination("review"));
+    expect(got.map((alert) => `${alert.name} ${alert.destination ?? ""}`)).toEqual([
+      "SnowflakeTableBehind review",
+    ]);
   });
 });
 

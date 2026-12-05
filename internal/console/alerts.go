@@ -146,6 +146,7 @@ func toAPIAlert(a gettableAlert) api.Alert {
 		ConsumerGroup: optional("consumer_group"),
 		ClientId:      optional("client_id"),
 		Source:        optional("source"),
+		Destination:   optional("destination"),
 		Docs:          optionalAnnotation(a.Annotations, "docs"),
 	}
 }

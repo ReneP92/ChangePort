@@ -120,6 +120,11 @@ func TestRules(t *testing.T) {
 		if rule.Group == "postgres-sources" && !strings.Contains(summary, "$labels.source") {
 			t.Errorf("%s's summary does not name the source: %q", rule.Alert, summary)
 		}
+		// The customer's alerts about Snowflake destinations name the
+		// destination; the operators' about the sink as a whole need not.
+		if rule.Group == "snowflake-destinations" && customer && !strings.Contains(summary, "$labels.destination") {
+			t.Errorf("%s's summary does not name the destination: %q", rule.Alert, summary)
+		}
 		if customer {
 			// The customer docs are relative to their address, which the
 			// console and the provisioner are given.

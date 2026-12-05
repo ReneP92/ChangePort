@@ -11,7 +11,7 @@ global:
   resolve_timeout: 5m
 route:
   receiver: none
-  group_by: [alertname, tenant, cluster, source]
+  group_by: [alertname, tenant, cluster, source, destination]
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h

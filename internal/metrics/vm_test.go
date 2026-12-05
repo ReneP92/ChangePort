@@ -135,6 +135,42 @@ func TestUsageAgainstVictoriaMetrics(t *testing.T) {
 	}
 }
 
+// TestDeliveredAgainstVictoriaMetrics: a sink that restarts mid-window, into
+// a new pod whose counters start again at 0, delivered what both pods
+// counted, and each destination its own.
+func TestDeliveredAgainstVictoriaMetrics(t *testing.T) {
+	midnight := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -2)
+	end := midnight.Add(12 * time.Hour)
+	const step = 30 * time.Second
+	const perStep = 10.0
+	metric := func(instance, destination string) map[string]string {
+		return map[string]string{"__name__": "changeport_sink_rows_merged_total", "instance": instance, "destination": destination, "table": "public.orders"}
+	}
+	// sink-a ran from a day before until 06:00, with 5000 rows merged
+	// already; sink-b from then on, from 0. lake merged in sink-b only.
+	before, after, lake := imported{Metric: metric("sink-a", "warehouse")}, imported{Metric: metric("sink-b", "warehouse")}, imported{Metric: metric("sink-b", "lake")}
+	value := 5000.0
+	for at := midnight.Add(-24 * time.Hour); at.Before(midnight.Add(6 * time.Hour)); at = at.Add(step) {
+		value += perStep
+		before.Values, before.Timestamps = append(before.Values, value), append(before.Timestamps, at.UnixMilli())
+	}
+	for at, v := midnight.Add(6*time.Hour), perStep; !at.After(end); at, v = at.Add(step), v+perStep {
+		after.Values, after.Timestamps = append(after.Values, v), append(after.Timestamps, at.UnixMilli())
+		lake.Values, lake.Timestamps = append(lake.Values, 1), append(lake.Timestamps, at.UnixMilli())
+	}
+	client, tenant := importSeries(t, "delivered-test", before, after, lake)
+
+	got := eventually(t, client, tenant, DeliveredRows, Filter{Window: end.Sub(midnight)}, end, "destination", 2)
+	// 10 rows every 30 seconds for 12 hours, give or take the scrape
+	// between the pods.
+	if want := 12 * 120 * perStep; got["warehouse"] < want-2*perStep || got["warehouse"] > want+2*perStep {
+		t.Errorf("warehouse delivered %.0f rows over the window, want about %.0f", got["warehouse"], want)
+	}
+	if got["lake"] != 1 {
+		t.Errorf("lake delivered %.0f rows, want 1", got["lake"])
+	}
+}
+
 // TestControllerCountsAgainstVictoriaMetrics: with a broker cut off from the
 // others, which keeps reporting the brokers it last knew, the active and
 // fenced brokers are the active controller's counts (hack/chaos-test.sh).

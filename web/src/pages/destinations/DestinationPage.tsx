@@ -34,12 +34,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { aboutDestination } from "@/lib/alerts";
 import { formatAgo } from "@/lib/format";
 import { tableName } from "@/lib/tables";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 import { CustomerArea } from "@/pages/CustomerArea";
+import { AlertsBanner } from "@/pages/alerts/ActiveAlerts";
 import { ChangeTablesDialog } from "@/pages/destinations/ChangeTablesDialog";
 import { DeleteDestinationDialog } from "@/pages/destinations/DeleteDestinationDialog";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
@@ -113,6 +115,7 @@ function DestinationDetails({ admin }: { admin: boolean }) {
       }
     >
       <StatusNote destination={d} />
+      <AlertsBanner about={aboutDestination(d.name)} />
       {settingUp(d) && !deleting && <SetupCard destination={d} admin={admin} />}
       <TablesCard destination={d} options={options.data} admin={manage} />
       <ChecksCard destination={d} admin={manage} />

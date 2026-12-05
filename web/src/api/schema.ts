@@ -1749,6 +1749,8 @@ export interface components {
             clientId?: string;
             /** @description The Postgres source, for a source's alerts */
             source?: string;
+            /** @description The Snowflake destination, for a destination's alerts */
+            destination?: string;
             /** @description Its section in the customer docs, relative to the docs' address, such as alerts.html#a-consumer-group-is-stuck */
             docs?: string;
         };
@@ -1763,6 +1765,8 @@ export interface components {
             sourceBehind: components["schemas"]["SecondsThreshold"];
             sourceRetainedWAL: components["schemas"]["GigabytesThreshold"];
             sourceSlotFilling: components["schemas"]["PercentThreshold"];
+            destinationBehind: components["schemas"]["SecondsThreshold"];
+            destinationStopped: components["schemas"]["SwitchThreshold"];
         };
         GigabytesThreshold: {
             enabled: boolean;
@@ -1786,6 +1790,10 @@ export interface components {
             enabled: boolean;
             /** Format: int64 */
             seconds: number;
+        };
+        /** @description An alert that is only on or off */
+        SwitchThreshold: {
+            enabled: boolean;
         };
         /** @enum {string} */
         ReceiverKind: "slack" | "pagerDuty" | "webhook";
@@ -1919,7 +1927,7 @@ export interface components {
              */
             from?: string;
         };
-        /** @description The data a cluster processed over the last 30 days, in bytes: what producers wrote to its topics and consumers read from them, each byte once, without replication or the platform's own topics; and what its topics store now */
+        /** @description The data a cluster processed over the last 30 days, in bytes: what producers wrote to its topics and consumers read from them, each byte once, without replication or the platform's own topics; what its topics store now; and what its Snowflake destinations delivered */
         Usage: {
             /** Format: int64 */
             bytesIn: number;
@@ -1939,6 +1947,18 @@ export interface components {
              * @description What the topics keep in tiered storage now
              */
             remoteBytes: number;
+            /**
+             * Format: int64
+             * @description Rows of warehouse tables the Snowflake destinations inserted, updated or marked deleted
+             */
+            rowsDelivered: number;
+            /**
+             * Format: int64
+             * @description Bytes of the change messages those rows came from, as their topics hold them
+             */
+            bytesDelivered: number;
+            /** @description The Snowflake destinations that delivered rows, most rows first */
+            destinations: components["schemas"]["DestinationUsage"][];
         };
         UsageDay: {
             /** Format: date */
@@ -1947,6 +1967,17 @@ export interface components {
             bytesIn: number;
             /** Format: int64 */
             bytesOut: number;
+            /** Format: int64 */
+            rowsDelivered: number;
+            /** Format: int64 */
+            bytesDelivered: number;
+        };
+        DestinationUsage: {
+            destination: string;
+            /** Format: int64 */
+            rows: number;
+            /** Format: int64 */
+            bytes: number;
         };
         TopicUsage: {
             topic: string;
@@ -2127,13 +2158,17 @@ export interface components {
             /** Format: date-time */
             time: string;
             /** @enum {string} */
-            kind: "topic.created" | "topic.deleted" | "topic.config" | "topic.partitions" | "acl.added" | "acl.removed" | "group.rebalanced" | "group.moved" | "group.replayed" | "broker.restarted" | "client.throttled" | "client.unthrottled";
+            kind: "topic.created" | "topic.deleted" | "topic.config" | "topic.partitions" | "acl.added" | "acl.removed" | "group.rebalanced" | "group.moved" | "group.replayed" | "broker.restarted" | "client.throttled" | "client.unthrottled" | "table.started" | "table.stopped" | "table.resumed" | "table.resynced" | "destination.paused" | "destination.resumed";
             /** @description What happened, in plain language */
             message: string;
             topic?: string;
             consumerGroup?: string;
             broker?: string;
             clientId?: string;
+            /** @description The Snowflake destination, for a destination's events */
+            destination?: string;
+            /** @description The source table, as schema.name, for the events of a destination's table */
+            table?: string;
             /** @description Who made the change, where Changeport knows it */
             actor?: string;
         };

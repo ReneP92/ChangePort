@@ -20,8 +20,9 @@ spec:
         description: |-
           AlertSettings are a customer's settings of the alerts about their own
           applications: consumer lag, stuck consumers, throttling and errors, and
-          their Postgres sources falling behind or keeping WAL, and where the alerts
-          go besides the console. A customer has at most one, named
+          their Postgres sources falling behind or keeping WAL, and their Snowflake
+          destinations' tables falling behind or stopping, and where the alerts go
+          besides the console. A customer has at most one, named
           alerts, in its namespace; without it the defaults apply.
         properties:
           apiVersion:
@@ -84,6 +85,37 @@ spec:
                     maximum: 86400
                     minimum: 300
                     type: integer
+                type: object
+              destinationBehind:
+                default: {}
+                description: |-
+                  DestinationBehind is the alert on a Snowflake destination's table
+                  that has not caught up with its source for longer than its pace.
+                properties:
+                  enabled:
+                    default: true
+                    description: Enabled turns the alert on.
+                    type: boolean
+                  seconds:
+                    default: 1800
+                    description: |-
+                      Seconds is how much longer than its destination's pace a table may go
+                      without catching up with everything its source sent.
+                    format: int64
+                    maximum: 86400
+                    minimum: 60
+                    type: integer
+                type: object
+              destinationStopped:
+                default: {}
+                description: |-
+                  DestinationStopped is the alert on a Snowflake destination's table
+                  that stopped.
+                properties:
+                  enabled:
+                    default: true
+                    description: Enabled turns the alert on.
+                    type: boolean
                 type: object
               errors:
                 default: {}

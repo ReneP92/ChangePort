@@ -157,7 +157,12 @@ it on its page.
 The console shows, for each table, the rows merged, when its latest
 change was made in Postgres, and how far behind its source it is: how long
 ago it last held every change the source had made. At a pace of every 15
-minutes, a table is up to about 15 minutes behind.
+minutes, a table is up to about 15 minutes behind. An
+[alert](alerts.md#a-destinations-table-is-behind) tells you when a table is
+further behind than its pace and a threshold you set.
+
+The **Usage** page shows the rows your destinations delivered each day, and
+the bytes of the changes they came from.
 
 ## What it costs
 
@@ -183,7 +188,8 @@ once.
 ## When a table stops
 
 A table that cannot land stops, with why and what to do on the
-destination's page. The destination's other tables keep landing.
+destination's page, and an [alert](alerts.md#a-destinations-table-stopped)
+tells you. The destination's other tables keep landing.
 
 Some stops need a [resync](#resyncing-a-table), which admins start from
 the table's message on the destination's page. Until then, such a table

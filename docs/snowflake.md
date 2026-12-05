@@ -224,12 +224,28 @@ drops them. A destination that is deleted leaves them in place.
   destinations and sources, write the destinations' status, and read only
   the destinations' key Secrets, by name. With no destination it would
   read every Secret, so the template renders no sink then.
-- **Metrics:** each destination's tables' rows merged, latest change,
-  last catch-up, whether stopped, and failures by kind, scraped by
-  VictoriaMetrics with the customer's labels
+- **Metrics:** each destination's tables' rows, batches and bytes merged,
+  how long each batch took, latest change, last catch-up, whether stopped,
+  and failures by kind (authentication, account, privileges, a suspended
+  warehouse, a schema change, a change that cannot land, or transient),
+  and each destination's pace, scraped by VictoriaMetrics with the
+  customer's labels
   ([metrics-labels.md](metrics-labels.md#snowflake-destinations)). The
   agent reports the lag of each destination's consumer group, the copy of
   its tables' positions, like any group's.
+- **Alerts** ([alerts.md](alerts.md)): the customer hears when a
+  destination's table is behind its source for longer than its pace and a
+  threshold they set, or stopped; operators when the sink is down, keeps
+  restarting or failing, or a table is two hours later than its pace, each
+  with its section of [runbook.md](runbook.md). The rules are in
+  `deploy/base/alerting/rules/snowflake-destinations.yaml`.
+- **The timeline** ([timeline.md](timeline.md)) shows a destination's
+  tables starting, stopping, resuming and being resynced, and the
+  destination paused and resumed, which the provisioner records from the
+  destination's status.
+- **Usage:** the console's Usage page shows the rows each destination
+  delivered per day, and the bytes of the changes they came from
+  ([console.md](console.md#usage)).
 - **Removing the last destination** removes all of the sink: its
   Deployment, KafkaUser, NetworkPolicy, ServiceAccount, Role and
   RoleBinding. A deleted destination's consumer group keeps its offsets

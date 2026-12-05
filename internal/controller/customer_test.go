@@ -426,6 +426,13 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	if got := threshold("PostgresSourceSlotFilling"); got != 0.5 {
 		t.Errorf("default slot filling threshold = %v, want 0.5", got)
 	}
+	// The Snowflake destinations': one in seconds, one only on or off.
+	if got := threshold("SnowflakeTableBehind"); got != 1800 {
+		t.Errorf("default destination behind threshold = %v, want 1800 seconds", got)
+	}
+	if got := threshold("SnowflakeTableStopped"); got != 1 {
+		t.Errorf("the table stopped alert = %v, want 1 for on", got)
+	}
 
 	settings := &v1alpha1.AlertSettings{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: v1alpha1.AlertSettingsName},
@@ -435,6 +442,7 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	settings.Spec.Throttling.Enabled = false
 	settings.Spec.SourceRetainedWAL.Gigabytes = 2
 	settings.Spec.SourceSlotFilling.Enabled = false
+	settings.Spec.DestinationStopped.Enabled = false
 	if err := c.Create(t.Context(), settings); err != nil {
 		t.Fatal(err)
 	}
@@ -452,6 +460,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	}
 	if alertThreshold.DeleteLabelValues("acme", "PostgresSourceSlotFilling") {
 		t.Error("the slot filling alert is off, but has a threshold")
+	}
+	if alertThreshold.DeleteLabelValues("acme", "SnowflakeTableStopped") {
+		t.Error("the table stopped alert is off, but has a threshold")
 	}
 }
 

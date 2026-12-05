@@ -1112,3 +1112,105 @@ recovers it with these steps:
    `Running`. The connector creates a new slot and streams from now on, and
    the source copies its tables one at a time, as its page shows.
 
+
+## A Snowflake sink is down
+
+Alert: `SnowflakeSinkDown`.
+
+The customer has a destination the sink should land
+(`changeport_destination_lands` is 1), but no pod of the sink has answered
+VictoriaMetrics for 15 minutes. Nothing lands meanwhile; the changes wait in
+Kafka for as long as their topics keep them, after which a table needs a
+resync ([snowflake.md](snowflake.md#resyncing-a-table)).
+
+1. **Find the pod**, and why it does not run:
+
+   ```bash
+   kubectl -n customer-c-7f3k2q get deploy,pods -l app.kubernetes.io/name=changeport-sink
+   kubectl -n customer-c-7f3k2q describe pod -l app.kubernetes.io/name=changeport-sink
+   ```
+
+2. **No pod:** the provisioner renders the sink only while the customer has
+   destinations; its log says why it could not apply the template
+   ([Where to look](#where-to-look)).
+3. **A pod that cannot be scheduled or pull its image:** the events of
+   `describe` say which; the image is in the `changeport/sink` repository
+   of the environment's ECR.
+4. **A pod that starts and dies:** see
+   [A Snowflake sink restarts](#a-snowflake-sink-restarts).
+
+## A Snowflake sink restarts
+
+Alert: `SnowflakeSinkRestarting`.
+
+The sink restarted three times or more in an hour. Each restart begins every
+destination's catch-up again, which lands nothing twice but repeats the
+work, and the tables catch up later.
+
+1. **Read why the last one ended:**
+
+   ```bash
+   kubectl -n customer-c-7f3k2q logs deploy/changeport-sink --previous | tail -50
+   kubectl -n customer-c-7f3k2q get pod -l app.kubernetes.io/name=changeport-sink -o jsonpath='{.items[0].status.containerStatuses[0].lastState}{"\n"}'
+   ```
+
+2. **`OOMKilled`:** two tables catch up at once, each holding a batch of up
+   to 64 MiB of changes, which takes several times that while it loads.
+   Rows of very wide tables or large values take more; raise the sink's
+   memory limit in the template for the customer.
+3. **Its liveness check failed:** the sink reads the destinations every 15
+   seconds, and is unhealthy when it has not for 150, as when it cannot
+   reach the Kubernetes API. Its log says what failed.
+4. **A panic:** the log has the stack; it is a bug to fix in `cmd/sink` or
+   `internal/sink`.
+
+## A Snowflake sink keeps failing
+
+Alert: `SnowflakeSinkFailing`.
+
+For longer than the destination's pace and 30 minutes, at least two
+catch-ups in a row, a table's catch-ups have failed on errors the sink tries
+again, rather than on anything the customer can fix (those stop the tables,
+with what to do in their status, and fire the customer's
+`SnowflakeTableStopped`). `changeport_sink_failures_total` counts them by
+kind, and `changeport_sink_failing_since_timestamp_seconds` says since when.
+
+1. **Read the errors:**
+
+   ```bash
+   kubectl -n customer-c-7f3k2q logs deploy/changeport-sink --since=30m | grep -E 'failed|WARN'
+   ```
+
+2. **Snowflake:** a statement that keeps failing on Snowflake's side, or a
+   lock held by another session. The sink aborts the open transactions of
+   the destination's user when it starts, which a killed sink can leave
+   behind; restarting the sink does that again. Snowflake's status page
+   says whether the region has trouble.
+3. **Kafka or the schema registry:** the topic or the registry does not
+   answer; check the customer's brokers and the registry pod.
+4. **The network:** the sink's NetworkPolicy lets it reach Snowflake on 443
+   and the OCSP responders on 80; a timeout to either shows in the log.
+
+## A Snowflake destination falls behind
+
+Alert: `SnowflakeDestinationFarBehind` (two hours past its pace, for
+operators), `SnowflakeTableBehind` (the customer's threshold).
+
+A table that is not stopped has not caught up with its topic for two hours
+longer than the destination's pace: the sink cannot keep up with its
+changes, or is stuck without failing.
+
+1. **See which table**, and how far behind each is, on the destination's
+   page in the console, or in `changeport_sink_caught_up_timestamp_seconds`.
+2. **Batches that take long:** `changeport_sink_batch_duration_seconds` by
+   table. A suspended or small warehouse, or one busy with the customer's
+   own queries, makes each MERGE slow; the customer can give the
+   destination a larger warehouse. Two tables catch up at once, so one
+   large table can hold the others up while it loads.
+3. **Nothing moves, and nothing fails:** the sink may be stuck on a lock.
+   Restart it, which aborts the open transactions of the destination's
+   user:
+
+   ```bash
+   kubectl -n customer-c-7f3k2q rollout restart deploy/changeport-sink
+   ```

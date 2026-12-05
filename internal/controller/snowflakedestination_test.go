@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/provisioning"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -769,5 +771,33 @@ func TestTheKeyIsInTheStatusBeforeTheChecks(t *testing.T) {
 	d.reconcile(destinationName)
 	if want := d.get(destinationName).Status.PublicKey; len(seen) != 2 || seen[1] != want || seen[0] == want || checks[0] != nil {
 		t.Errorf("the keys as the checks started %q, with checks %+v; want the new key %q, without the old checks", seen, checks, want)
+	}
+}
+
+func TestDestinationSaysWhetherTheSinkShouldLandIt(t *testing.T) {
+	d := newDestinationTest(t, newDestination(), destinationSource())
+	tenant := strings.TrimPrefix(sourcesNamespaceName, provisioning.NamespacePrefix)
+	lands := func() float64 { return testutil.ToFloat64(destinationLands.WithLabelValues(tenant, destinationName)) }
+	d.reconcile(destinationName)
+	d.reconcile(destinationName)
+	if got := lands(); got != 1 {
+		t.Errorf("a checked destination lands %v, want 1", got)
+	}
+
+	destination := d.get(destinationName)
+	destination.Spec.State = v1alpha1.StateStopped
+	d.update(destination)
+	d.reconcile(destinationName)
+	d.reconcile(destinationName)
+	if got := lands(); got != 0 {
+		t.Errorf("a paused destination lands %v, want 0", got)
+	}
+
+	if err := d.client.Delete(t.Context(), d.get(destinationName)); err != nil {
+		t.Fatal(err)
+	}
+	d.reconcile(destinationName)
+	if destinationLands.DeleteLabelValues(tenant, destinationName) {
+		t.Errorf("a deleted destination keeps its series")
 	}
 }
