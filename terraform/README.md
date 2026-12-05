@@ -20,6 +20,7 @@ creates them through the Kubernetes API.
 just tf-fmt tf-validate tf-test
 just tf-plan dev                 # management, dev or prod
 just tf-apply dev                # management and prod need CONFIRM=<account>
+just tf-drift dev                # fails when the account differs from its configuration
 ```
 
 The recipes download the Terraform version that `hack/lib.sh` pins into
@@ -79,7 +80,7 @@ Terraform locks the state with a lock file next to it (`use_lockfile`), so
 there is no DynamoDB table. `just tf-bootstrap <account>` creates the bucket
 with local state and moves the state into it, once per account.
 
-## Plans in CI (`modules/github-oidc`)
+## Plans and applies in CI (`modules/github-oidc`)
 
 GitHub Actions authenticates to AWS with OpenID Connect tokens, whose `sub`
 claim names the repository with its owner's and its own ID, as
@@ -104,6 +105,48 @@ account's job is skipped until it has the repository variable
 `TERRAFORM_TFVARS_<ACCOUNT>`, the contents of its `terraform.tfvars`; dev's
 and prod's also wait for the secret `CLOUDFLARE_PLAN_API_TOKEN`, a token
 that may only read the domain's zone.
+
+Dev and prod are applied from main, never from a laptop once they are up:
+merging is the decision. The `Terraform` workflow
+(`.github/workflows/terraform.yml`) runs on every push to main that changes
+`terraform/`, `hack/terraform.sh` or the Terraform version in `hack/lib.sh`,
+and by hand (Run workflow), as after an account's bootstrap:
+
+1. **dev / Plan** plans dev with its plan role and saves the plan, encrypted
+   with the repository secret `TERRAFORM_PLAN_KEY`, as the run's artifact:
+   artifacts of a public repository are public, and a plan holds the
+   account's state.
+2. **dev / Apply** applies exactly that plan, in the GitHub environment
+   `dev`, with the role `changeport-dev-terraform-apply`. Terraform refuses
+   a plan whose state changed since it was made.
+3. **prod / Plan** and **prod / Apply** do the same for prod once dev has
+   applied. The environment `prod` waits for an approval, given on the run
+   after reading prod's plan in its summary.
+
+A plan that changes nothing has no apply job, and so asks for no approval.
+The applies print only the addresses of what changes, as the plans do. One
+run applies at a time, to completion; a newer push waiting behind it
+replaces an older one still waiting, as it applies everything the older one
+would. A run that waits for prod's approval holds up the next ones, so
+approve or reject it soon; its saved plan is kept for 30 days.
+
+Each apply role has `AdministratorAccess`, as Terraform creates and changes
+anything in the account, including IAM roles; what limits it is that only
+jobs in its account's GitHub environment may assume it
+(`repo:ReneP92@40995280/ChangePort@1412834684:environment:<account>`), and
+both environments deploy from `main` only. No pull request, other branch or
+fork can. The role trusts any job on `main` that names the environment, not
+this workflow alone, so no workflow that runs on someone else's input with
+`main` as its ref, such as on `pull_request_target`, `issue_comment` or
+`workflow_run`, may name `dev` or `prod`. The management account has no apply role and stays on a laptop,
+as do each account's bootstrap: no CI role may change the Organization.
+
+Every night the workflow also plans each account, management too, with its
+plan role (`just tf-drift <account>`), and fails when one differs from
+main: a change made by hand, or a push whose apply failed. GitHub emails a
+failed scheduled run to whoever last changed its schedule in the workflow.
+It also fails while main is ahead of an account: during an apply, or while
+prod waits for its approval; run it again once they are done.
 
 ## Setting up the accounts
 
@@ -139,9 +182,10 @@ the Organization and single sign-on before it can sign in.
    management, delete the dev account's root user credentials. Prod was
    created without any.
 6. **dev and prod.** Fill in each `terraform.tfvars` and create the state
-   buckets and plan roles. Applying the rest, with a Cloudflare token
+   buckets and CI's roles. Applying the rest, with a Cloudflare token
    ([Domain and DNS](#domain-and-dns-modulesdomain-moduleskafka-zone)),
-   brings up the environments (#28, #31).
+   brings up the environments (#28, #31); once step 7 is done, the
+   `Terraform` workflow applies them from main instead.
 
    ```bash
    just tf-bootstrap dev
@@ -156,8 +200,17 @@ the Organization and single sign-on before it can sign in.
      gh variable set "TERRAFORM_PLAN_ROLE_ARN_$key" --body "$(terraform -chdir=terraform/environments/$account output -raw terraform_plan_role_arn)"
      gh secret set "TERRAFORM_TFVARS_$key" <"terraform/environments/$account/terraform.tfvars"
    done
+   for account in dev prod; do
+     gh variable set TERRAFORM_APPLY_ROLE_ARN --env "$account" --body "$(terraform -chdir=terraform/environments/$account output -raw terraform_apply_role_arn)"
+   done
    gh secret set CLOUDFLARE_PLAN_API_TOKEN   # the read-only token, pasted when asked
    ```
+
+   The environments `dev` and `prod` deploy from `main` only, `prod` with a
+   required reviewer, and each holds the secret `CLOUDFLARE_API_TOKEN`
+   ([Cloudflare tokens](#cloudflare-tokens)). The repository secret
+   `TERRAFORM_PLAN_KEY` encrypts the saved plans; nobody needs to know it,
+   so a random one does: `openssl rand -base64 32 | gh secret set TERRAFORM_PLAN_KEY`.
 
 ## Domain and DNS (`modules/domain`, `modules/kafka-zone`)
 
@@ -230,7 +283,7 @@ Tokens, create two custom tokens, each for the zone `changeport.app` only:
   manager for `just tf-plan` and `just tf-apply` on a laptop, passed in
   per command and never written to a file, and as the environment secret
   `CLOUDFLARE_API_TOKEN` of the GitHub environments `dev` and `prod`, for
-  the apply workflow (#212). Both environments deploy from `main` only, and
+  the `Terraform` workflow. Both environments deploy from `main` only, and
   `prod` waits for an approval, so no branch, pull request or fork reaches
   the token;
 - one with **Zone: Read** and **DNS: Read**, for the plans in CI, as the

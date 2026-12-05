@@ -61,6 +61,54 @@ run "reads_only_what_terraform_needs" {
   }
 }
 
+# The management account is applied from a laptop only.
+run "no_apply_role_without_an_environment" {
+  command = apply
+
+  assert {
+    condition     = length(aws_iam_role.apply) == 0 && output.apply_role_arn == null
+    error_message = "Without a GitHub environment there is no apply role."
+  }
+}
+
+run "only_the_environment_applies" {
+  command = apply
+
+  variables {
+    github_environment = "dev"
+  }
+
+  assert {
+    condition     = aws_iam_role.apply[0].name == "changeport-test-terraform-apply"
+    error_message = "The apply role is named after the account."
+  }
+  assert {
+    condition = jsondecode(aws_iam_role.apply[0].assume_role_policy).Statement[0].Condition.StringEquals == {
+      "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+      "token.actions.githubusercontent.com:sub" = "repo:ReneP92@40995280/ChangePort@1412834684:environment:dev"
+    }
+    error_message = "Only jobs in the dev environment of the repository may assume the apply role: no pull request or branch."
+  }
+  assert {
+    condition     = aws_iam_role_policy_attachment.apply_administrator[0].policy_arn == "arn:aws:iam::aws:policy/AdministratorAccess"
+    error_message = "The apply role may change anything Terraform manages."
+  }
+  assert {
+    condition     = aws_iam_role.apply[0].max_session_duration == 5400
+    error_message = "An apply job's session lasts as long as the job may."
+  }
+}
+
+run "environments_with_other_characters_are_refused" {
+  command = plan
+
+  variables {
+    github_environment = "dev:ref:refs/heads/*"
+  }
+
+  expect_failures = [var.github_environment]
+}
+
 # The plain owner/name is not what this repository's tokens carry, so a role
 # trusting it could never be assumed.
 run "subjects_without_ids_are_refused" {

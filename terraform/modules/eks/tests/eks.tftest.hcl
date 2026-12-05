@@ -54,6 +54,7 @@ variables {
   subnet_ids                    = ["subnet-a", "subnet-b", "subnet-c"]
   api_allowed_cidrs             = ["198.51.100.0/24"]
   administrator_permission_sets = ["AdministratorAccess"]
+  kms_key_administrators        = ["arn:aws:iam::123456789012:role/changeport-test-terraform-apply"]
   deletion_protection           = false
 }
 
@@ -125,6 +126,17 @@ run "open_api_is_refused" {
   }
 
   expect_failures = [var.api_allowed_cidrs]
+}
+
+# The key policy would name whoever planned, such as CI's read-only plan role.
+run "keys_without_administrators_are_refused" {
+  command = plan
+
+  variables {
+    kms_key_administrators = []
+  }
+
+  expect_failures = [var.kms_key_administrators]
 }
 
 run "two_zones_are_refused" {

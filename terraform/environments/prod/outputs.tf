@@ -48,6 +48,11 @@ output "terraform_plan_role_arn" {
   value       = module.github_oidc.plan_role_arn
 }
 
+output "terraform_apply_role_arn" {
+  description = "The role the Terraform workflow applies this account with: set it as the TERRAFORM_APPLY_ROLE_ARN variable of the GitHub environment prod."
+  value       = module.github_oidc.apply_role_arn
+}
+
 output "site_publishing" {
   description = "What the site workflow needs: set each as the repository variable of its name on GitHub (terraform/README.md)."
   value = {

@@ -41,6 +41,8 @@ module "github_oidc" {
   name                      = local.name
   github_repository_subject = local.github_repository_subject
   state_bucket_arn          = module.state_backend.bucket_arn
+  # The Terraform workflow applies this account from main (terraform/README.md).
+  github_environment = "prod"
 }
 
 module "vpc" {
@@ -81,6 +83,7 @@ module "eks" {
   api_allowed_cidrs             = var.api_allowed_cidrs
   administrator_permission_sets = var.administrator_permission_sets
   kafka_dns_zone_ids            = [module.kafka_zone.zone_id]
+  kms_key_administrators        = [module.github_oidc.apply_role_arn]
 
   # The customers' clusters run here.
   deletion_protection = true

@@ -1,0 +1,106 @@
+# Applies dev's and then prod's Terraform from main, so that merging is the
+# decision and the accounts follow main (terraform/README.md, Plans and
+# applies in CI): on every push to main that can change what Terraform
+# does, and by hand, as after an account's bootstrap. Each account is
+# planned and its saved plan applied (terraform-account.yml); prod is
+# planned once dev has applied, and waits for an approval of its
+# environment. The management account and each account's bootstrap stay on
+# a laptop: no CI role may change the Organization.
+#
+# Every night it also plans each account, management too, and fails when one
+# differs from main, which GitHub tells whoever last changed the schedule.
+#
+# Until an account is bootstrapped and its roles and inputs are set, its jobs
+# skip, as CI's plan jobs do.
+name: Terraform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - terraform/**
+      - hack/terraform.sh
+      # The Terraform version it pins.
+      - hack/lib.sh
+      - .github/workflows/terraform.yml
+      - .github/workflows/terraform-account.yml
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+# One apply at a time, each to completion: cancelling one would leave its
+# lock and a half-applied account. A newer push waiting behind it replaces
+# an older one still waiting, as it applies everything the older one would.
+# Drift checks only read, and runs started by hand on another branch apply
+# nothing, so they never hold up or replace an apply.
+concurrency:
+  group: terraform-${{ github.event_name == 'schedule' && 'drift' || github.ref == 'refs/heads/main' && 'apply' || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dev:
+    name: dev
+    if: github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/terraform-account.yml
+    with:
+      account: dev
+    secrets: inherit
+
+  prod:
+    name: prod
+    needs: dev
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/terraform-account.yml
+    with:
+      account: prod
+    secrets: inherit
+
+  drift:
+    name: Drift
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        account: [management, dev, prod]
+    env:
+      # Names of variables and secrets match whatever their case.
+      ROLE_ARN: ${{ vars[format('TERRAFORM_PLAN_ROLE_ARN_{0}', matrix.account)] }}
+      TFVARS: ${{ secrets[format('TERRAFORM_TFVARS_{0}', matrix.account)] }}
+      CLOUDFLARE_API_TOKEN: ${{ matrix.account != 'management' && secrets.CLOUDFLARE_PLAN_API_TOKEN || '' }}
+      ACCOUNT: ${{ matrix.account }}
+    steps:
+      - id: ready
+        name: Check for the role and inputs
+        run: |
+          if [[ -z $ROLE_ARN || -z $TFVARS || ($ACCOUNT != management && -z $CLOUDFLARE_API_TOKEN) ]]; then
+            echo "::notice::No plan role, inputs or Cloudflare token for $ACCOUNT; skipped."
+            echo "ready=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.ready.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.ready.outputs.ready == 'true'
+        uses: ./.github/actions/setup-just
+      - if: steps.ready.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: us-east-1
+      - if: steps.ready.outputs.ready == 'true'
+        run: printf '%s\n' "$TFVARS" >"terraform/environments/$ACCOUNT/terraform.tfvars"
+      - if: steps.ready.outputs.ready == 'true'
+        run: just tf-drift "$ACCOUNT"

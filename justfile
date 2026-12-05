@@ -404,7 +404,7 @@ tf-test:
       terraform -chdir="$module" test
     done
 
-# Create an AWS account's Terraform state bucket and CI's plan role, and move the state into the bucket, once: management, dev or prod (management and prod need CONFIRM=<account>)
+# Create an AWS account's Terraform state bucket and CI's roles, and move the state into the bucket, once: management, dev or prod (management and prod need CONFIRM=<account>)
 [group('Terraform')]
 tf-bootstrap account:
     hack/terraform.sh bootstrap {{ account }}
@@ -418,6 +418,11 @@ tf-plan account:
 [group('Terraform')]
 tf-apply account:
     hack/terraform.sh apply {{ account }}
+
+# Fail when an AWS account differs from its Terraform: management, dev or prod
+[group('Terraform')]
+tf-drift account:
+    hack/terraform.sh drift {{ account }}
 
 # Remove build output and downloaded tools
 [group('Housekeeping')]
