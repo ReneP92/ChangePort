@@ -38,6 +38,16 @@ variable "administrator_permission_sets" {
   type        = list(string)
 }
 
+variable "kms_key_administrators" {
+  description = "ARNs of the IAM roles the key policy of the cluster's encryption key names as its administrators: the account's Terraform apply role (terraform/modules/github-oidc)."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.kms_key_administrators) > 0 && alltrue([for arn in var.kms_key_administrators : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/", arn))])
+    error_message = "Name at least one IAM role: without any, the key policy would name whoever planned."
+  }
+}
+
 variable "kafka_dns_zone_ids" {
   description = "Route 53 hosted zone IDs of the kafka.* zones the customers' Kafka names live in, which external-dns and cert-manager may change (terraform/modules/kafka-zone). Without zones, neither role exists."
   type        = list(string)

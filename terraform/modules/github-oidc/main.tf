@@ -1,7 +1,8 @@
 # GitHub Actions in this account: the OpenID Connect provider that lets
-# workflows assume roles without an access key, and the role CI plans the
-# account's Terraform with. Other roles for GitHub Actions, such as the image
-# push role in terraform/modules/ecr, trust the same provider.
+# workflows assume roles without an access key, the role CI plans the
+# account's Terraform with and, given a GitHub environment, the role the
+# Terraform workflow applies it with. Other roles for GitHub Actions, such as
+# the image push role in terraform/modules/ecr, trust the same provider.
 
 data "aws_partition" "current" {}
 
@@ -95,4 +96,42 @@ locals {
       },
     ]
   }
+}
+
+# Applies change anything Terraform manages, which takes administrator
+# access: what limits the role is who may assume it. Only jobs in the GitHub
+# environment of the account may, and the environment deploys from main only
+# (terraform/README.md), so no pull request, other branch or fork reaches
+# it. Jobs in an environment carry it in their sub claim, rather than the
+# branch or the event.
+resource "aws_iam_role" "apply" {
+  count = var.github_environment == null ? 0 : 1
+
+  name        = "${var.name}-terraform-apply"
+  description = "Applies this account's Terraform from the GitHub environment ${var.github_environment}"
+  # As long as the apply job may run (.github/workflows/terraform-account.yml),
+  # which creating an EKS cluster can take most of.
+  max_session_duration = 5400
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository_subject}:environment:${var.github_environment}"
+        }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "apply_administrator" {
+  count = var.github_environment == null ? 0 : 1
+
+  role       = aws_iam_role.apply[0].name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AdministratorAccess"
 }
