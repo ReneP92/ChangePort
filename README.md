@@ -403,6 +403,10 @@ cp .env.sample .env  # then fill it in
 just console-config
 ```
 
+The consoles on EKS take theirs the same way, with `just console-config dev`
+and `CONFIRM=prod just console-config prod`
+([terraform/README.md](terraform/README.md#console-modulesconsole)).
+
 In the Clerk dashboard (Organizations, Settings), in every instance:
 
 - Turn off **Allow user-created organizations**: organizations are

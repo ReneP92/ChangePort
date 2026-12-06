@@ -1,0 +1,10 @@
+# How the console is reached on EKS: its Ingress, which Auto Mode serves with
+# a load balancer of its own. Both EKS overlays include it and name the
+# console's address.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+labels:
+  - pairs:
+      changeport.io/platform: console
+resources:
+  - ingress.yaml

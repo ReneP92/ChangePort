@@ -54,9 +54,23 @@ func TestEKSImagesComponentIsCurrent(t *testing.T) {
 
 func TestEKSImagesComponent(t *testing.T) {
 	got := string(EKSImagesComponent(EKSImages{Provisioner: testRegistry + "/changeport/provisioner@" + testDigest}))
-	want := "images:\n  - name: changeport/provisioner\n    newName: " + testRegistry + "/changeport/provisioner\n    digest: " + testDigest + "\n"
+	want := "images:\n  - name: changeport/provisioner\n    newName: " + testRegistry + "/changeport/provisioner\n    digest: " + testDigest + "\n" +
+		"patches:\n  - target:\n      kind: Deployment\n      name: changeport-console\n    patch: |-\n      - op: replace\n        path: /spec/replicas\n        value: 0\n"
 	if !strings.HasSuffix(got, want) {
 		t.Errorf("EKSImagesComponent() =\n%s\nwant it to end with\n%s", got, want)
+	}
+	if strings.Contains(got, "name: changeport-provisioner") {
+		t.Errorf("EKSImagesComponent() stops the provisioner, whose image is published:\n%s", got)
+	}
+}
+
+func TestEKSImagesComponentWithEveryImagePublished(t *testing.T) {
+	got := string(EKSImagesComponent(EKSImages{
+		Provisioner: testRegistry + "/changeport/provisioner@" + testDigest,
+		Console:     testRegistry + "/changeport/console@" + testDigest,
+	}))
+	if strings.Contains(got, "patches:") {
+		t.Errorf("EKSImagesComponent() stops a component whose image is published:\n%s", got)
 	}
 }
 

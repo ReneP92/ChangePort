@@ -1,0 +1,52 @@
+# Stands in on kind for the CRDs EKS Auto Mode installs, so that
+# hack/platform-check.sh can dry-run the EKS overlays there. It has the
+# fields the overlays set, as Auto Mode documents them, and refuses others,
+# so a misspelt field fails the check; EKS itself has the real ones.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: ingressclassparams.eks.amazonaws.com
+spec:
+  group: eks.amazonaws.com
+  names:
+    kind: IngressClassParams
+    listKind: IngressClassParamsList
+    plural: ingressclassparams
+    singular: ingressclassparams
+  scope: Cluster
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                scheme:
+                  type: string
+                  enum: [internal, internet-facing]
+                targetType:
+                  type: string
+                  enum: [instance, ip]
+                loadBalancerName:
+                  type: string
+                  maxLength: 32
+                certificateARNs:
+                  type: array
+                  items:
+                    type: string
+                sslPolicy:
+                  type: string
+                tags:
+                  type: array
+                  items:
+                    type: object
+                    required: [key, value]
+                    properties:
+                      key:
+                        type: string
+                      value:
+                        type: string

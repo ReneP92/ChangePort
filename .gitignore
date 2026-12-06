@@ -16,6 +16,8 @@
 
 # The kind overlay with the locally built images, written by hack/lib.sh
 /deploy/overlays/kind-local/
+# An EKS overlay with Terraform's outputs, while hack/platform-apply.sh applies it
+/deploy/overlays/.platform-apply.*/
 
 # What hack/diagnostics.sh and failed CDC tests keep for CI to upload
 /diagnostics/

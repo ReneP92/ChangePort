@@ -1,0 +1,60 @@
+# The console's load balancer, which EKS Auto Mode creates for this Ingress:
+# an internet-facing ALB that holds the console's ACM certificate and sends
+# HTTPS for the console's address to its pods. Terraform makes the
+# certificate and points the address at the load balancer, which it finds by
+# its changeport.io/endpoint tag (terraform/modules/console). The overlays
+# set the address and the load balancer's name; hack/platform-apply.sh sets
+# the certificate, from Terraform.
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: changeport-console
+spec:
+  scheme: internet-facing
+  # The console's Service is a ClusterIP one: the load balancer sends to its
+  # pods' addresses.
+  targetType: ip
+  loadBalancerName: ""
+  certificateARNs: []
+  # TLS 1.2 and 1.3 only.
+  sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+  tags:
+    - key: changeport.io/endpoint
+      value: console
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: changeport-console
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: changeport-console
+---
+# HTTPS only: browsers never ask a .app name for plain HTTP, as the whole
+# top-level domain is on their HSTS preload list. A request for another
+# host, such as the load balancer's own name, gets a 404 from the load
+# balancer.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: changeport-console
+  namespace: changeport
+  annotations:
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
+spec:
+  ingressClassName: changeport-console
+  rules:
+    - host: ""
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: changeport-console
+                port:
+                  name: http

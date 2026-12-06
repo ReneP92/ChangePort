@@ -42,3 +42,13 @@ output "terraform_apply_role_arn" {
   description = "The role the Terraform workflow applies this account with: set it as the TERRAFORM_APPLY_ROLE_ARN variable of the GitHub environment dev."
   value       = module.github_oidc.apply_role_arn
 }
+
+output "console_certificate_arn" {
+  description = "The console's certificate, which hack/platform-apply.sh gives its Ingress."
+  value       = module.console.certificate_arn
+}
+
+output "console_load_balancer" {
+  description = "The console's load balancer, which its record points at; null until hack/platform-apply.sh dev has created it and Terraform has been applied again."
+  value       = module.console.load_balancer
+}

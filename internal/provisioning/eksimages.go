@@ -79,34 +79,51 @@ var eksImages = func() EKSImages {
 
 // EKSImagesComponent renders the kustomize Component that sets the platform
 // components' images in the EKS overlays (deploy/components/eks-images), with
-// the images that have been published.
+// the images that have been published. A component whose image has not been
+// published runs no pods, as its local image is nowhere to pull from, until
+// the publishing pull request names its image.
 func EKSImagesComponent(images EKSImages) []byte {
 	var b strings.Builder
 	b.WriteString(`# Written by go run ./cmd/eksimages from internal/provisioning/eks-images.json:
 # the platform components' images in ECR, by digest, as
-# .github/workflows/publish-images.yml last published them from main. Both EKS
-# overlays include it. Change the images with the command rather than here.
+# .github/workflows/publish-images.yml last published them from main, and no
+# pods for a component whose image has not been published. Both EKS overlays
+# include it. Change the images with the command rather than here.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 `)
-	var entries []string
-	for _, c := range []struct{ name, image string }{
-		{"changeport/provisioner", images.Provisioner},
-		{"changeport/console", images.Console},
+	var published, unpublished []string
+	for _, c := range []struct{ name, deployment, image string }{
+		{"changeport/provisioner", "changeport-provisioner", images.Provisioner},
+		{"changeport/console", "changeport-console", images.Console},
 	} {
 		if c.image == "" {
+			unpublished = append(unpublished, fmt.Sprintf(`  - target:
+      kind: Deployment
+      name: %s
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
+`, c.deployment))
 			continue
 		}
 		name, digest, _ := strings.Cut(c.image, "@")
-		entries = append(entries, fmt.Sprintf("  - name: %s\n    newName: %s\n    digest: %s\n", c.name, name, digest))
+		published = append(published, fmt.Sprintf("  - name: %s\n    newName: %s\n    digest: %s\n", c.name, name, digest))
 	}
-	if len(entries) == 0 {
+	if len(published) == 0 {
 		b.WriteString("images: []\n")
-		return []byte(b.String())
+	} else {
+		b.WriteString("images:\n")
+		for _, entry := range published {
+			b.WriteString(entry)
+		}
 	}
-	b.WriteString("images:\n")
-	for _, entry := range entries {
-		b.WriteString(entry)
+	if len(unpublished) > 0 {
+		b.WriteString("patches:\n")
+		for _, entry := range unpublished {
+			b.WriteString(entry)
+		}
 	}
 	return []byte(b.String())
 }

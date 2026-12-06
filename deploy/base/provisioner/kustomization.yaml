@@ -4,8 +4,9 @@
 # with deletion protection. The CRDs of Customers, PostgresSources,
 # SnowflakeDestinations, AlertSettings and TrialRequests are written by
 # just generate from api/v1alpha1. Overlays choose the platform
-# (-platform); on EKS, the controller will also need an IAM role through
-# EKS Pod Identity for the brokers' Pod Identity associations (#58).
+# (-platform); on EKS, the controller makes the brokers' Pod Identity
+# associations with a role of its own, through EKS Pod Identity
+# (terraform/modules/iam).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:

@@ -62,3 +62,13 @@ output "site_publishing" {
     SITE_PUBLISH_ROLE_ARN = module.static_site.publish_role_arn
   }
 }
+
+output "console_certificate_arn" {
+  description = "The console's certificate, which hack/platform-apply.sh gives its Ingress."
+  value       = module.console.certificate_arn
+}
+
+output "console_load_balancer" {
+  description = "The console's load balancer, which its record points at; null until hack/platform-apply.sh prod has created it and Terraform has been applied again."
+  value       = module.console.load_balancer
+}

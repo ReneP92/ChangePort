@@ -32,3 +32,9 @@ variable "administrator_permission_sets" {
   type        = list(string)
   default     = ["AdministratorAccess"]
 }
+
+variable "clerk_records" {
+  description = "The CNAME records of Clerk's production instance, by name under the domain, as its dashboard's Domains page lists them (terraform/README.md, Console)."
+  type        = map(string)
+  default     = {}
+}
