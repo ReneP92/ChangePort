@@ -285,6 +285,12 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   // leads to the table's row on the destination's page.
   await page.goto("/");
   const pipelines = main.getByRole("list", { name: "Pipelines" });
+  await expect(pipelines).toBeVisible({ timeout: 30_000 });
+  // Other tests' sources of the customer may push it past the first few.
+  const more = main.getByRole("button", { name: /^Show all \d+ pipelines$/ });
+  if (await more.isVisible()) {
+    await more.click();
+  }
   const pipeline = pipelines.getByRole("listitem").filter({
     hasText: "orders table to ORDERS in Snowflake",
   });
@@ -295,9 +301,9 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   const map = main.getByRole("group", { name: "Topology map" });
   const boxes = await Promise.all(
     [
-      map.getByRole("link", { name: /^orders\b/ }),
-      map.getByRole("link", { name: new RegExp(`^${source}\\.public\\.orders`) }),
-      map.getByRole("link", { name: new RegExp(`^ORDERS${destination}`) }),
+      map.getByTitle(new RegExp(`^orders table of Postgres source ${source}:`)),
+      map.locator(`a[href$="/topics/${source}.public.orders"]`),
+      map.locator(`a[href$="/destinations/${destination}#table-public.orders"]`),
     ].map(async (node) => {
       await expect(node).toBeVisible();
       return node.boundingBox();

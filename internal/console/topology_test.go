@@ -199,6 +199,9 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
 	// Delivers orders only, to another schema.
 	reports := destination("reports", 3600, "", v1alpha1.DestinationTableStatus{Schema: "public", Name: "orders", State: v1alpha1.TableMerging, WarehouseTable: "ORDERS"})
 	reports.Spec.Tables = tables[:1]
+	// Loading orders for two hours without catching up once.
+	late := destination("late", 60, "", v1alpha1.DestinationTableStatus{Schema: "public", Name: "orders", State: v1alpha1.TableLoading})
+	late.Spec.Tables = tables[:1]
 
 	thresholds := v1alpha1.DefaultAlertSettings
 	thresholds.SourceBehind.Seconds = 600
@@ -206,7 +209,7 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
 	ago := func(d time.Duration) float64 { return float64(now.Add(-d).Unix()) }
 	got := buildPipelines(pipelineInputs{
 		sources:      []v1alpha1.PostgresSource{shop, paused, fresh, gone},
-		destinations: []v1alpha1.SnowflakeDestination{lake, archive, reports},
+		destinations: []v1alpha1.SnowflakeDestination{lake, archive, reports, late},
 		thresholds:   thresholds,
 		values: map[metrics.Query][]metrics.Series{
 			metrics.MessagesIn:   {series(12, "topic", "shop.public.orders"), series(3, "topic", "crm.public.orders")},
@@ -218,6 +221,13 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
 				series(ago(3*time.Hour), "destination", "archive", "table", "public.orders"),
 				// Past its pace of an hour and 30 minutes more.
 				series(ago(91*time.Minute), "destination", "reports", "table", "public.orders"),
+				// Of an earlier destination of the name.
+				series(ago(48*time.Hour), "destination", "archive", "table", "public.customers"),
+			},
+			metrics.SinkLandingSince: {
+				series(ago(2*time.Hour), "destination", "late", "table", "public.orders"),
+				// It has caught up since.
+				series(ago(5*time.Hour), "destination", "lake", "table", "public.orders"),
 				// Of an earlier destination of the name.
 				series(ago(48*time.Hour), "destination", "archive", "table", "public.customers"),
 			},
@@ -334,6 +344,16 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
         "paused": false,
         "rowsPerSecond": 0,
         "state": "Merging"
+      },
+      {
+        "behind": true,
+        "bytesPerSecond": 0,
+        "destination": "late",
+        "intervalSeconds": 60,
+        "name": "ORDERS",
+        "paused": false,
+        "rowsPerSecond": 0,
+        "state": "Loading"
       }
     ]
   }

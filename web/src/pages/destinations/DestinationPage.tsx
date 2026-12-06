@@ -186,9 +186,7 @@ function TablesCard({
   const { hash } = useLocation();
   useEffect(() => {
     if (hash) {
-      document
-        .getElementById(decodeURIComponent(hash.slice(1)))
-        ?.scrollIntoView({ block: "center" });
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: "center" });
     }
   }, [hash]);
   return (

@@ -99,10 +99,10 @@ export function TopologyCard() {
           <h2>Data flow</h2>
         </CardTitle>
         <CardDescription>
-          What writes each topic and what reads it, over the last 5 minutes: producers and the
-          tables of your Postgres sources, consumer groups and the warehouse tables of your
-          Snowflake destinations. Producers show once they report their own metrics, as clients of
-          Kafka 3.7 and newer do.
+          What writes each topic and what reads it: producers and the tables of your Postgres
+          sources, consumer groups and the warehouse tables of your Snowflake destinations, with the
+          traffic of the last 5 minutes. Producers show once they report their own metrics, as
+          clients of Kafka 3.7 and newer do.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
@@ -112,7 +112,7 @@ export function TopologyCard() {
           <PipelineList pipelines={topology.data.pipelines} />
         )}
         <div ref={box} className="relative -mx-1 overflow-x-auto px-1">
-          {layout && layout.nodes.length === 0 && (
+          {layout && layout.nodes.length === 0 && topology.data?.pipelines.length === 0 && (
             <p className="text-muted-foreground">
               Nothing flows yet. Once clients produce and consume, they show here.{" "}
               <Link

@@ -81,7 +81,7 @@ func (s *Server) GetTopology(ctx context.Context, _ api.GetTopologyRequestObject
 		metrics.BytesIn, metrics.BytesOut, metrics.ProducerBytes, metrics.ConsumerBytes, metrics.LagSeconds, metrics.LagMessages, metrics.LagCapped,
 	}
 	if len(sourceList) > 0 {
-		queries = append(queries, metrics.MessagesIn, metrics.SourceBehind, metrics.SinkCaughtUp)
+		queries = append(queries, metrics.MessagesIn, metrics.SourceBehind, metrics.SinkCaughtUp, metrics.SinkLandingSince)
 	}
 	for _, q := range queries {
 		if values[q], err = s.metrics.Instant(ctx, customer.Name, q, metrics.Filter{}, now); err != nil {
@@ -335,12 +335,16 @@ func buildPipelines(in pipelineInputs) []api.TopologyPipeline {
 	for _, series := range in.values[metrics.SourceBehind] {
 		sourceBehind[series.Labels["source"]] = value(series)
 	}
-	caughtUp := map[string]time.Time{}
-	for _, series := range in.values[metrics.SinkCaughtUp] {
-		if seconds := value(series); seconds > 0 {
-			caughtUp[series.Labels["destination"]+"/"+series.Labels["table"]] = time.Unix(0, int64(seconds*1e9))
+	timestamps := func(q metrics.Query) map[string]time.Time {
+		out := map[string]time.Time{}
+		for _, series := range in.values[q] {
+			if seconds := value(series); seconds > 0 {
+				out[series.Labels["destination"]+"/"+series.Labels["table"]] = time.Unix(0, int64(seconds*1e9))
+			}
 		}
+		return out
 	}
+	since := sinkTimes{caughtUp: timestamps(metrics.SinkCaughtUp), landing: timestamps(metrics.SinkLandingSince)}
 
 	out := []api.TopologyPipeline{}
 	for i := range in.sources {
@@ -368,7 +372,7 @@ func buildPipelines(in pipelineInputs) []api.TopologyPipeline {
 				pipeline.SourceBehind = seconds > float64(in.thresholds.SourceBehind.Seconds)
 			}
 			for j := range in.destinations {
-				if warehouse, ok := warehouseTable(&in.destinations[j], source.Name, table, in, caughtUp); ok {
+				if warehouse, ok := warehouseTable(&in.destinations[j], source.Name, table, in, since); ok {
 					pipeline.WarehouseTables = append(pipeline.WarehouseTables, warehouse)
 				}
 			}
@@ -381,12 +385,17 @@ func buildPipelines(in pipelineInputs) []api.TopologyPipeline {
 	return out
 }
 
+// sinkTimes are when each destination's table last caught up, and when the
+// sink began landing it, by destination and table.
+type sinkTimes struct{ caughtUp, landing map[string]time.Time }
+
 // warehouseTable is the destination's table of a source's table, if the
 // destination delivers it. A table is behind once it has not caught up for
-// longer than its destination's pace and the customer's threshold, as its
-// alert has it; a paused destination's or a stopped table's is not, as
-// each says so itself.
-func warehouseTable(destination *v1alpha1.SnowflakeDestination, source string, table cdc.Table, in pipelineInputs, caughtUp map[string]time.Time) (api.TopologyWarehouseTable, bool) {
+// longer than its destination's pace and the customer's threshold, counted
+// from when the sink began landing it until it first catches up, as its
+// alert has it; a paused destination's or a stopped or refused table's is
+// not, as each says so itself.
+func warehouseTable(destination *v1alpha1.SnowflakeDestination, source string, table cdc.Table, in pipelineInputs, since sinkTimes) (api.TopologyWarehouseTable, bool) {
 	spec := v1alpha1.PostgresTable{Schema: table.Schema, Name: table.Name}
 	if destination.DeletionTimestamp != nil || destination.Spec.Source != source || !slices.Contains(destination.Spec.Tables, spec) {
 		return api.TopologyWarehouseTable{}, false
@@ -409,12 +418,18 @@ func warehouseTable(destination *v1alpha1.SnowflakeDestination, source string, t
 		}
 	}
 	// What an earlier destination of the name reported is not this one's.
-	if at, ok := caughtUp[key]; ok && !at.Before(destination.CreationTimestamp.Time) {
-		seconds := max(0, in.now.Sub(at).Seconds())
-		out.BehindSeconds = ptr.To(float32(seconds))
-		out.Behind = !out.Paused && out.State != api.TopologyWarehouseTableState(v1alpha1.TableStopped) &&
-			out.State != api.TopologyWarehouseTableState(v1alpha1.TableRefused) &&
-			seconds > float64(interval)+float64(in.thresholds.DestinationBehind.Seconds)
+	current := func(times map[string]time.Time) (time.Time, bool) {
+		at, ok := times[key]
+		return at, ok && !at.Before(destination.CreationTimestamp.Time)
 	}
+	from, ok := current(since.caughtUp)
+	if ok {
+		out.BehindSeconds = ptr.To(float32(max(0, in.now.Sub(from).Seconds())))
+	} else {
+		from, ok = current(since.landing)
+	}
+	out.Behind = ok && !out.Paused && out.State != api.TopologyWarehouseTableState(v1alpha1.TableStopped) &&
+		out.State != api.TopologyWarehouseTableState(v1alpha1.TableRefused) &&
+		in.now.Sub(from).Seconds() > float64(interval)+float64(in.thresholds.DestinationBehind.Seconds)
 	return out, true
 }

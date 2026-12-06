@@ -156,7 +156,9 @@ describe("layoutTopology", () => {
       bytesPerSecond: 4000,
     };
     const ordersWarehouse = { ...base, name: "ORDERS", behindSeconds: 4 };
-    const orders = pipeline("orders", { warehouseTables: [ordersWarehouse] });
+    // Delivered twice, the second on a row of its own.
+    const reportsWarehouse = { ...base, destination: "reports", name: "ORDERS" };
+    const orders = pipeline("orders", { warehouseTables: [ordersWarehouse, reportsWarehouse] });
     // Stopped in the warehouse, and quiet at its source.
     const customersWarehouse = {
       ...base,
@@ -197,13 +199,18 @@ describe("layoutTopology", () => {
     const source = node(sourceTableID(orders));
     const topic = node(topicID(orders.topic));
     const warehouse = node(warehouseTableID(orders, ordersWarehouse));
-    // Source tables write below the producers, and warehouse tables read
-    // below the groups; each pipeline on a row of its own.
+    // Below the clients, whose producers and clients without telemetry
+    // take three rows and groups two, each pipeline has rows of its own,
+    // read across: customers, the paused events, then orders.
     expect(source.kind).toBe("sourceTable");
     expect(source.x).toBe(0);
     expect(warehouse.x).toBe(topic.x + topic.width + 72);
     expect(source.y).toBe(warehouse.y);
     expect(source.y).toBe(topic.y);
+    expect(node(sourceTableID(customers)).y).toBe(3 * 56);
+    expect(source.y).toBe(5 * 56);
+    expect(node(warehouseTableID(orders, reportsWarehouse)).y).toBe(6 * 56);
+    expect(layout.height).toBe(7 * 44 + 6 * 12);
     expect([source.label, source.detail]).toEqual(["orders", "12 changes/s, 2 seconds behind"]);
     expect([warehouse.label, warehouse.detail]).toEqual(["ORDERS", "lake, 4 seconds behind"]);
     expect(source.to).toBe("/sources/shop");

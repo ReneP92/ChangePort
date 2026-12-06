@@ -2113,7 +2113,7 @@ export interface components {
             paused: boolean;
             /** @description How long ago the table last held every change of its source, once it has */
             behindSeconds?: number;
-            /** @description Whether the table is further behind than its pace and the customer's threshold for its alert allow */
+            /** @description Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up */
             behind: boolean;
             /**
              * Format: int32

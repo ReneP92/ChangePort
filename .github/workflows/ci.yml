@@ -48,6 +48,7 @@ jobs:
       e2e_suites: ${{ steps.changes.outputs.e2e_suites }}
       e2e_destinations: ${{ steps.changes.outputs.e2e_destinations }}
       console: ${{ steps.changes.outputs.console }}
+      console_destinations: ${{ steps.changes.outputs.console_destinations }}
       kafka_image: ${{ steps.changes.outputs.kafka_image }}
       connect_image: ${{ steps.changes.outputs.connect_image }}
       images: ${{ steps.changes.outputs.images }}
@@ -368,7 +369,7 @@ jobs:
           SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
           SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
           SNOWFLAKE_TEST_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_TEST_PRIVATE_KEY }}
-          DESTINATIONS: ${{ needs.changes.outputs.e2e_destinations }}
+          DESTINATIONS: ${{ needs.changes.outputs.console_destinations }}
         run: |
           if [ -z "$CLERK_SECRET_KEY" ] || [ -z "$CLERK_PUBLISHABLE_KEY" ] || [ -z "$CHANGEPORT_STAFF_ORG_ID" ]; then
             echo "::notice title=Console end to end skipped::The Clerk test instance is not available to this run, so the signed-in console tests did not run."
@@ -429,9 +430,9 @@ jobs:
       - if: steps.clerk.outputs.available == 'true'
         run: just ui-e2e --shard=${{ matrix.shard }}
         env:
-          SNOWFLAKE_ACCOUNT: ${{ needs.changes.outputs.e2e_destinations == 'true' && vars.SNOWFLAKE_ACCOUNT || '' }}
-          SNOWFLAKE_TEST_USER: ${{ needs.changes.outputs.e2e_destinations == 'true' && vars.SNOWFLAKE_TEST_USER || '' }}
-          SNOWFLAKE_TEST_PRIVATE_KEY: ${{ needs.changes.outputs.e2e_destinations == 'true' && secrets.SNOWFLAKE_TEST_PRIVATE_KEY || '' }}
+          SNOWFLAKE_ACCOUNT: ${{ needs.changes.outputs.console_destinations == 'true' && vars.SNOWFLAKE_ACCOUNT || '' }}
+          SNOWFLAKE_TEST_USER: ${{ needs.changes.outputs.console_destinations == 'true' && vars.SNOWFLAKE_TEST_USER || '' }}
+          SNOWFLAKE_TEST_PRIVATE_KEY: ${{ needs.changes.outputs.console_destinations == 'true' && secrets.SNOWFLAKE_TEST_PRIVATE_KEY || '' }}
       - name: Collect diagnostics
         if: failure() && steps.clerk.outputs.available == 'true'
         run: hack/diagnostics.sh diagnostics

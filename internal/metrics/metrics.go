@@ -148,6 +148,11 @@ const (
 	// that a table stopped, paused or of a sink that is down, which no
 	// longer reports, shows falling behind rather than nothing.
 	SinkCaughtUp Query = "sink_caught_up"
+	// SinkLandingSince is when the sink began landing each table of each
+	// Snowflake destination: its start, or when the destination added the
+	// table since. A table that has not caught up since is behind from
+	// then, as its alert has it.
+	SinkLandingSince Query = "sink_landing_since"
 	// MergedRows and MergedBytes are the rows of warehouse tables each
 	// table's changes inserted, updated or marked deleted, and the bytes
 	// of those changes' messages, per second over the window, per
@@ -244,9 +249,10 @@ var definitions = map[Query]definition{
 	DeliveredRows:  {usageIncrease("changeport_sink_rows_merged_total", "destination"), perSinkTable},
 	DeliveredBytes: {usageIncrease("changeport_sink_bytes_merged_total", "destination"), perSinkTable},
 
-	SinkCaughtUp: {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[30d]))`, perSinkTable},
-	MergedRows:   {`sum by (destination, table) (increase(changeport_sink_rows_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
-	MergedBytes:  {`sum by (destination, table) (increase(changeport_sink_bytes_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
+	SinkCaughtUp:     {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[30d]))`, perSinkTable},
+	SinkLandingSince: {`max by (destination, table) (changeport_sink_landing_since_timestamp_seconds{%s})`, perSinkTable},
+	MergedRows:       {`sum by (destination, table) (increase(changeport_sink_rows_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
+	MergedBytes:      {`sum by (destination, table) (increase(changeport_sink_bytes_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
 
 	SourceBehind: {`max by (source) (debezium_streaming_millisecondsbehindsource{%s}) / 1000`, perSource},
 }
@@ -276,7 +282,7 @@ func Queries() []Query {
 		MessagesInRecent, ConsumedMessages, LagSecondsEarlier, LostPartitions, OffsetResets, PartitionSize,
 		ProducerSends, ProducerErrors, ProducerRetries, ProducerTopicErrors, ProducerAborts, BytesRejected,
 		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp, DeliveredRows, DeliveredBytes,
-		MergedRows, MergedBytes, SourceBehind,
+		SinkLandingSince, MergedRows, MergedBytes, SourceBehind,
 	}
 }
 

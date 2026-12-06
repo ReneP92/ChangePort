@@ -46,6 +46,15 @@ describe("a pipeline's hops", () => {
     });
   });
 
+  test("stay behind while a table copies its rows, or loads its first", () => {
+    expect(
+      sourceHop(pipeline({ snapshot: "Running", sourceBehindSeconds: 7200, sourceBehind: true })),
+    ).toEqual({ text: "copying its rows, 2 hours behind", tone: "behind" });
+    const loading: TopologyWarehouseTable = { ...warehouse, state: "Loading", behind: true };
+    delete loading.behindSeconds;
+    expect(warehouseHop(loading)).toEqual({ text: "loading first rows", tone: "behind" });
+  });
+
   test("say what holds them up", () => {
     expect(sourceHop(pipeline({ sourceState: "Failed" })).tone).toBe("problem");
     expect(sourceHop(pipeline({ sourceState: "Stopped" })).text).toBe("source paused");

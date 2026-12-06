@@ -2412,7 +2412,7 @@ type TopologyTopic struct {
 
 // TopologyWarehouseTable defines model for TopologyWarehouseTable.
 type TopologyWarehouseTable struct {
-	// Behind Whether the table is further behind than its pace and the customer's threshold for its alert allow
+	// Behind Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up
 	Behind bool `json:"behind"`
 
 	// BehindSeconds How long ago the table last held every change of its source, once it has

@@ -2,10 +2,10 @@ import type { Topology, TopologyPipeline, TopologyWarehouseTable } from "@/api/c
 import {
   formatPerSecond,
   sourceHop,
-  tableAnchor,
   tableLabel,
   type Tone,
   warehouseHop,
+  warehouseTablePath,
 } from "@/lib/pipelines";
 
 /** What a node of the map stands for. */
@@ -26,8 +26,6 @@ export interface MapNode {
   width: number;
   /** The rate through the node, in bytes per second. */
   bytesPerSecond: number;
-  /** A group's lag, in seconds, if known. */
-  lagSeconds?: number;
   /** How the node is doing, when it is not simply flowing. */
   tone?: Tone;
   /** The page the node leads to, within the environment. */
@@ -41,8 +39,6 @@ export interface MapEdge {
   to: string;
   /** The bytes per second along it, if known. */
   bytesPerSecond?: number;
-  /** A read's lag, in seconds. */
-  lagSeconds?: number;
   /** How the hop is doing, when it is not simply flowing. */
   tone?: Tone;
   path: string;
@@ -81,13 +77,13 @@ interface Placed {
 
 /**
  * Lays the topology out in three columns, what writes the topics, the
- * topics, and what reads them, ordered so that edges cross little: the
- * topics by traffic, the writers and readers by where their topics are,
- * then the topics again by where their writers and readers are. Writers
- * are producers, and the tables of Postgres sources, below them; readers
- * are consumer groups, and the warehouse tables of Snowflake destinations,
- * so that a pipeline from a source table to its warehouse table reads
- * across.
+ * topics, and what reads them. The customer's own clients come first,
+ * ordered so that edges cross little: the topics by traffic, the producers
+ * and groups by where their topics are, then the topics again by where
+ * their producers and groups are. Below them all, each pipeline of a
+ * Postgres source has rows of its own, so that it reads across: its source
+ * table, its topic and its first warehouse table on one row, and any more
+ * warehouse tables on the rows below.
  */
 export function layoutTopology(
   topology: Topology,
@@ -116,7 +112,10 @@ export function layoutTopology(
   );
   const topics = active.slice(0, maxTopics);
   const shown = new Set(topics.map((t) => t.name));
-  let topicOrder = topics.map((t) => t.name);
+  const pipelines = topology.pipelines.filter((p) => shown.has(p.topic));
+  const pipelineTopics = new Set(pipelines.map((p) => p.topic));
+  // The topics of the customer's own clients, apart from the pipelines'.
+  let topicOrder = topics.map((t) => t.name).filter((name) => !pipelineTopics.has(name));
   const position = (names: string[]) => {
     const at = names.map((n) => topicOrder.indexOf(n)).filter((i) => i >= 0);
     return at.length === 0 ? Infinity : at.reduce((sum, i) => sum + i, 0) / at.length;
@@ -132,33 +131,24 @@ export function layoutTopology(
   for (const r of reads.filter((r) => shown.has(r.topic))) {
     groupTopics.set(r.group, [...(groupTopics.get(r.group) ?? []), r.topic]);
   }
-  const pipelines = topology.pipelines.filter((p) => shown.has(p.topic));
   const producers = byPosition(
     topology.producers
       .filter((p) => producerTopics.has(p.id))
       .map((p) => ({ id: p.id, topics: producerTopics.get(p.id) ?? [] })),
   );
-  const sourceTables = byPosition(
-    pipelines.map((p) => ({ id: sourceTableID(p), topics: [p.topic] })),
-  );
-  // Groups with members show even before they commit, below the others.
+  // Groups with members show even before they commit, below the others,
+  // as do groups that read only pipelines' topics.
   const groupByName = new Map(topology.groups.map((group) => [group.name, group]));
   const groups = byPosition(
     topology.groups
       .filter((group) => groupTopics.has(group.name) || group.members > 0)
       .map((group) => ({ id: groupID(group.name), topics: groupTopics.get(group.name) ?? [] })),
   );
-  const warehouseTables = byPosition(
-    pipelines.flatMap((p) =>
-      p.warehouseTables.map((w) => ({ id: warehouseTableID(p, w), topics: [p.topic] })),
-    ),
-  );
-  const writers = [...producers, ...sourceTables];
-  const readers = [...groups, ...warehouseTables];
 
-  // The topics again, by the average place of their writers and readers.
+  // The clients' topics again, by the average place of their producers and
+  // groups.
   const topicNeighbours = new Map<string, number[]>();
-  for (const column of [writers, readers]) {
+  for (const column of [producers, groups]) {
     column.forEach((placed, row) => {
       for (const name of placed.topics) {
         topicNeighbours.set(name, [...(topicNeighbours.get(name) ?? []), row]);
@@ -180,44 +170,21 @@ export function layoutTopology(
     y: row * (nodeHeight + rowGap),
     width: columnWidth,
   });
-  const pipelineOf = new Map(pipelines.map((p) => [sourceTableID(p), p]));
-  const warehouseOf = new Map(
-    pipelines.flatMap((p) => p.warehouseTables.map((w) => [warehouseTableID(p, w), { p, w }])),
-  );
-  const shownUnreported = unreported.filter((t) => shown.has(t.name));
-  writers.forEach(({ id }, row) => {
+  producers.forEach(({ id }, row) => {
     const producer = topology.producers.find((p) => p.id === id);
-    if (producer) {
-      nodes.push({
-        id,
-        kind: "producer",
-        label: producer.clientId || "(no client ID)",
-        detail: `${producer.principal.replace(/^User:/, "")}, ${format.rate(producer.bytesPerSecond)}`,
-        bytesPerSecond: producer.bytesPerSecond,
-        ...place(0, row),
-      });
+    if (!producer) {
       return;
     }
-    const p = pipelineOf.get(id);
-    if (!p) {
-      return;
-    }
-    const hop = sourceHop(p);
-    const changes = formatPerSecond(p.changesPerSecond, "change");
     nodes.push({
       id,
-      kind: "sourceTable",
-      label: tableLabel(p),
-      detail: hop.tone === "ok" ? `${changes}, ${hop.text}` : hop.text,
-      title: `${tableLabel(p)} table of Postgres source ${p.source}: ${hop.text}, ${changes} into topic ${p.topic}`,
-      bytesPerSecond: p.bytesPerSecond,
-      ...(hop.tone === "ok" ? {} : { tone: hop.tone }),
-      to: `/sources/${encodeURIComponent(p.source)}`,
+      kind: "producer",
+      label: producer.clientId || "(no client ID)",
+      detail: `${producer.principal.replace(/^User:/, "")}, ${format.rate(producer.bytesPerSecond)}`,
+      bytesPerSecond: producer.bytesPerSecond,
       ...place(0, row),
     });
   });
-  // Clients without telemetry go last, after the source tables, as they
-  // are no pipeline's.
+  const shownUnreported = unreported.filter((t) => shown.has(t.name));
   if (shownUnreported.length > 0) {
     const total = shownUnreported.reduce((sum, t) => sum + t.unreportedBytesInPerSecond, 0);
     nodes.push({
@@ -226,10 +193,10 @@ export function layoutTopology(
       label: "Clients without telemetry",
       detail: format.rate(total),
       bytesPerSecond: total,
-      ...place(0, writers.length),
+      ...place(0, producers.length),
     });
   }
-  topicOrder.forEach((name, row) => {
+  const topicNode = (name: string, row: number) => {
     const t = topics.find((topic) => topic.name === name);
     if (!t) {
       return;
@@ -243,26 +210,9 @@ export function layoutTopology(
       to: `/topics/${encodeURIComponent(name)}`,
       ...place(1, row),
     });
-  });
-  readers.forEach(({ id }, row) => {
-    const found = warehouseOf.get(id);
-    if (found) {
-      const { p, w } = found;
-      const hop = warehouseHop(w);
-      const rows = formatPerSecond(w.rowsPerSecond, "row");
-      nodes.push({
-        id,
-        kind: "warehouseTable",
-        label: w.name,
-        detail: `${w.destination}, ${hop.text}`,
-        title: `${w.name} in Snowflake, destination ${w.destination}: ${hop.text}, ${rows} merged from topic ${p.topic}${w.message ? `\n${w.message}` : ""}`,
-        bytesPerSecond: w.bytesPerSecond,
-        ...(hop.tone === "ok" ? {} : { tone: hop.tone }),
-        to: `/destinations/${encodeURIComponent(w.destination)}#${tableAnchor(p.schema, p.table)}`,
-        ...place(2, row),
-      });
-      return;
-    }
+  };
+  topicOrder.forEach(topicNode);
+  groups.forEach(({ id }, row) => {
     const name = id.slice(groupID("").length);
     const group = groupByName.get(name) ?? { name, members: 0 };
     const lag = group.lagSeconds;
@@ -273,12 +223,50 @@ export function layoutTopology(
       label: name,
       detail: lag === undefined ? `${members}, no offsets yet` : `${members}, ${format.lag(lag)}`,
       bytesPerSecond: 0,
-      ...(lag === undefined ? {} : { lagSeconds: lag }),
       ...(lag !== undefined && lag >= 60 ? { tone: "behind" as const } : {}),
       to: `/consumer-groups/${encodeURIComponent(name)}`,
       ...place(2, row),
     });
   });
+
+  // The pipelines, each on rows of its own below the clients'.
+  let row = Math.max(
+    producers.length + (shownUnreported.length > 0 ? 1 : 0),
+    topicOrder.length,
+    groups.length,
+  );
+  for (const p of pipelines) {
+    const hop = sourceHop(p);
+    const changes = formatPerSecond(p.changesPerSecond, "change");
+    nodes.push({
+      id: sourceTableID(p),
+      kind: "sourceTable",
+      label: tableLabel(p),
+      detail: hop.tone === "ok" ? `${changes}, ${hop.text}` : hop.text,
+      title: `${tableLabel(p)} table of Postgres source ${p.source}: ${hop.text}, ${changes} into topic ${p.topic}`,
+      bytesPerSecond: p.bytesPerSecond,
+      ...(hop.tone === "ok" ? {} : { tone: hop.tone }),
+      to: `/sources/${encodeURIComponent(p.source)}`,
+      ...place(0, row),
+    });
+    topicNode(p.topic, row);
+    p.warehouseTables.forEach((w, i) => {
+      const hop = warehouseHop(w);
+      const rows = formatPerSecond(w.rowsPerSecond, "row");
+      nodes.push({
+        id: warehouseTableID(p, w),
+        kind: "warehouseTable",
+        label: w.name,
+        detail: `${w.destination}, ${hop.text}`,
+        title: `${w.name} in Snowflake, destination ${w.destination}: ${hop.text}, ${rows} merged from topic ${p.topic}${w.message ? `\n${w.message}` : ""}`,
+        bytesPerSecond: w.bytesPerSecond,
+        ...(hop.tone === "ok" ? {} : { tone: hop.tone }),
+        to: warehouseTablePath(p, w),
+        ...place(2, row + i),
+      });
+    });
+    row += Math.max(1, p.warehouseTables.length);
+  }
 
   const byID = new Map(nodes.map((node) => [node.id, node]));
   const path = (from: MapNode, to: MapNode) => {
@@ -313,7 +301,6 @@ export function layoutTopology(
   for (const r of reads) {
     edge(topicID(r.topic), groupID(r.group), {
       ...(r.bytesPerSecond === undefined ? {} : { bytesPerSecond: r.bytesPerSecond }),
-      lagSeconds: r.lagSeconds,
       ...(r.lagSeconds >= 60 ? { tone: "behind" as const } : {}),
     });
   }
@@ -326,12 +313,7 @@ export function layoutTopology(
       });
     }
   }
-  const rows = Math.max(
-    writers.length + (shownUnreported.length > 0 ? 1 : 0),
-    topicOrder.length,
-    readers.length,
-    1,
-  );
+  const rows = Math.max(row, 1);
   return {
     nodes,
     edges,

@@ -20,10 +20,21 @@ const behindText = (seconds: number) =>
 export const tableLabel = (p: TopologyPipeline) =>
   p.schema === "public" ? p.table : `${p.schema}.${p.table}`;
 
-/** The anchor of a table's row on its destination's page. */
-export const tableAnchor = (schema: string, table: string) => `table-${schema}.${table}`;
+/**
+ * The anchor of a table's row on its destination's page, encoded as a URL
+ * keeps it, so that the page finds the row by the link's hash as it is.
+ */
+export const tableAnchor = (schema: string, table: string) =>
+  `table-${encodeURIComponent(`${schema}.${table}`)}`;
 
-/** The first hop, from the Postgres table into its topic. */
+/** The table's row on its destination's page. */
+export const warehouseTablePath = (p: TopologyPipeline, w: TopologyWarehouseTable) =>
+  `/destinations/${encodeURIComponent(w.destination)}#${tableAnchor(p.schema, p.table)}`;
+
+/**
+ * The first hop, from the Postgres table into its topic. The source's lag
+ * is the whole source's, so a table it copies anew is behind with it.
+ */
 export function sourceHop(p: TopologyPipeline): Hop {
   switch (p.sourceState) {
     case "Failed":
@@ -39,40 +50,44 @@ export function sourceHop(p: TopologyPipeline): Hop {
   if (p.snapshot === "Failed") {
     return { text: "copying its rows failed", tone: "problem" };
   }
-  if (p.snapshot === "Pending") {
-    return { text: "waiting to copy its rows", tone: "ok" };
+  const tone = p.sourceBehind ? "behind" : "ok";
+  const behind = p.sourceBehindSeconds === undefined ? "" : behindText(p.sourceBehindSeconds);
+  const copying =
+    p.snapshot === "Pending"
+      ? "waiting to copy its rows"
+      : p.snapshot === "Running"
+        ? "copying its rows"
+        : undefined;
+  if (copying !== undefined) {
+    return { text: p.sourceBehind && behind ? `${copying}, ${behind}` : copying, tone };
   }
-  if (p.snapshot === "Running") {
-    return { text: "copying its rows", tone: "ok" };
-  }
-  if (p.sourceBehindSeconds === undefined) {
-    return { text: "streaming", tone: "ok" };
-  }
-  return { text: behindText(p.sourceBehindSeconds), tone: p.sourceBehind ? "behind" : "ok" };
+  return { text: behind || "streaming", tone };
 }
 
-/** The second hop, from the topic into a warehouse table. */
+/**
+ * The second hop, from the topic into a warehouse table. One that has not
+ * caught up yet is behind once it has landed for longer than its pace and
+ * the customer's threshold.
+ */
 export function warehouseHop(w: TopologyWarehouseTable): Hop {
   if (w.paused) {
     return { text: "destination paused", tone: "idle" };
   }
+  const tone = w.behind ? "behind" : "ok";
   switch (w.state) {
     case "Refused":
       return { text: "refused", tone: "problem" };
     case "Stopped":
       return { text: "stopped", tone: "problem" };
     case "Pending":
-      return { text: "waiting", tone: "idle" };
+      return { text: "waiting", tone: w.behind ? "behind" : "idle" };
     case "Creating":
-      return { text: "creating its table", tone: "ok" };
+      return { text: "creating its table", tone };
     case "Loading":
-      return { text: "loading first rows", tone: "ok" };
+      return { text: "loading first rows", tone };
     default:
   }
-  if (w.behindSeconds === undefined) {
-    return { text: "merging", tone: "ok" };
-  }
-  return { text: behindText(w.behindSeconds), tone: w.behind ? "behind" : "ok" };
+  return { text: w.behindSeconds === undefined ? "merging" : behindText(w.behindSeconds), tone };
 }
 
 const severity: Record<Tone, number> = { ok: 0, idle: 1, behind: 2, problem: 3 };
@@ -110,9 +125,7 @@ export function pipelineRows(pipelines: TopologyPipeline[]): PipelineRow[] {
         pipeline: p,
         warehouse: w,
         status: held ? source : warehouseHop(w),
-        to: held
-          ? sourcePath
-          : `/destinations/${encodeURIComponent(w.destination)}#${tableAnchor(p.schema, p.table)}`,
+        to: held ? sourcePath : warehouseTablePath(p, w),
       });
     }
   }

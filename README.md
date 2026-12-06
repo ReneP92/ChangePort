@@ -690,6 +690,8 @@ A pull request runs only the jobs its files can affect, which
 checks, a change to one end-to-end suite's scripts runs that suite on kind,
 and a change to Go runs nearly everything. A file it does not know counts
 as the platform's, and a change to the workflow, `hack/ci-changes.sh`, the
-`justfile` or `hack/lib.sh` runs everything. Pushes to main, and runs started by hand, run
-every job whatever changed. To see what a branch would run:
+`justfile` or `hack/lib.sh` runs everything but the jobs that use the
+Snowflake test account's credits. Pushes to main, and runs started by hand,
+run every job whatever changed, but those, which run for the changes that
+need them. To see what a branch would run:
 `hack/ci-changes.sh main`.
