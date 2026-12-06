@@ -187,9 +187,14 @@ wait_landed() {
 log "The tables' existing rows land, each once"
 wait_landed customers
 wait_landed orders
+# The sink reports a table's progress after the batch commits, so its rows
+# can be in Snowflake a moment before its status says so.
 for table in customers orders; do
-  state=$(field snowflakedestination "$destination" ".status.tables[?(@.name==\"$table\")].state")
-  [[ $state == Merging ]] || die "table $table is $state, not Merging, once its rows landed"
+  for _ in $(seq 20); do
+    [[ $(table_state "$table" state) == Merging ]] && break
+    sleep 3
+  done
+  [[ $(table_state "$table" state) == Merging ]] || die "table $table is $(table_state "$table" state), not Merging, a minute after its rows landed"
 done
 
 log "Inserts, updates and deletes land, deletes as marks"
