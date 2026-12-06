@@ -94,6 +94,19 @@ again as they change under `just site-dev`. The pages are written into
 - **Code** is allowed only in the connection guide, whose examples
   `hack/connecting-guide-test.sh` runs on kind; elsewhere it fails the
   build, as nothing would test it.
+- **Diagrams** are SVG files in `site/content/docs/images`, each a
+  Markdown image in a paragraph of its own,
+  `![what it shows](images/table-copy.svg "Its caption")`, which GitHub
+  shows as an image. The build draws each into its page, so its text takes
+  the page's fonts and its alt text is what screen readers read. It fails
+  on a diagram in other text, one outside `images/`, without alt text, or
+  without a `viewBox`, and on one with links, styles, scripts or other
+  images, which would escape the docs' checks or restyle the page. Its ids
+  start with its file's name, so that two diagrams on a page never share
+  one. They are drawn in the site's colors (ink, teal and greys, and red
+  for what is dropped) at about 720 wide, and shrink to four fifths of
+  that at most, then scroll sideways in their frame on a phone. HTML is
+  refused, as in the rest of the docs.
 - **Code is highlighted** when the site is built (Shiki, its high-contrast
   light theme), so the pages need no script for it.
 - **Folders' index pages,** such as `/docs/`, are served by the CloudFront

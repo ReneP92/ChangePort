@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 20 720 160" width="720" height="160" font-family="Geist Variable, ui-sans-serif, system-ui, sans-serif">
+  <defs>
+    <marker id="postgres-source-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0d9488" />
+    </marker>
+  </defs>
+  <rect x="8" y="40" width="176" height="120" rx="12" fill="#ffffff" stroke="#d4d4d4" />
+  <text x="24" y="66" font-size="15" font-weight="600" fill="#111111">Your database</text>
+  <rect x="24" y="80" width="144" height="28" rx="6" fill="#fafafa" stroke="#e5e5e5" />
+  <text x="36" y="99" font-size="14" fill="#404040">orders</text>
+  <rect x="24" y="116" width="144" height="28" rx="6" fill="#fafafa" stroke="#e5e5e5" />
+  <text x="36" y="135" font-size="14" fill="#404040">customers</text>
+  <path d="M184 100H270" stroke="#0d9488" stroke-width="2" fill="none" marker-end="url(#postgres-source-arrow)" />
+  <text x="228" y="90" font-size="13" text-anchor="middle" fill="#525252">its log</text>
+  <text x="228" y="120" font-size="13" text-anchor="middle" fill="#525252">every change</text>
+  <rect x="272" y="64" width="176" height="72" rx="12" fill="#111111" />
+  <text x="360" y="96" font-size="15" font-weight="600" text-anchor="middle" fill="#ffffff">Postgres source</text>
+  <text x="360" y="116" font-size="13" text-anchor="middle" fill="#a3a3a3">in Changeport</text>
+  <path d="M448 100C492 100 492 62 534 62" stroke="#0d9488" stroke-width="2" fill="none" marker-end="url(#postgres-source-arrow)" />
+  <path d="M448 100C492 100 492 138 534 138" stroke="#0d9488" stroke-width="2" fill="none" marker-end="url(#postgres-source-arrow)" />
+  <rect x="536" y="44" width="176" height="36" rx="8" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="548" y="67" font-size="12" font-family="Geist Mono Variable, ui-monospace, monospace" fill="#0f766e">shop.public.orders</text>
+  <rect x="536" y="120" width="176" height="36" rx="8" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="548" y="143" font-size="12" font-family="Geist Mono Variable, ui-monospace, monospace" fill="#0f766e">shop.public.customers</text>
+  <text x="624" y="104" font-size="13" text-anchor="middle" fill="#525252">a topic per table</text>
+</svg>

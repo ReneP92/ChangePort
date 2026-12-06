@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 0 728 330" width="728" height="330" font-family="Geist Variable, ui-sans-serif, system-ui, sans-serif">
+  <defs>
+    <marker id="table-copy-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0d9488" />
+    </marker>
+    <marker id="table-copy-send" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#737373" />
+    </marker>
+  </defs>
+
+  <!-- When the chunk is read, and when it is sent. -->
+  <path d="M196 38V292M552 38V292" stroke="#d4d4d4" stroke-dasharray="3 4" />
+
+  <!-- The three steps. -->
+  <circle cx="196" cy="22" r="10" fill="#111111" />
+  <text x="196" y="26" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">1</text>
+  <text x="212" y="27" font-size="14" font-weight="600" fill="#111111">Read a chunk</text>
+  <circle cx="340" cy="22" r="10" fill="#111111" />
+  <text x="340" y="26" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">2</text>
+  <text x="356" y="27" font-size="14" font-weight="600" fill="#111111">Keep streaming the log</text>
+  <circle cx="552" cy="22" r="10" fill="#111111" />
+  <text x="552" y="26" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">3</text>
+  <text x="568" y="27" font-size="14" font-weight="600" fill="#111111">Send the chunk</text>
+
+  <!-- The lanes. -->
+  <text x="0" y="92" font-size="14" font-weight="600" fill="#111111">Your database's log</text>
+  <text x="0" y="110" font-size="13" fill="#525252">each change as it commits</text>
+  <text x="0" y="168" font-size="14" font-weight="600" fill="#111111">The chunk</text>
+  <text x="0" y="186" font-size="13" fill="#525252">rows 1 to 1,024, held back</text>
+  <text x="0" y="264" font-size="14" font-weight="600" fill="#111111">Your topic</text>
+  <text x="0" y="282" font-size="13" fill="#525252">in the order it arrives</text>
+  <path d="M180 96H712M180 268H712" stroke="#e5e5e5" stroke-width="2" />
+
+  <!-- The chunk, held back from step 1 to step 3. -->
+  <rect x="196" y="152" width="356" height="40" rx="10" fill="#fafafa" stroke="#a3a3a3" stroke-dasharray="4 3" />
+  <rect x="200" y="159" width="50" height="26" rx="13" fill="#ffffff" stroke="#a3a3a3" />
+  <text x="225" y="176" font-size="13" text-anchor="middle" fill="#404040">id 1</text>
+  <rect x="320" y="159" width="60" height="26" rx="13" fill="#ffffff" stroke="#e5484d" />
+  <text x="350" y="176" font-size="13" text-anchor="middle" fill="#a3a3a3">id 42</text>
+  <path d="M326 172H374" stroke="#e5484d" stroke-width="2" />
+  <text x="425" y="176" font-size="13" text-anchor="middle" fill="#737373">…</text>
+  <rect x="482" y="159" width="66" height="26" rx="13" fill="#ffffff" stroke="#a3a3a3" />
+  <text x="515" y="176" font-size="13" text-anchor="middle" fill="#404040">id 1,024</text>
+
+  <!-- Each change goes straight on to the topic. -->
+  <g stroke="#0d9488" stroke-width="1.5" stroke-dasharray="2 4" marker-end="url(#table-copy-arrow)">
+    <path d="M262 110V253" />
+    <path d="M350 110V253" />
+    <path d="M470 110V253" />
+    <path d="M660 110V253" />
+  </g>
+  <rect x="226" y="83" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="262" y="100" font-size="13" text-anchor="middle" fill="#0f766e">id 2,417</text>
+  <rect x="314" y="83" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="350" y="100" font-size="13" text-anchor="middle" fill="#0f766e">id 42</text>
+  <rect x="434" y="83" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="470" y="100" font-size="13" text-anchor="middle" fill="#0f766e">id 1,503</text>
+  <rect x="624" y="83" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="660" y="100" font-size="13" text-anchor="middle" fill="#0f766e">id 9</text>
+
+  <text x="350" y="214" font-size="13" text-anchor="middle" fill="#b42318" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">dropped: the log has a newer change</text>
+
+  <!-- The topic: the changes, then the chunk's rows at step 3. -->
+  <rect x="226" y="255" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="262" y="272" font-size="13" text-anchor="middle" fill="#0f766e">id 2,417</text>
+  <rect x="314" y="255" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="350" y="272" font-size="13" text-anchor="middle" fill="#0f766e">id 42</text>
+  <rect x="434" y="255" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="470" y="272" font-size="13" text-anchor="middle" fill="#0f766e">id 1,503</text>
+  <path d="M552 192C552 222 575 226 575 253" stroke="#737373" stroke-width="1.5" fill="none" marker-end="url(#table-copy-send)" />
+  <rect x="529" y="255" width="92" height="26" rx="13" fill="#f5f5f5" stroke="#a3a3a3" />
+  <text x="575" y="272" font-size="13" text-anchor="middle" fill="#404040">1,023 rows</text>
+  <rect x="624" y="255" width="72" height="26" rx="13" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="660" y="272" font-size="13" text-anchor="middle" fill="#0f766e">id 9</text>
+
+  <!-- Legend. -->
+  <rect x="180" y="306" width="28" height="16" rx="8" fill="#f0fdfa" stroke="#0d9488" />
+  <text x="216" y="318" font-size="13" fill="#525252">a change from the log</text>
+  <rect x="380" y="306" width="28" height="16" rx="8" fill="#f5f5f5" stroke="#a3a3a3" />
+  <text x="416" y="318" font-size="13" fill="#525252">a copied row</text>
+</svg>

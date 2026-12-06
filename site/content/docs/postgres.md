@@ -5,6 +5,8 @@ topics, one per table: first the rows already there, then every insert,
 update and delete as it happens. This is change data capture, and it needs
 no changes to your application.
 
+![Your database's tables, orders and customers, send every change through the database's log to a Postgres source in Changeport, which writes each table's changes into a topic of its own: shop.public.orders and shop.public.customers.](images/postgres-source.svg)
+
 ## What you need
 
 - **PostgreSQL 14 or newer**, with logical replication on
@@ -69,14 +71,45 @@ source's topics with `isolation.level=read_committed`, as the
 [connection guide](connecting.md#delivery-guarantees) says, so that you
 never see a batch that was aborted and written again.
 
-Copying a table's existing rows is the one exception: a row that changes
-while its table is copied may arrive twice. Consumers that upsert by key
-see each row once. See [Delivery guarantees](delivery-guarantees.md#postgres-sources).
+Copying a table's existing rows is the one exception: a copied row may
+arrive twice. Consumers that upsert by key
+see each row once. See [How a table is copied](#how-a-table-is-copied) and
+[Delivery guarantees](delivery-guarantees.md#postgres-sources).
+
+## How a table is copied
+
+A source copies a table's existing rows while it keeps streaming the
+changes of all its tables, and nothing in your database is locked or
+written. It takes the table in chunks of 1,024 rows, in the order of its
+primary key, and goes on reading your database's log in between:
+
+1. It notes which transactions have committed, then reads the next chunk
+   with a read-only query, and holds the rows back.
+2. It keeps streaming changes from the log. When a change that the chunk
+   did not see touches one of the chunk's rows, it drops that row from the
+   chunk: the change is newer.
+3. Once the log has passed every transaction that was still open when it
+   read the chunk, it sends the chunk's remaining rows, then reads the
+   next one.
+
+![Over time, a chunk of rows 1 to 1,024 is read at step 1 and held back until step 3. Meanwhile, changes from the log, to rows 2,417, 42 and 1,503, go straight on to the topic. The change to row 42 drops row 42 from the chunk. At step 3, the chunk's other 1,023 rows go to the topic, and a later change to row 9 follows them.](images/table-copy.svg "One chunk of a table's copy, while the log streams on")
+
+So a copied row never arrives after a newer change to the same row, and a
+row's messages stay in order. A chunk may be read again while
+transactions commit, which is why a copied row can arrive twice. Changes
+wait while a chunk is read, so they arrive a little later while a table
+is copied.
+
+The source's page shows how far each table's copy is: waiting, starting,
+the rows copied of about how many the table has, how many it copied, or
+that it failed, and why. A table added later is copied on its own; the
+others are not copied again.
 
 ## Adding and removing tables
 
 Add tables from the source's page: the console shows the SQL that grants
-and publishes them, and copies their rows once it has run. A removed table
+and publishes them, and copies their rows once it has run, as
+[above](#how-a-table-is-copied). A removed table
 stops streaming, and its topic stays, as an ordinary topic.
 
 ## Keeping your database safe

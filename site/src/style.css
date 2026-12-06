@@ -865,7 +865,7 @@ html {
   opacity: 1;
 }
 
-.doc :is(p, ul, ol, pre, .table, blockquote) {
+.doc :is(p, ul, ol, pre, .table, blockquote, .diagram) {
   margin-top: 1rem;
 }
 
@@ -943,6 +943,31 @@ html {
 
 .doc .table {
   overflow-x: auto;
+}
+
+/* A diagram shrinks to at most four fifths of its size, then scrolls
+   sideways in its frame, so that its text stays readable on a phone. */
+.doc .diagram-scroll {
+  overflow-x: auto;
+  border-radius: 0.5rem;
+}
+
+.doc .diagram-scroll:focus-visible {
+  outline: 2px solid var(--color-teal);
+  outline-offset: 2px;
+}
+
+.doc .diagram svg {
+  display: block;
+  width: 100%;
+  min-width: 36rem;
+  height: auto;
+}
+
+.doc .diagram figcaption {
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--color-neutral-500);
 }
 
 .doc table {

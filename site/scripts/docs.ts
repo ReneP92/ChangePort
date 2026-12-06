@@ -3,10 +3,11 @@
 // (docs/site.md). The pages are generated rather than committed, so that the
 // Markdown is the one copy. The build fails on a page without a title or a
 // first paragraph, a page missing from the docs' navigation, a link to a
-// page or a section that does not exist, and code where it is not tested.
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// page or a section that does not exist, code where it is not tested, and a
+// diagram that is missing or has no description.
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { Marked, type Tokens } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import { createHighlighter } from "shiki";
 
 const root = path.join(import.meta.dirname, "..");
@@ -117,6 +118,12 @@ const entities: Record<string, string> = {
   "&#39;": "'",
 };
 
+/** The image a paragraph holds alone, which is a diagram, if it does. */
+function loneImage(tokens: Token[] | undefined): Tokens.Image | undefined {
+  const [only] = tokens ?? [];
+  return tokens?.length === 1 && only?.type === "image" ? (only as Tokens.Image) : undefined;
+}
+
 /** The text of a piece of HTML, for headings' anchors and descriptions. */
 function plain(html: string): string {
   return html.replace(/<[^>]+>/g, "").replace(/&(amp|lt|gt|quot|#39);/g, (e) => entities[e] ?? e);
@@ -144,6 +151,52 @@ async function parse(name: string): Promise<Page> {
   const links: string[] = [];
   const problems: string[] = [];
   const blocks = code.filter((block) => block.page === name);
+  const ids = new Set<string>();
+  // A diagram, written as an image of an SVG file in content/docs/images, as
+  // GitHub shows it. It is drawn into the page, so that its text takes the
+  // page's fonts, and its alt text is what screen readers read; its title,
+  // if any, is its caption. Its file may hold nothing that would escape the
+  // checks HTML is refused for, nor restyle the page.
+  const diagram = (href: string, alt: string, title: string | null): string => {
+    const file = path.posix.normalize(path.posix.join(path.posix.dirname(name), href));
+    const source = path.join(content, file);
+    if (!file.startsWith("images/") || !file.endsWith(".svg") || !existsSync(source)) {
+      problems.push(`shows ${href}, which is not an SVG file in content/docs/images`);
+      return "";
+    }
+    if (alt.trim() === "") {
+      problems.push(`shows ${href} without alt text, which says what it shows`);
+    }
+    const svg = readFileSync(source, "utf8").trim();
+    const root = /^<svg\s[^>]*>/.exec(svg)?.[0] ?? "";
+    if (!root.includes(" viewBox=") || /\s(role|aria-label)=/.test(root)) {
+      problems.push(
+        `shows ${href}, which does not start with an <svg> with a viewBox and without a role or label`,
+      );
+      return "";
+    }
+    const refused = /<(style|script|foreignObject|a|image|use)[\s>/]|\son[a-z]+=|\shref=/i.exec(
+      svg,
+    );
+    if (refused) {
+      problems.push(
+        `shows ${href}, which has ${refused[0].trim()}: a diagram draws shapes and text only`,
+      );
+      return "";
+    }
+    for (const [, id = ""] of svg.matchAll(/\sid="([^"]+)"/g)) {
+      if (ids.has(id)) {
+        problems.push(
+          `shows ${href}, whose id ${id} another diagram on the page has: start its ids with its file's name`,
+        );
+      }
+      ids.add(id);
+    }
+    const drawing = svg.replace(/^<svg\s/, `<svg role="img" aria-label="${escape(alt)}" `);
+    const caption = title ? `<figcaption>${escape(title)}</figcaption>` : "";
+    // The frame scrolls on a phone, so it takes the keyboard's focus too.
+    return `<figure class="diagram"><div class="diagram-scroll" tabindex="0">${drawing}</div>${caption}</figure>\n`;
+  };
   const marked = new Marked({
     gfm: true,
     renderer: {
@@ -201,6 +254,20 @@ async function parse(name: string): Promise<Page> {
           theme: "github-light-high-contrast",
         });
       },
+      // A diagram is a paragraph of its own (see diagram below); a figure
+      // cannot be in a paragraph, a heading or a link.
+      image({ href }) {
+        problems.push(`shows ${href} inside other text: a diagram is a paragraph of its own`);
+        return "";
+      },
+      paragraph({ tokens }) {
+        const image = loneImage(tokens);
+        if (image) {
+          const alt = plain(this.parser.parseInline(image.tokens, this.parser.textRenderer));
+          return diagram(image.href, alt, image.title);
+        }
+        return `<p>${this.parser.parseInline(tokens)}</p>\n`;
+      },
       html({ text }) {
         // Links, images and code in HTML would escape the checks above.
         if (!/^\s*<!--[\s\S]*-->\s*$/.test(text)) {
@@ -221,7 +288,10 @@ async function parse(name: string): Promise<Page> {
   const tokens = marked.lexer(source);
   const html = marked.parser(tokens);
   const first = tokens.find((t) => t.type !== "space");
-  const paragraph = tokens.find((t): t is Tokens.Paragraph => t.type === "paragraph");
+  // A diagram's paragraph has no words to describe the page with.
+  const paragraph = tokens.find(
+    (t): t is Tokens.Paragraph => t.type === "paragraph" && !loneImage(t.tokens),
+  );
   if (first?.type !== "heading" || first.depth !== 1) {
     problems.push("does not start with its title, a # heading");
   }

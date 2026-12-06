@@ -15,9 +15,11 @@ const pages = [
   "/",
   "/privacy.html",
   "/terms.html",
-  // The docs: their index, the page with the most code, and a short one.
+  // The docs: their index, the page with the most code, one with diagrams,
+  // and a short one.
   "/docs/",
   "/docs/connecting.html",
+  "/docs/postgres.html",
   "/docs/troubleshooting/consumer-too-slow.html",
 ];
 const categories = ["performance", "accessibility", "best-practices", "seo"];
