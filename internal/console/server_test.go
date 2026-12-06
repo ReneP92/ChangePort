@@ -994,6 +994,18 @@ func (fakeMetrics) Instant(_ context.Context, tenant string, q metrics.Query, fi
 			Points: []metrics.Point{{Time: at, Value: float64(fakeCaughtUp.Unix())}},
 		}}, nil
 	}
+	if (q == metrics.MergedRows || q == metrics.MergedBytes) && filter.Window == 30*time.Minute {
+		// The destination warehouse, at its pace of 15 minutes, merged 2
+		// rows of orders a second over two of them, of 400 bytes each.
+		value := 2.0
+		if q == metrics.MergedBytes {
+			value = 800
+		}
+		return []metrics.Series{{
+			Labels: map[string]string{"destination": "warehouse", "table": "public.orders"},
+			Points: []metrics.Point{{Time: at, Value: value}},
+		}}, nil
+	}
 	if q == metrics.BytesRejected || q == metrics.ProducerTopicErrors {
 		// Nothing refused: brokers report these only once a topic refuses
 		// something.

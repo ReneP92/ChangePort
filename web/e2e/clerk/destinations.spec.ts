@@ -279,6 +279,40 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   }
   await member.context().close();
 
+  // The overview's data flow shows each table as a pipeline (#231): in
+  // words first, how far behind it is, and on the map from the source table
+  // through its topic to its warehouse table, read across; its status link
+  // leads to the table's row on the destination's page.
+  await page.goto("/");
+  const pipelines = main.getByRole("list", { name: "Pipelines" });
+  const pipeline = pipelines.getByRole("listitem").filter({
+    hasText: "orders table to ORDERS in Snowflake",
+  });
+  await expect(pipeline).toContainText(/, (\d+ (seconds?|minutes?) behind|merging)/, {
+    timeout: 2 * 60_000,
+  });
+  await expect(pipeline).toContainText(`topic ${source}.public.orders`);
+  const map = main.getByRole("group", { name: "Topology map" });
+  const boxes = await Promise.all(
+    [
+      map.getByRole("link", { name: /^orders\b/ }),
+      map.getByRole("link", { name: new RegExp(`^${source}\\.public\\.orders`) }),
+      map.getByRole("link", { name: new RegExp(`^ORDERS${destination}`) }),
+    ].map(async (node) => {
+      await expect(node).toBeVisible();
+      return node.boundingBox();
+    }),
+  );
+  const [table, topic, warehouse] = boxes.map((box) => box ?? { x: NaN, y: NaN });
+  expect(table.x).toBeLessThan(topic.x);
+  expect(topic.x).toBeLessThan(warehouse.x);
+  expect(table.y).toBe(warehouse.y);
+  await pipeline.getByRole("link", { name: "Table status" }).click();
+  await expect(main.getByRole("listitem", { name: "public.orders" })).toHaveAttribute(
+    "aria-current",
+    "location",
+  );
+
   // Paused, then resumed.
   await main.getByRole("button", { name: "Pause" }).click();
   await expect(main.getByRole("status").filter({ hasText: "Paused." })).toBeVisible();

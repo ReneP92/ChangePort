@@ -81,6 +81,9 @@ while IFS= read -r file; do
   # The console's web app, built into the console's image, whose Playwright
   # tests the core suite runs too; just generate, which the Go job checks,
   # writes its API types and examples.
+  # The console's test of Snowflake destinations, which reaches the test
+  # account only when the destinations suite runs (ci.yml).
+  web/e2e/clerk/destinations.spec.ts) mark "$file" web go console e2e_core e2e_destinations ;;
   web/*) mark "$file" web go console e2e_core ;;
   # The API the console serves and the web app's types are generated from.
   api/openapi.yaml) mark "$file" web go "${suites[@]}" console images ;;

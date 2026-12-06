@@ -24,6 +24,7 @@ expect "site/src/main.ts
 site/tests/site.spec.ts" site
 expect "site/content/docs/alerts.md" site go web e2e_core
 expect "web/src/App.tsx" web go console e2e_core
+expect "web/e2e/clerk/destinations.spec.ts" web go console e2e_core e2e_destinations
 expect "hack/kafka-with.sh" e2e_core console
 expect "hack/Transaction.java" e2e_core console
 expect "terraform/modules/static-site/main.tf" terraform
