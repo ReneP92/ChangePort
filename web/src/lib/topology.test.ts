@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { Topology } from "@/api/client";
-import { groupID, layoutTopology, maxTopics, topicID, unreportedID } from "@/lib/topology";
+import type { Topology, TopologyPipeline } from "@/api/client";
+import {
+  groupID,
+  layoutTopology,
+  maxTopics,
+  sourceTableID,
+  topicID,
+  unreportedID,
+  warehouseTableID,
+} from "@/lib/topology";
 
 const format = { rate: (b: number) => `${String(b)} B/s`, lag: (s: number) => `${String(s)}s` };
 
@@ -53,7 +61,34 @@ const topology: Topology = {
       capped: false,
     },
   ],
+  pipelines: [],
 };
+
+/** A table of source shop, streaming, delivered nowhere. */
+function pipeline(table: string, extra: Partial<TopologyPipeline> = {}): TopologyPipeline {
+  return {
+    source: "shop",
+    schema: "public",
+    table,
+    topic: `shop.public.${table}`,
+    sourceState: "Streaming",
+    snapshot: "Done",
+    sourceBehindSeconds: 2,
+    sourceBehind: false,
+    changesPerSecond: 12,
+    bytesPerSecond: 4800,
+    warehouseTables: [],
+    ...extra,
+  };
+}
+
+const sourceTopic = (table: string, bytesInPerSecond: number) => ({
+  name: `shop.public.${table}`,
+  bytesInPerSecond,
+  bytesOutPerSecond: 0,
+  unreportedBytesInPerSecond: 0,
+  source: "shop",
+});
 
 describe("layoutTopology", () => {
   test("places producers, topics and groups in columns, with edges between them", () => {
@@ -108,5 +143,94 @@ describe("layoutTopology", () => {
     expect(layout.nodes.filter((node) => node.kind === "topic")).toHaveLength(maxTopics);
     expect(layout.nodes.some((node) => node.label === "t0")).toBe(false);
     expect(layout.moreTopics).toBe(5);
+  });
+
+  test("reads each pipeline across, from its source table through its topic to its warehouse table", () => {
+    const base = {
+      destination: "lake",
+      state: "Merging" as const,
+      paused: false,
+      behind: false,
+      intervalSeconds: 60,
+      rowsPerSecond: 10,
+      bytesPerSecond: 4000,
+    };
+    const ordersWarehouse = { ...base, name: "ORDERS", behindSeconds: 4 };
+    // Delivered twice, the second on a row of its own.
+    const reportsWarehouse = { ...base, destination: "reports", name: "ORDERS" };
+    const orders = pipeline("orders", { warehouseTables: [ordersWarehouse, reportsWarehouse] });
+    // Stopped in the warehouse, and quiet at its source.
+    const customersWarehouse = {
+      ...base,
+      name: "CUSTOMERS",
+      state: "Stopped" as const,
+      message: "A column changed type.",
+    };
+    const customers = pipeline("customers", {
+      changesPerSecond: 0,
+      bytesPerSecond: 0,
+      warehouseTables: [customersWarehouse],
+    });
+    // A paused source's table, delivered nowhere.
+    const events = pipeline("events", { sourceState: "Stopped", changesPerSecond: 0 });
+    // A table whose topic the source has not created yet.
+    const fresh = pipeline("fresh", { sourceState: "Pending" });
+    const layout = layoutTopology(
+      {
+        ...topology,
+        topics: [
+          ...topology.topics,
+          sourceTopic("orders", 4800),
+          sourceTopic("customers", 0),
+          sourceTopic("events", 0),
+        ],
+        pipelines: [customers, events, fresh, orders],
+      },
+      900,
+      format,
+    );
+    const node = (id: string) => {
+      const found = layout.nodes.find((n) => n.id === id);
+      if (!found) {
+        throw new Error(`no node ${id}`);
+      }
+      return found;
+    };
+    const source = node(sourceTableID(orders));
+    const topic = node(topicID(orders.topic));
+    const warehouse = node(warehouseTableID(orders, ordersWarehouse));
+    // Below the clients, whose producers and clients without telemetry
+    // take three rows and groups two, each pipeline has rows of its own,
+    // read across: customers, the paused events, then orders.
+    expect(source.kind).toBe("sourceTable");
+    expect(source.x).toBe(0);
+    expect(warehouse.x).toBe(topic.x + topic.width + 72);
+    expect(source.y).toBe(warehouse.y);
+    expect(source.y).toBe(topic.y);
+    expect(node(sourceTableID(customers)).y).toBe(3 * 56);
+    expect(source.y).toBe(5 * 56);
+    expect(node(warehouseTableID(orders, reportsWarehouse)).y).toBe(6 * 56);
+    expect(layout.height).toBe(7 * 44 + 6 * 12);
+    expect([source.label, source.detail]).toEqual(["orders", "12 changes/s, 2 seconds behind"]);
+    expect([warehouse.label, warehouse.detail]).toEqual(["ORDERS", "lake, 4 seconds behind"]);
+    expect(source.to).toBe("/sources/shop");
+    expect(warehouse.to).toBe("/destinations/lake#table-public.orders");
+    expect(warehouse.tone).toBeUndefined();
+    // Where a pipeline is held up shows on its hop.
+    const stopped = node(warehouseTableID(customers, customersWarehouse));
+    expect([stopped.detail, stopped.tone]).toEqual(["lake, stopped", "problem"]);
+    expect(layout.edges.find((e) => e.to === stopped.id)).toMatchObject({
+      tone: "problem",
+      bytesPerSecond: 4000,
+    });
+    const paused = node(sourceTableID(events));
+    expect([paused.detail, paused.tone]).toEqual(["source paused", "idle"]);
+    expect(layout.edges.find((e) => e.from === paused.id)?.tone).toBe("idle");
+    // Its topic shows though quiet, as a pipeline's.
+    expect(node(topicID(events.topic)).kind).toBe("topic");
+    expect(layout.nodes.some((n) => n.id === sourceTableID(fresh))).toBe(false);
+    expect(layout.edges.map((e) => e.id)).toContain(
+      `${sourceTableID(orders)}->${topicID(orders.topic)}`,
+    );
   });
 });

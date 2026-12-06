@@ -14,6 +14,8 @@ import {
   type MapLayout,
   type MapNode,
 } from "@/lib/topology";
+import { PipelineList } from "@/pages/overview/PipelineList";
+import type { Tone } from "@/lib/pipelines";
 import { cn } from "@/lib/utils";
 import { useEnvironmentPath } from "@/lib/useEnvironment";
 
@@ -23,6 +25,14 @@ interface Diagnosed {
   reasons: string[];
 }
 
+/** An edge's colour, by how its hop is doing. */
+const edgeStroke: Record<Tone, string> = {
+  ok: "stroke-[var(--chart-1)]",
+  behind: "stroke-amber-500",
+  problem: "stroke-destructive",
+  idle: "stroke-muted-foreground/50",
+};
+
 /** The narrowest the map draws; on phones it scrolls sideways within the card. */
 const minWidth = 640;
 
@@ -30,9 +40,11 @@ const lagText = (seconds: number) =>
   seconds < 60 ? "caught up" : `${formatDuration(seconds)} behind`;
 
 /**
- * The live topology map: producers, the topics they write and the consumer
- * groups that read them, with the bytes flowing between them and how far
- * behind each group is. Pointing at a node picks out its edges.
+ * The live topology map: producers and source tables, the topics they write
+ * and the consumer groups and warehouse tables that read them, with the
+ * bytes flowing between them and how far behind each reader is; above it,
+ * the pipelines from source tables to warehouse tables in words. Pointing
+ * at a node picks out its edges.
  */
 export function TopologyCard() {
   const envPath = useEnvironmentPath();
@@ -87,16 +99,20 @@ export function TopologyCard() {
           <h2>Data flow</h2>
         </CardTitle>
         <CardDescription>
-          Producers, the topics they write and the consumer groups that read them, over the last 5
-          minutes. Producers show once they report their own metrics, as clients of Kafka 3.7 and
-          newer do.
+          What writes each topic and what reads it: producers and the tables of your Postgres
+          sources, consumer groups and the warehouse tables of your Snowflake destinations, with the
+          traffic of the last 5 minutes. Producers show once they report their own metrics, as
+          clients of Kafka 3.7 and newer do.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
         {topology.isPending && <p className="text-muted-foreground">Loading the map</p>}
         {topology.isError && <p className="text-destructive">{topology.error.message}</p>}
+        {topology.data && topology.data.pipelines.length > 0 && (
+          <PipelineList pipelines={topology.data.pipelines} />
+        )}
         <div ref={box} className="relative -mx-1 overflow-x-auto px-1">
-          {layout && layout.nodes.length === 0 && (
+          {layout && layout.nodes.length === 0 && topology.data?.pipelines.length === 0 && (
             <p className="text-muted-foreground">
               Nothing flows yet. Once clients produce and consume, they show here.{" "}
               <Link
@@ -172,7 +188,6 @@ function TopologyMap({
         {layout.edges.map((edge) => {
           const rate = edge.bytesPerSecond ?? 0;
           const share = Math.log10(1 + rate) / Math.log10(1 + maxRate);
-          const behind = (edge.lagSeconds ?? 0) >= 60;
           return (
             <path
               key={edge.id}
@@ -181,12 +196,12 @@ function TopologyMap({
               strokeLinecap="round"
               className={cn(
                 "transition-opacity",
-                behind ? "stroke-amber-500" : "stroke-[var(--chart-1)]",
-                rate > 0 && "motion-safe:animate-flow",
+                edgeStroke[edge.tone ?? "ok"],
+                rate > 0 && edge.tone !== "idle" && "motion-safe:animate-flow",
                 !near(edge) && "opacity-15",
               )}
               strokeWidth={1.5 + 3.5 * share}
-              strokeDasharray={rate > 0 ? "6 6" : "2 6"}
+              strokeDasharray={rate > 0 && edge.tone !== "idle" ? "6 6" : "2 6"}
               style={
                 rate > 0 ? { animationDuration: `${(2.4 - 1.6 * share).toFixed(2)}s` } : undefined
               }
@@ -225,12 +240,11 @@ function MapNodeBox({
   const critical = diagnosed?.level === "atRisk";
   const Mark = critical ? CircleAlert : TriangleAlert;
   const envPath = useEnvironmentPath();
-  const behind = (node.lagSeconds ?? 0) >= 60;
   const className = cn(
     "absolute flex flex-col justify-center rounded-lg border bg-card px-2.5 text-left transition-opacity",
-    node.kind === "unreported" && "border-dashed",
-    node.kind === "group" && behind && "border-amber-500/60",
-    alerted && "border-destructive/60 bg-destructive/5",
+    (node.kind === "unreported" || node.tone === "idle") && "border-dashed",
+    node.tone === "behind" && "border-amber-500/60",
+    (alerted || node.tone === "problem") && "border-destructive/60 bg-destructive/5",
     dim && "opacity-40",
   );
   const style = { left: node.x, top: node.y, width: node.width, height: nodeHeight };
@@ -273,23 +287,21 @@ function MapNodeBox({
       <span
         className={cn(
           "truncate text-[0.7rem] text-muted-foreground",
-          node.kind === "group" && behind && "text-amber-600 dark:text-amber-500",
-          alerted && "text-destructive",
+          node.tone === "behind" && "text-amber-600 dark:text-amber-500",
+          (alerted || node.tone === "problem") && "text-destructive",
         )}
       >
         {node.detail}
       </span>
     </>
   );
-  const title = [`${node.label}: ${node.detail}`, ...(diagnosed?.reasons ?? [])].join("\n");
-  if (node.kind === "topic" || node.kind === "group") {
-    const path =
-      node.kind === "topic"
-        ? envPath(`/topics/${encodeURIComponent(node.label)}`)
-        : envPath(`/consumer-groups/${encodeURIComponent(node.label)}`);
+  const title = [node.title ?? `${node.label}: ${node.detail}`, ...(diagnosed?.reasons ?? [])].join(
+    "\n",
+  );
+  if (node.to) {
     return (
       <Link
-        to={path}
+        to={envPath(node.to)}
         title={title}
         className={cn(className, "hover:bg-muted/60")}
         style={style}

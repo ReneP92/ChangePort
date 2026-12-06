@@ -28,10 +28,11 @@ set -euo pipefail
 # The suites a change to the platform runs; the destinations suite runs for
 # the changes that can change its results only, as it uses credits.
 suites=(e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts)
-# snowflake is the Go job's tests against the Snowflake test account, and
-# e2e_destinations the suite that lands sources' tables in it.
-credits=(snowflake e2e_destinations)
-jobs=(go snowflake terraform web site "${suites[@]}" e2e_destinations console kafka_image connect_image images)
+# snowflake is the Go job's tests against the Snowflake test account,
+# e2e_destinations the suite that lands sources' tables in it, and
+# console_destinations the console's tests that land one from its pages.
+credits=(snowflake e2e_destinations console_destinations)
+jobs=(go snowflake terraform web site "${suites[@]}" e2e_destinations console console_destinations kafka_image connect_image images)
 free=()
 for job in "${jobs[@]}"; do
   [[ " ${credits[*]} " == *" $job "* ]] || free+=("$job")
@@ -78,6 +79,9 @@ while IFS= read -r file; do
   # suite runs the connection guide's.
   site/content/docs/*) mark "$file" site go web e2e_core ;;
   site/*) mark "$file" site ;;
+  # The console's tests of Snowflake destinations, which reach the test
+  # account only when console_destinations says so (ci.yml).
+  web/e2e/clerk/destinations.spec.ts) mark "$file" web go console e2e_core console_destinations ;;
   # The console's web app, built into the console's image, whose Playwright
   # tests the core suite runs too; just generate, which the Go job checks,
   # writes its API types and examples.
@@ -142,6 +146,10 @@ while IFS= read -r file; do
   *) mark "$file" go "${suites[@]}" console images ;;
   esac
 done <<<"$files"
+
+# The console's destination tests land a source whenever the destinations
+# suite runs, as what changes its results can change theirs.
+[[ ${need[e2e_destinations]} == false ]] || mark "${why[e2e_destinations]}" console_destinations
 
 # A push runs every job, those using credits as its files need them.
 if [[ $all_but_credits == true ]]; then

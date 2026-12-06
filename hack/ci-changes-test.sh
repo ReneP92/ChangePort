@@ -24,6 +24,7 @@ expect "site/src/main.ts
 site/tests/site.spec.ts" site
 expect "site/content/docs/alerts.md" site go web e2e_core
 expect "web/src/App.tsx" web go console e2e_core
+expect "web/e2e/clerk/destinations.spec.ts" web go console e2e_core console_destinations
 expect "hack/kafka-with.sh" e2e_core console
 expect "hack/Transaction.java" e2e_core console
 expect "terraform/modules/static-site/main.tf" terraform
@@ -32,15 +33,15 @@ expect "README.md" ""
 expect "docs/PROJECT_PLAN.md" ""
 expect "docs/runbook.md" go
 expect "docs/metrics-labels.md" go
-expect "images/kafka/Dockerfile" kafka_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console
-expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console
+expect "images/kafka/Dockerfile" kafka_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
+expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
 expect "internal/console/messages.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "deploy/base/alerting/rules/postgres-sources.yaml" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/cdc-test.sh" e2e_cdc
-expect "internal/snowflake/merge_test.go" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
-expect "internal/sink/engine.go" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
-expect "go.sum" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
-expect "hack/go-test.sh" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
+expect "internal/snowflake/merge_test.go" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "internal/sink/engine.go" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "go.sum" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "hack/go-test.sh" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "api/openapi.yaml" go web e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/bun.sh" site web go console e2e_core
 expect "site/index.html
@@ -50,19 +51,19 @@ expect "hack/load.sh" e2e_failover e2e_chaos
 expect "hack/alerting-test.sh" e2e_failover
 expect "hack/usage-test.sh" e2e_core e2e_failover
 expect "hack/cdc-recovery-test.sh" e2e_cdc
-expect "hack/snowflake-sink-test.sh" e2e_destinations
-expect "hack/snowflake-exactly-once-test.sh" e2e_destinations
+expect "hack/snowflake-sink-test.sh" e2e_destinations console_destinations
+expect "hack/snowflake-exactly-once-test.sh" e2e_destinations console_destinations
 # What lands a source's tables in Snowflake runs the destinations suite,
 # and the rest of the platform does not, as it uses the test account's
 # credits.
-expect "internal/controller/snowflakedestination.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
-expect "internal/provisioning/templates/customer-cluster.yaml.tmpl" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
-expect "cmd/sink/main.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
+expect "internal/controller/snowflakedestination.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "internal/provisioning/templates/customer-cluster.yaml.tmpl" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "cmd/sink/main.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "internal/controller/customer.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
-expect "api/v1alpha1/snowflakedestination_types.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images
+expect "api/v1alpha1/snowflakedestination_types.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "api/v1alpha1/customer_types.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/e2e.sh" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
-expect "hack/snowflake-lib.sh" e2e_destinations
+expect "hack/snowflake-lib.sh" e2e_destinations console_destinations
 expect "hack/cdc-alerts-test.sh" e2e_alerts
 expect "hack/lag-test.sh" e2e_core
 expect "hack/smoke-test.sh" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
@@ -117,7 +118,7 @@ suites "internal/agent/markers.go" '["core","cdc","failover","chaos","alerts"]'
 suites "site/index.html" '[]'
 suites "internal/sink/engine.go" '["core","cdc","failover","chaos","alerts","destinations"]'
 
-every=$(printf '%s\n' go snowflake terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console kafka_image connect_image images | sort | xargs)
+every=$(printf '%s\n' go snowflake terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations kafka_image connect_image images | sort | xargs)
 all=$("$changes" --all 2>/dev/null | awk -F= '$2 == "true" { print $1 }' | sort | xargs)
 [[ $all == "$every" ]] || {
   printf -- '--all runs [%s], not every job [%s]\n' "$all" "$every" >&2

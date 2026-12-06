@@ -10,9 +10,12 @@ import (
 
 	"k8s.io/utils/ptr"
 
+	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/clusters"
 	"github.com/ReneP92/changeport/internal/console/api"
 	"github.com/ReneP92/changeport/internal/metrics"
+	"github.com/ReneP92/changeport/internal/snowflake"
 	"github.com/ReneP92/changeport/internal/topics"
 )
 
@@ -52,20 +55,47 @@ func (s *Server) GetTopology(ctx context.Context, _ api.GetTopologyRequestObject
 	if err != nil {
 		return nil, err
 	}
-	sources, _, err := s.sourceTopics(ctx, customer.Name)
+	sources, sourceList, err := s.sourceTopics(ctx, customer.Name)
 	if err != nil {
 		return nil, err
 	}
+	var destinations []v1alpha1.SnowflakeDestination
+	if s.destinations != nil {
+		if destinations, err = s.destinations.List(ctx, customer.Name); err != nil {
+			return nil, err
+		}
+	}
+	thresholds := v1alpha1.DefaultAlertSettings
+	if s.alertSettings != nil {
+		stored, err := s.alertSettings.Get(ctx, customer.Name)
+		if err != nil {
+			return nil, err
+		}
+		if stored != nil {
+			thresholds = stored.Spec
+		}
+	}
 	now := time.Now()
 	values := map[metrics.Query][]metrics.Series{}
-	for _, q := range []metrics.Query{
+	queries := []metrics.Query{
 		metrics.BytesIn, metrics.BytesOut, metrics.ProducerBytes, metrics.ConsumerBytes, metrics.LagSeconds, metrics.LagMessages, metrics.LagCapped,
-	} {
+	}
+	if len(sourceList) > 0 {
+		queries = append(queries, metrics.MessagesIn, metrics.SourceBehind, metrics.SinkCaughtUp, metrics.SinkLandingSince)
+	}
+	for _, q := range queries {
 		if values[q], err = s.metrics.Instant(ctx, customer.Name, q, metrics.Filter{}, now); err != nil {
 			return nil, err
 		}
 	}
+	merged, err := s.mergedRates(ctx, customer.Name, destinations, now)
+	if err != nil {
+		return nil, err
+	}
 	topology := buildTopology(settings, groups, sources, values)
+	topology.Pipelines = buildPipelines(pipelineInputs{
+		sources: sourceList, destinations: destinations, thresholds: thresholds, values: values, merged: merged, now: now,
+	})
 	health := s.healthLevels(ctx, customer.Name)
 	for i := range topology.Topics {
 		topology.Topics[i].Health = health.topic(topology.Topics[i].Name)
@@ -89,7 +119,7 @@ func value(series metrics.Series) float64 {
 func buildTopology(settings []TopicSettings, described []ConsumerGroup, sources map[string]string, values map[metrics.Query][]metrics.Series) api.Topology {
 	out := api.Topology{
 		Producers: []api.TopologyProducer{}, Topics: []api.TopologyTopic{}, Groups: []api.TopologyGroup{},
-		Writes: []api.TopologyWrite{}, Reads: []api.TopologyRead{},
+		Writes: []api.TopologyWrite{}, Reads: []api.TopologyRead{}, Pipelines: []api.TopologyPipeline{},
 	}
 	byTopic := map[string]*api.TopologyTopic{}
 	for _, t := range settings {
@@ -140,6 +170,11 @@ func buildTopology(settings []TopicSettings, described []ConsumerGroup, sources 
 	}
 	for i := range out.Topics {
 		topic := &out.Topics[i]
+		// A source's topic has no writer but the source, whose Connect
+		// worker reports no telemetry.
+		if topic.Source != nil {
+			continue
+		}
 		unreported := float64(topic.BytesInPerSecond) - reported[topic.Name]
 		if unreported > unreportedFloor && unreported > unreportedShare*float64(topic.BytesInPerSecond) {
 			topic.UnreportedBytesInPerSecond = float32(unreported)
@@ -224,4 +259,177 @@ func buildTopology(settings []TopicSettings, described []ConsumerGroup, sources 
 		return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Topic, b.Topic))
 	})
 	return out
+}
+
+// mergeWindow is how far back a destination's rates through its tables
+// look: two of its paces, as it merges once per pace, and 15 minutes at
+// least, so that a fast pace's rate does not jump with each merge.
+func mergeWindow(destination *v1alpha1.SnowflakeDestination) time.Duration {
+	interval := time.Duration(cmp.Or(destination.Spec.IntervalSeconds, int32(snowflake.DefaultIntervalSeconds))) * time.Second
+	return max(15*time.Minute, 2*interval)
+}
+
+// mergedRate is the rows and bytes per second through a destination's
+// table.
+type mergedRate struct{ rows, bytes float64 }
+
+// mergedRates returns the rates through the destinations' tables, by
+// destination and table, such as run/public.orders, each over its
+// destination's window.
+func (s *Server) mergedRates(ctx context.Context, customerID string, destinations []v1alpha1.SnowflakeDestination, now time.Time) (map[string]mergedRate, error) {
+	windows := map[time.Duration][]string{}
+	for i := range destinations {
+		window := mergeWindow(&destinations[i])
+		windows[window] = append(windows[window], destinations[i].Name)
+	}
+	out := map[string]mergedRate{}
+	for window, names := range windows {
+		for _, q := range []metrics.Query{metrics.MergedRows, metrics.MergedBytes} {
+			values, err := s.metrics.Instant(ctx, customerID, q, metrics.Filter{Window: window}, now)
+			if err != nil {
+				return nil, err
+			}
+			for _, series := range values {
+				if !slices.Contains(names, series.Labels["destination"]) {
+					continue
+				}
+				key := series.Labels["destination"] + "/" + series.Labels["table"]
+				rate := out[key]
+				if q == metrics.MergedRows {
+					rate.rows = value(series)
+				} else {
+					rate.bytes = value(series)
+				}
+				out[key] = rate
+			}
+		}
+	}
+	return out, nil
+}
+
+// pipelineInputs are what the pipelines are made of: the customer's
+// sources and destinations, the thresholds of its alerts, which say what
+// is behind, the metrics, and the rates through the destinations' tables.
+type pipelineInputs struct {
+	sources      []v1alpha1.PostgresSource
+	destinations []v1alpha1.SnowflakeDestination
+	thresholds   v1alpha1.AlertSettingsSpec
+	values       map[metrics.Query][]metrics.Series
+	merged       map[string]mergedRate
+	now          time.Time
+}
+
+// buildPipelines follows each table of the customer's sources from its
+// topic into the warehouse tables that deliver it, with how far behind
+// each hop is. Sources and destinations being deleted are left out.
+func buildPipelines(in pipelineInputs) []api.TopologyPipeline {
+	byTopic := func(q metrics.Query) map[string]float64 {
+		out := map[string]float64{}
+		for _, series := range in.values[q] {
+			out[series.Labels["topic"]] = value(series)
+		}
+		return out
+	}
+	changes, bytesIn := byTopic(metrics.MessagesIn), byTopic(metrics.BytesIn)
+	sourceBehind := map[string]float64{}
+	for _, series := range in.values[metrics.SourceBehind] {
+		sourceBehind[series.Labels["source"]] = value(series)
+	}
+	timestamps := func(q metrics.Query) map[string]time.Time {
+		out := map[string]time.Time{}
+		for _, series := range in.values[q] {
+			if seconds := value(series); seconds > 0 {
+				out[series.Labels["destination"]+"/"+series.Labels["table"]] = time.Unix(0, int64(seconds*1e9))
+			}
+		}
+		return out
+	}
+	since := sinkTimes{caughtUp: timestamps(metrics.SinkCaughtUp), landing: timestamps(metrics.SinkLandingSince)}
+
+	out := []api.TopologyPipeline{}
+	for i := range in.sources {
+		source := &in.sources[i]
+		if source.DeletionTimestamp != nil {
+			continue
+		}
+		phase := cmp.Or(source.Status.Phase, v1alpha1.PhasePending)
+		for _, table := range specTables(source) {
+			topic := cdc.TopicName(source.Name, table)
+			pipeline := api.TopologyPipeline{
+				Source: source.Name, Schema: table.Schema, Table: table.Name, Topic: topic,
+				SourceState:      api.TopologyPipelineSourceState(phase),
+				Snapshot:         api.TopologyPipelineSnapshot(v1alpha1.SnapshotPending),
+				ChangesPerSecond: float32(changes[topic]), BytesPerSecond: float32(bytesIn[topic]),
+				WarehouseTables: []api.TopologyWarehouseTable{},
+			}
+			if j := slices.IndexFunc(source.Status.Tables, func(t v1alpha1.TableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name }); j >= 0 {
+				pipeline.Snapshot = api.TopologyPipelineSnapshot(source.Status.Tables[j].Snapshot)
+			}
+			// A stopped source's last report is not how far behind it is,
+			// and Debezium reports -1 until the source reads its first change.
+			if seconds, ok := sourceBehind[source.Name]; ok && seconds >= 0 && (phase == v1alpha1.PhaseStreaming || phase == v1alpha1.PhaseSnapshotting) {
+				pipeline.SourceBehindSeconds = ptr.To(float32(seconds))
+				pipeline.SourceBehind = seconds > float64(in.thresholds.SourceBehind.Seconds)
+			}
+			for j := range in.destinations {
+				if warehouse, ok := warehouseTable(&in.destinations[j], source.Name, table, in, since); ok {
+					pipeline.WarehouseTables = append(pipeline.WarehouseTables, warehouse)
+				}
+			}
+			out = append(out, pipeline)
+		}
+	}
+	slices.SortFunc(out, func(a, b api.TopologyPipeline) int {
+		return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.Schema, b.Schema), cmp.Compare(a.Table, b.Table))
+	})
+	return out
+}
+
+// sinkTimes are when each destination's table last caught up, and when the
+// sink began landing it, by destination and table.
+type sinkTimes struct{ caughtUp, landing map[string]time.Time }
+
+// warehouseTable is the destination's table of a source's table, if the
+// destination delivers it. A table is behind once it has not caught up for
+// longer than its destination's pace and the customer's threshold, counted
+// from when the sink began landing it until it first catches up, as its
+// alert has it; a paused destination's or a stopped or refused table's is
+// not, as each says so itself.
+func warehouseTable(destination *v1alpha1.SnowflakeDestination, source string, table cdc.Table, in pipelineInputs, since sinkTimes) (api.TopologyWarehouseTable, bool) {
+	spec := v1alpha1.PostgresTable{Schema: table.Schema, Name: table.Name}
+	if destination.DeletionTimestamp != nil || destination.Spec.Source != source || !slices.Contains(destination.Spec.Tables, spec) {
+		return api.TopologyWarehouseTable{}, false
+	}
+	interval := cmp.Or(destination.Spec.IntervalSeconds, int32(snowflake.DefaultIntervalSeconds))
+	key := destination.Name + "/" + table.String()
+	out := api.TopologyWarehouseTable{
+		Destination: destination.Name, Name: snowflake.WarehouseName(table.Name), State: api.TopologyWarehouseTableState(v1alpha1.TablePending),
+		Paused: destination.Spec.State == v1alpha1.StateStopped, IntervalSeconds: interval,
+		RowsPerSecond: float32(in.merged[key].rows), BytesPerSecond: float32(in.merged[key].bytes),
+	}
+	if i := slices.IndexFunc(destination.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name }); i >= 0 {
+		status := destination.Status.Tables[i]
+		out.State = api.TopologyWarehouseTableState(status.State)
+		if status.WarehouseTable != "" {
+			out.Name = status.WarehouseTable
+		}
+		if status.Message != "" {
+			out.Message = ptr.To(status.Message)
+		}
+	}
+	// What an earlier destination of the name reported is not this one's.
+	current := func(times map[string]time.Time) (time.Time, bool) {
+		at, ok := times[key]
+		return at, ok && !at.Before(destination.CreationTimestamp.Time)
+	}
+	from, ok := current(since.caughtUp)
+	if ok {
+		out.BehindSeconds = ptr.To(float32(max(0, in.now.Sub(from).Seconds())))
+	} else {
+		from, ok = current(since.landing)
+	}
+	out.Behind = ok && !out.Paused && out.State != api.TopologyWarehouseTableState(v1alpha1.TableStopped) &&
+		out.State != api.TopologyWarehouseTableState(v1alpha1.TableRefused) &&
+		in.now.Sub(from).Seconds() > float64(interval)+float64(in.thresholds.DestinationBehind.Seconds)
+	return out, true
 }

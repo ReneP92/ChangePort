@@ -893,7 +893,10 @@ suite, most of them building the destination: about 8 credits a month from
 pushes to main, besides the pull requests' runs, a weekly run of every job
 (about 1.5 credits a month) and the Go tests', against the test account's
 20. That is why the suite, the Go tests and the console's destination test
-run only for the changes that need them (`hack/ci-changes.sh`).
+run only for the changes that need them (`hack/ci-changes.sh`): the
+console's test may land a source whenever the suite runs, when the console
+runs too, and does when the test itself changes, which does not run the
+suite.
 
 ## Steps
 

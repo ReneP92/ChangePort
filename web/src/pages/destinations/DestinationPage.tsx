@@ -1,6 +1,6 @@
 import { EllipsisIcon } from "lucide-react";
-import { useState } from "react";
-import { Link, useParams } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useParams } from "react-router";
 import {
   errorText,
   ApiError,
@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/select";
 import { aboutDestination } from "@/lib/alerts";
 import { formatAgo } from "@/lib/format";
+import { tableAnchor } from "@/lib/pipelines";
 import { tableName } from "@/lib/tables";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { useNow } from "@/lib/useNow";
@@ -180,6 +181,14 @@ function TablesCard({
   admin: boolean;
 }) {
   const now = useNow();
+  // The data flow map links to a table's row, which shows once the
+  // destination is in.
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash) {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: "center" });
+    }
+  }, [hash]);
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
@@ -200,6 +209,7 @@ function TablesCard({
             <TableRow
               key={tableName(table)}
               table={table}
+              highlighted={hash === `#${tableAnchor(table.schema, table.name)}`}
               now={now}
               destination={destination.name}
               admin={admin}
@@ -220,11 +230,14 @@ export function TableRow({
   now,
   destination = "",
   admin = false,
+  highlighted = false,
 }: {
   table: DestinationTableStatus;
   now: number;
   destination?: string;
   admin?: boolean;
+  /** Whether the row is the one a link led to. */
+  highlighted?: boolean;
 }) {
   const [resyncing, setResyncing] = useState(false);
   const state = tableStates[table.state];
@@ -238,7 +251,15 @@ export function TableRow({
       }
     : undefined;
   return (
-    <li aria-label={tableName(table)} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
+    <li
+      id={tableAnchor(table.schema, table.name)}
+      aria-label={tableName(table)}
+      aria-current={highlighted ? "location" : undefined}
+      className={cn(
+        "flex flex-col gap-2 py-3 first:pt-0 last:pb-0",
+        highlighted && "-mx-2 rounded-md bg-muted/60 px-2 first:pt-3 last:pb-3",
+      )}
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
           {tableName(table)}

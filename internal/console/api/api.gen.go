@@ -763,6 +763,90 @@ func (e TimelineEventKind) Valid() bool {
 	}
 }
 
+// Defines values for TopologyPipelineSnapshot.
+const (
+	TopologyPipelineSnapshotDone    TopologyPipelineSnapshot = "Done"
+	TopologyPipelineSnapshotFailed  TopologyPipelineSnapshot = "Failed"
+	TopologyPipelineSnapshotPending TopologyPipelineSnapshot = "Pending"
+	TopologyPipelineSnapshotRunning TopologyPipelineSnapshot = "Running"
+)
+
+// Valid indicates whether the value is a known member of the TopologyPipelineSnapshot enum.
+func (e TopologyPipelineSnapshot) Valid() bool {
+	switch e {
+	case TopologyPipelineSnapshotDone:
+		return true
+	case TopologyPipelineSnapshotFailed:
+		return true
+	case TopologyPipelineSnapshotPending:
+		return true
+	case TopologyPipelineSnapshotRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TopologyPipelineSourceState.
+const (
+	TopologyPipelineSourceStateDeleting     TopologyPipelineSourceState = "Deleting"
+	TopologyPipelineSourceStateFailed       TopologyPipelineSourceState = "Failed"
+	TopologyPipelineSourceStatePending      TopologyPipelineSourceState = "Pending"
+	TopologyPipelineSourceStateSnapshotting TopologyPipelineSourceState = "Snapshotting"
+	TopologyPipelineSourceStateStopped      TopologyPipelineSourceState = "Stopped"
+	TopologyPipelineSourceStateStreaming    TopologyPipelineSourceState = "Streaming"
+)
+
+// Valid indicates whether the value is a known member of the TopologyPipelineSourceState enum.
+func (e TopologyPipelineSourceState) Valid() bool {
+	switch e {
+	case TopologyPipelineSourceStateDeleting:
+		return true
+	case TopologyPipelineSourceStateFailed:
+		return true
+	case TopologyPipelineSourceStatePending:
+		return true
+	case TopologyPipelineSourceStateSnapshotting:
+		return true
+	case TopologyPipelineSourceStateStopped:
+		return true
+	case TopologyPipelineSourceStateStreaming:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TopologyWarehouseTableState.
+const (
+	TopologyWarehouseTableStateCreating TopologyWarehouseTableState = "Creating"
+	TopologyWarehouseTableStateLoading  TopologyWarehouseTableState = "Loading"
+	TopologyWarehouseTableStateMerging  TopologyWarehouseTableState = "Merging"
+	TopologyWarehouseTableStatePending  TopologyWarehouseTableState = "Pending"
+	TopologyWarehouseTableStateRefused  TopologyWarehouseTableState = "Refused"
+	TopologyWarehouseTableStateStopped  TopologyWarehouseTableState = "Stopped"
+)
+
+// Valid indicates whether the value is a known member of the TopologyWarehouseTableState enum.
+func (e TopologyWarehouseTableState) Valid() bool {
+	switch e {
+	case TopologyWarehouseTableStateCreating:
+		return true
+	case TopologyWarehouseTableStateLoading:
+		return true
+	case TopologyWarehouseTableStateMerging:
+		return true
+	case TopologyWarehouseTableStatePending:
+		return true
+	case TopologyWarehouseTableStateRefused:
+		return true
+	case TopologyWarehouseTableStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TrialApprovalProfile.
 const (
 	TrialApprovalProfileDev        TrialApprovalProfile = "dev"
@@ -2229,6 +2313,9 @@ type TopicUsage struct {
 type Topology struct {
 	Groups []TopologyGroup `json:"groups"`
 
+	// Pipelines Each table of the customer's Postgres sources, from its topic into the warehouse tables of the Snowflake destinations that deliver it
+	Pipelines []TopologyPipeline `json:"pipelines"`
+
 	// Producers The producers that report their own metrics (KIP-714), by Kafka user and client ID
 	Producers []TopologyProducer `json:"producers"`
 
@@ -2251,6 +2338,40 @@ type TopologyGroup struct {
 	Members    int      `json:"members"`
 	Name       string   `json:"name"`
 }
+
+// TopologyPipeline defines model for TopologyPipeline.
+type TopologyPipeline struct {
+	// BytesPerSecond The bytes of those changes, per second
+	BytesPerSecond float32 `json:"bytesPerSecond"`
+
+	// ChangesPerSecond The table's changes the source writes to its topic, per second
+	ChangesPerSecond float32 `json:"changesPerSecond"`
+	Schema           string  `json:"schema"`
+
+	// Snapshot How far copying the table's existing rows is
+	Snapshot TopologyPipelineSnapshot `json:"snapshot"`
+
+	// Source The Postgres source that syncs the table
+	Source string `json:"source"`
+
+	// SourceBehind Whether the source is further behind than the customer's threshold for its alert
+	SourceBehind bool `json:"sourceBehind"`
+
+	// SourceBehindSeconds How long ago the last change the source read happened in the database, while the source runs and reports it
+	SourceBehindSeconds *float32 `json:"sourceBehindSeconds,omitempty"`
+
+	// SourceState The source's phase; Stopped is paused by the customer
+	SourceState     TopologyPipelineSourceState `json:"sourceState"`
+	Table           string                      `json:"table"`
+	Topic           string                      `json:"topic"`
+	WarehouseTables []TopologyWarehouseTable    `json:"warehouseTables"`
+}
+
+// TopologyPipelineSnapshot How far copying the table's existing rows is
+type TopologyPipelineSnapshot string
+
+// TopologyPipelineSourceState The source's phase; Stopped is paused by the customer
+type TopologyPipelineSourceState string
 
 // TopologyProducer defines model for TopologyProducer.
 type TopologyProducer struct {
@@ -2288,6 +2409,40 @@ type TopologyTopic struct {
 	// UnreportedBytesInPerSecond The bytes in per second that no producer reports, from clients that do not report their own metrics, such as older ones
 	UnreportedBytesInPerSecond float32 `json:"unreportedBytesInPerSecond"`
 }
+
+// TopologyWarehouseTable defines model for TopologyWarehouseTable.
+type TopologyWarehouseTable struct {
+	// Behind Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up
+	Behind bool `json:"behind"`
+
+	// BehindSeconds How long ago the table last held every change of its source, once it has
+	BehindSeconds *float32 `json:"behindSeconds,omitempty"`
+
+	// BytesPerSecond The bytes of those changes' messages, per second, over the same window
+	BytesPerSecond float32 `json:"bytesPerSecond"`
+
+	// Destination The Snowflake destination that delivers the table
+	Destination string `json:"destination"`
+
+	// IntervalSeconds How often the destination merges, its pace
+	IntervalSeconds int32 `json:"intervalSeconds"`
+
+	// Message Why the table is refused or stopped
+	Message *string `json:"message,omitempty"`
+
+	// Name The warehouse table, such as ORDERS
+	Name string `json:"name"`
+
+	// Paused Whether the customer paused the destination
+	Paused bool `json:"paused"`
+
+	// RowsPerSecond The rows the table's changes inserted, updated or marked deleted, per second, over two of the destination's paces, and 15 minutes at least
+	RowsPerSecond float32                     `json:"rowsPerSecond"`
+	State         TopologyWarehouseTableState `json:"state"`
+}
+
+// TopologyWarehouseTableState defines model for TopologyWarehouseTable.State.
+type TopologyWarehouseTableState string
 
 // TopologyWrite defines model for TopologyWrite.
 type TopologyWrite struct {

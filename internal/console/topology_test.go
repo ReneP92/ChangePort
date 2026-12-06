@@ -5,6 +5,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/console/api"
 	"github.com/ReneP92/changeport/internal/metrics"
 )
 
@@ -39,7 +43,8 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
 			series(1000, "topic", "orders"),
 			// Most of payments' traffic comes from a client without telemetry.
 			series(5000, "topic", "payments"),
-			series(80, "topic", "shop.public.orders"),
+			// A source's topic, which no producer reports writing: the source.
+			series(8000, "topic", "shop.public.orders"),
 		},
 		metrics.BytesOut: {series(900, "topic", "orders")},
 		metrics.ProducerBytes: {
@@ -83,6 +88,7 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
       "name": "fresh"
     }
   ],
+  "pipelines": [],
   "producers": [
     {
       "bytesPerSecond": 1250,
@@ -128,7 +134,7 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
       "unreportedBytesInPerSecond": 4700
     },
     {
-      "bytesInPerSecond": 80,
+      "bytesInPerSecond": 8000,
       "bytesOutPerSecond": 0,
       "name": "shop.public.orders",
       "source": "shop",
@@ -150,5 +156,235 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
 }`
 	if string(encoded) != want {
 		t.Errorf("buildTopology() =\n%s\nwant\n%s", encoded, want)
+	}
+}
+
+func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	created := metav1.NewTime(now.Add(-24 * time.Hour))
+	tables := []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "customers"}}
+	shop := v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop"},
+		Spec:       v1alpha1.PostgresSourceSpec{Tables: tables},
+		Status: v1alpha1.PostgresSourceStatus{Phase: v1alpha1.PhaseStreaming, Tables: []v1alpha1.TableStatus{
+			{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone},
+			{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotRunning},
+		}},
+	}
+	// A paused source's last report is stale.
+	paused := v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "crm"},
+		Spec:       v1alpha1.PostgresSourceSpec{Tables: tables[:1]},
+		Status:     v1alpha1.PostgresSourceStatus{Phase: v1alpha1.PhaseStopped},
+	}
+	// A source that has read no change yet, which Debezium reports as -1.
+	fresh := v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "fresh"},
+		Spec:       v1alpha1.PostgresSourceSpec{Tables: tables[1:]},
+		Status:     v1alpha1.PostgresSourceStatus{Phase: v1alpha1.PhaseStreaming},
+	}
+	gone := v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "gone", DeletionTimestamp: &created}, Spec: v1alpha1.PostgresSourceSpec{Tables: tables}}
+	destination := func(name string, interval int32, state string, statuses ...v1alpha1.DestinationTableStatus) v1alpha1.SnowflakeDestination {
+		return v1alpha1.SnowflakeDestination{
+			ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: created},
+			Spec:       v1alpha1.SnowflakeDestinationSpec{Source: "shop", Tables: tables, IntervalSeconds: interval, State: state},
+			Status:     v1alpha1.SnowflakeDestinationStatus{Tables: statuses},
+		}
+	}
+	lake := destination("lake", 60, "",
+		v1alpha1.DestinationTableStatus{Schema: "public", Name: "orders", State: v1alpha1.TableMerging, WarehouseTable: "ORDERS"},
+		v1alpha1.DestinationTableStatus{Schema: "public", Name: "customers", State: v1alpha1.TableStopped, WarehouseTable: "CUSTOMERS", Message: "A column changed type."})
+	// Paused, and far behind: it says it is paused, not behind.
+	archive := destination("archive", 900, v1alpha1.StateStopped)
+	// Delivers orders only, to another schema.
+	reports := destination("reports", 3600, "", v1alpha1.DestinationTableStatus{Schema: "public", Name: "orders", State: v1alpha1.TableMerging, WarehouseTable: "ORDERS"})
+	reports.Spec.Tables = tables[:1]
+	// Loading orders for two hours without catching up once.
+	late := destination("late", 60, "", v1alpha1.DestinationTableStatus{Schema: "public", Name: "orders", State: v1alpha1.TableLoading})
+	late.Spec.Tables = tables[:1]
+
+	thresholds := v1alpha1.DefaultAlertSettings
+	thresholds.SourceBehind.Seconds = 600
+	thresholds.DestinationBehind.Seconds = 1800
+	ago := func(d time.Duration) float64 { return float64(now.Add(-d).Unix()) }
+	got := buildPipelines(pipelineInputs{
+		sources:      []v1alpha1.PostgresSource{shop, paused, fresh, gone},
+		destinations: []v1alpha1.SnowflakeDestination{lake, archive, reports, late},
+		thresholds:   thresholds,
+		values: map[metrics.Query][]metrics.Series{
+			metrics.MessagesIn:   {series(12, "topic", "shop.public.orders"), series(3, "topic", "crm.public.orders")},
+			metrics.BytesIn:      {series(4800, "topic", "shop.public.orders")},
+			metrics.SourceBehind: {series(700, "source", "shop"), series(5, "source", "crm"), series(-0.001, "source", "fresh")},
+			metrics.SinkCaughtUp: {
+				series(ago(4*time.Second), "destination", "lake", "table", "public.orders"),
+				series(ago(3*time.Hour), "destination", "lake", "table", "public.customers"),
+				series(ago(3*time.Hour), "destination", "archive", "table", "public.orders"),
+				// Past its pace of an hour and 30 minutes more.
+				series(ago(91*time.Minute), "destination", "reports", "table", "public.orders"),
+				// Of an earlier destination of the name.
+				series(ago(48*time.Hour), "destination", "archive", "table", "public.customers"),
+			},
+			metrics.SinkLandingSince: {
+				series(ago(2*time.Hour), "destination", "late", "table", "public.orders"),
+				// It has caught up since.
+				series(ago(5*time.Hour), "destination", "lake", "table", "public.orders"),
+				// Of an earlier destination of the name.
+				series(ago(48*time.Hour), "destination", "archive", "table", "public.customers"),
+			},
+		},
+		merged: map[string]mergedRate{"lake/public.orders": {rows: 10, bytes: 4000}},
+		now:    now,
+	})
+	encoded, err := json.MarshalIndent(got, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[
+  {
+    "bytesPerSecond": 0,
+    "changesPerSecond": 3,
+    "schema": "public",
+    "snapshot": "Pending",
+    "source": "crm",
+    "sourceBehind": false,
+    "sourceState": "Stopped",
+    "table": "orders",
+    "topic": "crm.public.orders",
+    "warehouseTables": []
+  },
+  {
+    "bytesPerSecond": 0,
+    "changesPerSecond": 0,
+    "schema": "public",
+    "snapshot": "Pending",
+    "source": "fresh",
+    "sourceBehind": false,
+    "sourceState": "Streaming",
+    "table": "customers",
+    "topic": "fresh.public.customers",
+    "warehouseTables": []
+  },
+  {
+    "bytesPerSecond": 0,
+    "changesPerSecond": 0,
+    "schema": "public",
+    "snapshot": "Running",
+    "source": "shop",
+    "sourceBehind": true,
+    "sourceBehindSeconds": 700,
+    "sourceState": "Streaming",
+    "table": "customers",
+    "topic": "shop.public.customers",
+    "warehouseTables": [
+      {
+        "behind": false,
+        "behindSeconds": 10800,
+        "bytesPerSecond": 0,
+        "destination": "lake",
+        "intervalSeconds": 60,
+        "message": "A column changed type.",
+        "name": "CUSTOMERS",
+        "paused": false,
+        "rowsPerSecond": 0,
+        "state": "Stopped"
+      },
+      {
+        "behind": false,
+        "bytesPerSecond": 0,
+        "destination": "archive",
+        "intervalSeconds": 900,
+        "name": "CUSTOMERS",
+        "paused": true,
+        "rowsPerSecond": 0,
+        "state": "Pending"
+      }
+    ]
+  },
+  {
+    "bytesPerSecond": 4800,
+    "changesPerSecond": 12,
+    "schema": "public",
+    "snapshot": "Done",
+    "source": "shop",
+    "sourceBehind": true,
+    "sourceBehindSeconds": 700,
+    "sourceState": "Streaming",
+    "table": "orders",
+    "topic": "shop.public.orders",
+    "warehouseTables": [
+      {
+        "behind": false,
+        "behindSeconds": 4,
+        "bytesPerSecond": 4000,
+        "destination": "lake",
+        "intervalSeconds": 60,
+        "name": "ORDERS",
+        "paused": false,
+        "rowsPerSecond": 10,
+        "state": "Merging"
+      },
+      {
+        "behind": false,
+        "behindSeconds": 10800,
+        "bytesPerSecond": 0,
+        "destination": "archive",
+        "intervalSeconds": 900,
+        "name": "ORDERS",
+        "paused": true,
+        "rowsPerSecond": 0,
+        "state": "Pending"
+      },
+      {
+        "behind": true,
+        "behindSeconds": 5460,
+        "bytesPerSecond": 0,
+        "destination": "reports",
+        "intervalSeconds": 3600,
+        "name": "ORDERS",
+        "paused": false,
+        "rowsPerSecond": 0,
+        "state": "Merging"
+      },
+      {
+        "behind": true,
+        "bytesPerSecond": 0,
+        "destination": "late",
+        "intervalSeconds": 60,
+        "name": "ORDERS",
+        "paused": false,
+        "rowsPerSecond": 0,
+        "state": "Loading"
+      }
+    ]
+  }
+]`
+	if string(encoded) != want {
+		t.Errorf("buildPipelines() =\n%s\nwant\n%s", encoded, want)
+	}
+}
+
+// TestTheTopologyFollowsPipelines: the topology's pipelines come from the
+// customer's sources and destinations, with each destination's rates over
+// two of its paces and what is behind by the customer's thresholds.
+func TestTheTopologyFollowsPipelines(t *testing.T) {
+	f := newFixture(t)
+	f.sources.addApp("public.orders", "public.customers")
+	f.destinations.addWarehouse("public.orders")
+	// orders caught up at 09:40 (fakeCaughtUp), long past its pace of 15
+	// minutes and the customer's 30 more.
+	f.alertSettings.settings["acme"] = &v1alpha1.AlertSettings{Spec: v1alpha1.DefaultAlertSettings}
+	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
+	status, body, _ := get(t, f.handler, "/api/customer/topology", member)
+	if status != 200 {
+		t.Fatalf("GET = %d %s", status, body)
+	}
+	got := decode[api.Topology](t, body).Pipelines
+	if len(got) != 2 || got[0].Table != "customers" || len(got[0].WarehouseTables) != 0 || got[1].Topic != "app.public.orders" || len(got[1].WarehouseTables) != 1 {
+		t.Fatalf("the pipelines %+v", got)
+	}
+	orders := got[1].WarehouseTables[0]
+	if orders.Destination != "warehouse" || orders.Name != "ORDERS" || orders.IntervalSeconds != 900 ||
+		orders.RowsPerSecond != 2 || orders.BytesPerSecond != 800 || orders.BehindSeconds == nil || !orders.Behind {
+		t.Errorf("the warehouse table of orders %+v", orders)
 	}
 }

@@ -2063,6 +2063,8 @@ export interface components {
             docs?: string;
         };
         Topology: {
+            /** @description Each table of the customer's Postgres sources, from its topic into the warehouse tables of the Snowflake destinations that deliver it */
+            pipelines: components["schemas"]["TopologyPipeline"][];
             /** @description The producers that report their own metrics (KIP-714), by Kafka user and client ID */
             producers: components["schemas"]["TopologyProducer"][];
             topics: components["schemas"]["TopologyTopic"][];
@@ -2071,6 +2073,57 @@ export interface components {
             writes: components["schemas"]["TopologyWrite"][];
             /** @description Consumer groups reading topics */
             reads: components["schemas"]["TopologyRead"][];
+        };
+        TopologyPipeline: {
+            /** @description The Postgres source that syncs the table */
+            source: string;
+            schema: string;
+            table: string;
+            topic: string;
+            /**
+             * @description The source's phase; Stopped is paused by the customer
+             * @enum {string}
+             */
+            sourceState: "Pending" | "Snapshotting" | "Streaming" | "Stopped" | "Failed" | "Deleting";
+            /**
+             * @description How far copying the table's existing rows is
+             * @enum {string}
+             */
+            snapshot: "Pending" | "Running" | "Done" | "Failed";
+            /** @description How long ago the last change the source read happened in the database, while the source runs and reports it */
+            sourceBehindSeconds?: number;
+            /** @description Whether the source is further behind than the customer's threshold for its alert */
+            sourceBehind: boolean;
+            /** @description The table's changes the source writes to its topic, per second */
+            changesPerSecond: number;
+            /** @description The bytes of those changes, per second */
+            bytesPerSecond: number;
+            warehouseTables: components["schemas"]["TopologyWarehouseTable"][];
+        };
+        TopologyWarehouseTable: {
+            /** @description The Snowflake destination that delivers the table */
+            destination: string;
+            /** @description The warehouse table, such as ORDERS */
+            name: string;
+            /** @enum {string} */
+            state: "Pending" | "Refused" | "Creating" | "Loading" | "Merging" | "Stopped";
+            /** @description Why the table is refused or stopped */
+            message?: string;
+            /** @description Whether the customer paused the destination */
+            paused: boolean;
+            /** @description How long ago the table last held every change of its source, once it has */
+            behindSeconds?: number;
+            /** @description Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up */
+            behind: boolean;
+            /**
+             * Format: int32
+             * @description How often the destination merges, its pace
+             */
+            intervalSeconds: number;
+            /** @description The rows the table's changes inserted, updated or marked deleted, per second, over two of the destination's paces, and 15 minutes at least */
+            rowsPerSecond: number;
+            /** @description The bytes of those changes' messages, per second, over the same window */
+            bytesPerSecond: number;
         };
         TopologyProducer: {
             /** @description The Kafka user and client ID, which writes name */

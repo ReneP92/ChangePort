@@ -3644,8 +3644,13 @@ components:
           description: Its page in the customer docs, relative to the docs' address, such as troubleshooting/consumer-too-slow.html
     Topology:
       type: object
-      required: [producers, topics, groups, writes, reads]
+      required: [producers, topics, groups, writes, reads, pipelines]
       properties:
+        pipelines:
+          type: array
+          description: Each table of the customer's Postgres sources, from its topic into the warehouse tables of the Snowflake destinations that deliver it
+          items:
+            $ref: "#/components/schemas/TopologyPipeline"
         producers:
           type: array
           description: The producers that report their own metrics (KIP-714), by Kafka user and client ID
@@ -3669,6 +3674,78 @@ components:
           description: Consumer groups reading topics
           items:
             $ref: "#/components/schemas/TopologyRead"
+    TopologyPipeline:
+      type: object
+      required: [source, schema, table, topic, sourceState, snapshot, sourceBehind, changesPerSecond, bytesPerSecond, warehouseTables]
+      properties:
+        source:
+          type: string
+          description: The Postgres source that syncs the table
+        schema:
+          type: string
+        table:
+          type: string
+        topic:
+          type: string
+        sourceState:
+          type: string
+          enum: [Pending, Snapshotting, Streaming, Stopped, Failed, Deleting]
+          description: The source's phase; Stopped is paused by the customer
+        snapshot:
+          type: string
+          enum: [Pending, Running, Done, Failed]
+          description: How far copying the table's existing rows is
+        sourceBehindSeconds:
+          type: number
+          description: How long ago the last change the source read happened in the database, while the source runs and reports it
+        sourceBehind:
+          type: boolean
+          description: Whether the source is further behind than the customer's threshold for its alert
+        changesPerSecond:
+          type: number
+          description: The table's changes the source writes to its topic, per second
+        bytesPerSecond:
+          type: number
+          description: The bytes of those changes, per second
+        warehouseTables:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopologyWarehouseTable"
+    TopologyWarehouseTable:
+      type: object
+      required: [destination, name, state, paused, behind, intervalSeconds, rowsPerSecond, bytesPerSecond]
+      properties:
+        destination:
+          type: string
+          description: The Snowflake destination that delivers the table
+        name:
+          type: string
+          description: The warehouse table, such as ORDERS
+        state:
+          type: string
+          enum: [Pending, Refused, Creating, Loading, Merging, Stopped]
+        message:
+          type: string
+          description: Why the table is refused or stopped
+        paused:
+          type: boolean
+          description: Whether the customer paused the destination
+        behindSeconds:
+          type: number
+          description: How long ago the table last held every change of its source, once it has
+        behind:
+          type: boolean
+          description: Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up
+        intervalSeconds:
+          type: integer
+          format: int32
+          description: How often the destination merges, its pace
+        rowsPerSecond:
+          type: number
+          description: The rows the table's changes inserted, updated or marked deleted, per second, over two of the destination's paces, and 15 minutes at least
+        bytesPerSecond:
+          type: number
+          description: The bytes of those changes' messages, per second, over the same window
     TopologyProducer:
       type: object
       required: [id, clientId, principal, bytesPerSecond]
