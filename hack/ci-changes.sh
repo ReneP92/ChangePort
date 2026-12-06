@@ -147,11 +147,11 @@ while IFS= read -r file; do
   esac
 done <<<"$files"
 
-# A push runs every job, those using credits as its files need them.
 # The console's destination tests land a source whenever the destinations
 # suite runs, as what changes its results can change theirs.
 [[ ${need[e2e_destinations]} == false ]] || mark "${why[e2e_destinations]}" console_destinations
 
+# A push runs every job, those using credits as its files need them.
 if [[ $all_but_credits == true ]]; then
   mark --all "${free[@]}"
 fi

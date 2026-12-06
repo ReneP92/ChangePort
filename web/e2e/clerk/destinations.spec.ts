@@ -285,15 +285,18 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   // leads to the table's row on the destination's page.
   await page.goto("/");
   const pipelines = main.getByRole("list", { name: "Pipelines" });
-  await expect(pipelines).toBeVisible({ timeout: 30_000 });
-  // Other tests' sources of the customer may push it past the first few.
-  const more = main.getByRole("button", { name: /^Show all \d+ pipelines$/ });
-  if (await more.isVisible()) {
-    await more.click();
-  }
   const pipeline = pipelines.getByRole("listitem").filter({
     hasText: "orders table to ORDERS in Snowflake",
   });
+  // Other tests' sources of the customer may push it past the first few,
+  // as they come and go.
+  const more = main.getByRole("button", { name: /^Show all \d+ pipelines$/ });
+  await expect(async () => {
+    if (!(await pipeline.isVisible()) && (await more.isVisible())) {
+      await more.click();
+    }
+    await expect(pipeline).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 2 * 60_000 });
   await expect(pipeline).toContainText(/, (\d+ (seconds?|minutes?) behind|merging)/, {
     timeout: 2 * 60_000,
   });
