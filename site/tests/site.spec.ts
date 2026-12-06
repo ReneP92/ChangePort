@@ -38,6 +38,7 @@ async function storyInView(page: Page) {
 const docs = [
   "/docs/",
   "/docs/connecting.html",
+  "/docs/postgres.html",
   "/docs/topics.html",
   "/docs/troubleshooting/",
   "/docs/troubleshooting/consumer-too-slow.html",
