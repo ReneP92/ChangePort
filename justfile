@@ -169,10 +169,10 @@ alerting-config env:
 alerting-check:
     hack/alerting-check.sh
 
-# Give the console on kind its Clerk keys from .env (see .env.sample)
+# Give the console its Clerk keys from .env (see .env.sample): kind, dev or prod (prod needs CONFIRM=prod)
 [group('Images')]
-console-config:
-    hack/console-config.sh
+console-config env="kind":
+    hack/console-config.sh {{ env }}
 
 # Check the console on kind as a browser reaches it, with Playwright
 [group('Images')]

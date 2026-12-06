@@ -6,9 +6,9 @@ composes the modules in `modules/`:
 
 - `management`: the Organization, its guardrails, single sign-on and cost
   alerts. No workload runs here.
-- `dev` and `prod`: VPC, EKS, S3, IAM and the zone of the customer
-  endpoints, and in prod the domain's records, the image registry and the
-  landing site.
+- `dev` and `prod`: VPC, EKS, S3, IAM, the zone of the customer endpoints
+  and the console's address, and in prod the domain's records, the image
+  registry and the landing site.
 
 Nothing has been applied yet; [Setting up the accounts](#setting-up-the-accounts)
 lists the steps.
@@ -222,8 +222,10 @@ zones of their own in Route 53, where external-dns and cert-manager work
 with the cluster's AWS roles.
 
 - **The domain's records** (`modules/domain`, prod): CAA records that let
-  Let's Encrypt, for cert-manager, and Amazon, for the landing site's ACM
-  certificate, issue certificates for the domain. Cloudflare adds its own
+  Let's Encrypt, for cert-manager, Amazon, for the landing site's and the
+  consoles' ACM certificates, and Google Trust Services, for Clerk's names,
+  issue certificates for the domain, and Clerk's records
+  ([Console](#console-modulesconsole)). Cloudflare adds its own
   certificate authorities to the answer while its Universal SSL is on, and a
   vendor that serves one of the domain's names with its own certificate,
   such as a custom domain, needs its authority added here. The landing
@@ -269,9 +271,9 @@ with it cookies, with prod: `console.dev.changeport.app`, not
   which some routers drop. Kafka needs a name per broker, so it uses
   `changeport.test`, reserved and never public, which `hack/host-dns.sh`
   points at the host gateway.
-- **Still to come:** the console's records and Clerk's production instance
-  with its records (#58), and external-dns and cert-manager on EKS (#28).
-  The site's, the CAA and the Kafka zones' records are written here.
+- **Still to come:** external-dns and cert-manager on EKS (#28). The
+  site's, the console's, Clerk's, the CAA and the Kafka zones' records are
+  written here.
 
 ### Cloudflare tokens
 
@@ -315,8 +317,9 @@ control planes there.
   `changeport.io/customer-nodes=true`, which the per-customer NodeClasses
   select (`eksDedicatedNodes` in `internal/provisioning/spec.go`).
 - **Public subnets**, a /24 per zone in the last quarter, hold the NAT
-  gateways and the internet-facing Network Load Balancers of the customers'
-  Kafka listeners. They carry `kubernetes.io/role/elb`.
+  gateways, the internet-facing Network Load Balancers of the customers'
+  Kafka listeners and the console's load balancer. They carry
+  `kubernetes.io/role/elb`.
 - **An S3 gateway endpoint** on the private route tables carries tiered
   storage traffic, which would otherwise pay NAT gateway charges per byte.
 
@@ -373,6 +376,11 @@ EKS Pod Identity, `changeport-<env>-kafka-broker`, the names
   with the role, with session tags on, so every session carries the pod's
   namespace, which is also the customer's key prefix (`customer-<id>/`).
   Sessions of namespaces not named `customer-*` get nothing.
+- **The provisioner's role**, `changeport-<env>-provisioner`, which the
+  provisioning service's pods assume through Pod Identity, may create, read,
+  update and delete the Pod Identity associations of the environment's
+  cluster and pass the brokers' role, and no other role, to them
+  (`internal/provisioning/podidentity.go`).
 
 After an apply, check with the IAM policy simulator that two customers cannot
 reach each other's prefix:
@@ -380,6 +388,51 @@ reach each other's prefix:
 ```bash
 just tiered-storage-isolation-test dev
 ```
+
+## Console (`modules/console`)
+
+Each environment's console is reached at its address
+([Addresses](#addresses)) through an internet-facing Application Load
+Balancer that EKS Auto Mode creates for the console's Ingress
+(`deploy/components/eks-console`), named `changeport-<env>-console`.
+
+- **The certificate** is ACM's, for the console's address, validated through
+  the domain's zone on Cloudflare and renewed by ACM for as long as the
+  record stays. The load balancer holds it and speaks TLS 1.2 and 1.3 only,
+  on port 443 alone: `.app` names are on browsers' HSTS preload list, so no
+  browser asks for plain HTTP. `hack/platform-apply.sh` gives the Ingress
+  its ARN, from Terraform's `console_certificate_arn`.
+- **The record** is a CNAME of the load balancer on Cloudflare, not proxied,
+  so the console's sessions are seen by no one between the browser and AWS.
+  The load balancer is Auto Mode's, not Terraform's: a load balancer made
+  here could reach the console's pods only through a TargetGroupBinding,
+  whose target group Auto Mode deletes with the binding. So Terraform finds
+  it by its `changeport.io/endpoint=console` tag and its cluster's, and
+  writes the record on the first apply after the platform's has created
+  it: Terraform, then `just platform-apply <env>`, then Terraform again. The
+  drift check notices a load balancer that is made anew.
+- **Sign-in:** dev's console signs in with Clerk's development instance, as
+  kind's does; prod's with Clerk's production instance at
+  `clerk.changeport.app` and `accounts.changeport.app`.
+  `just console-config dev` (or `CONFIRM=prod just console-config prod`)
+  writes each environment's keys from `.env` (`.env.sample`).
+
+Setting up Clerk's production instance, once, before prod's console:
+
+1. In the Clerk dashboard, create the production instance of the Changeport
+   application for `changeport.app`, then Domains lists the records it
+   needs: `clerk`, `accounts`, `clkmail`, `clk._domainkey` and
+   `clk2._domainkey`. Put them in prod's `clerk_records`
+   (`terraform.tfvars.example`), and in the `TERRAFORM_TFVARS_PROD` secret,
+   and apply prod. Check that `dig CAA changeport.app` lists `pki.goog` and
+   `letsencrypt.org`, and that Clerk's dashboard shows its certificates
+   issued.
+2. Set the production instance up as the development one is (README.md,
+   Console): its organization settings, the Changeport staff organization
+   and its allowed origin, `https://console.changeport.app`.
+3. Put its keys and the staff organization's ID in `.env` as
+   `CLERK_PROD_PUBLISHABLE_KEY`, `CLERK_PROD_SECRET_KEY` and
+   `CHANGEPORT_PROD_STAFF_ORG_ID`, then `CONFIRM=prod just console-config prod`.
 
 ## Images (`modules/ecr`, prod only)
 

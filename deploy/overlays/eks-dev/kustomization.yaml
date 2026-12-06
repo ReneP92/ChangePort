@@ -11,19 +11,35 @@ resources:
   - ../../base/victoria-metrics
   - ../../base/victoria-logs
   - ../../base/alerting
-# The platform's own images in ECR.
 components:
+  # The platform's own images in ECR.
   - ../../components/eks-images
+  # The console's Ingress and load balancer.
+  - ../../components/eks-console
 patches:
-  # Nothing to run until the console's image is in ECR and it has an
-  # ingress and a Clerk production instance (#58).
+  # The console's address, which its sessions must name, and its load
+  # balancer's name, which is at most 32 characters.
   - target:
       kind: Deployment
       name: changeport-console
     patch: |-
       - op: replace
-        path: /spec/replicas
-        value: 0
+        path: /spec/template/spec/containers/0/env/0/value
+        value: https://console.dev.changeport.app
+  - target:
+      kind: IngressClassParams
+      name: changeport-console
+    patch: |-
+      - op: replace
+        path: /spec/loadBalancerName
+        value: changeport-dev-console
+  - target:
+      kind: Ingress
+      name: changeport-console
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: console.dev.changeport.app
   # The platform the provisioner provisions customers on.
   - target:
       kind: Deployment
@@ -32,11 +48,6 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: -platform=eks-dev
-      # Nothing to run until its image is published to ECR (eks-images)
-      # and the environment is brought up (#28).
-      - op: replace
-        path: /spec/replicas
-        value: 0
   # The environment of every metric.
   - target:
       kind: Deployment

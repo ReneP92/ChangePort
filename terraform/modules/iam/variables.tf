@@ -12,3 +12,8 @@ variable "tiered_storage_bucket_arn" {
   description = "ARN of the tiered storage bucket (terraform/modules/s3)."
   type        = string
 }
+
+variable "cluster_name" {
+  description = "Name of the environment's EKS cluster, where the provisioning service's Pod Identity association goes."
+  type        = string
+}

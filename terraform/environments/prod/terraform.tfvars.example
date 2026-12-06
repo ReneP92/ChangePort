@@ -3,3 +3,13 @@
 
 # Where the EKS API may be reached from, such as your own address as a /32.
 api_allowed_cidrs = ["203.0.113.10/32"]
+
+# The records of Clerk's production instance, as its dashboard's Domains page
+# lists them, once it exists (terraform/README.md, Console).
+# clerk_records = {
+#   clerk             = "frontend-api.clerk.services"
+#   accounts          = "accounts.clerk.services"
+#   clkmail           = "mail.<id>.clerk.services"
+#   "clk._domainkey"  = "dkim1.<id>.clerk.services"
+#   "clk2._domainkey" = "dkim2.<id>.clerk.services"
+# }

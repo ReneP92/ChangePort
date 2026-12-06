@@ -61,7 +61,8 @@ module "vpc" {
 module "domain" {
   source = "../../modules/domain"
 
-  domain = local.domain
+  domain        = local.domain
+  clerk_records = var.clerk_records
 }
 
 # The zone of the customers' endpoints, delegated from the domain's zone.
@@ -102,6 +103,7 @@ module "iam" {
 
   name                      = local.name
   cluster_arn               = module.eks.cluster_arn
+  cluster_name              = module.eks.cluster_name
   tiered_storage_bucket_arn = module.s3.tiered_storage_bucket_arn
 }
 
@@ -123,4 +125,14 @@ module "static_site" {
   cloudflare_zone_id        = module.domain.cloudflare_zone_id
   github_repository_subject = local.github_repository_subject
   github_oidc_provider_arn  = module.github_oidc.provider_arn
+}
+
+# The console's address, its certificate and its record (terraform/README.md,
+# Console).
+module "console" {
+  source = "../../modules/console"
+
+  hostname           = "console.${local.domain}"
+  cloudflare_zone_id = module.domain.cloudflare_zone_id
+  cluster_name       = module.eks.cluster_name
 }

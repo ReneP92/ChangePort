@@ -70,6 +70,27 @@ components="deploy/overlays/$overlay"
 if [[ $env == kind ]]; then
   kind_local_overlay
   components=$KIND_LOCAL_OVERLAY
+else
+  # The console's load balancer serves the certificate Terraform made and
+  # validated, whose ARN only Terraform knows (terraform/modules/console).
+  certificate=$(terraform -chdir="terraform/environments/$env" output -raw console_certificate_arn 2>/dev/null || true)
+  [[ $certificate == arn:aws:acm:* ]] || die "Terraform has no console_certificate_arn for $env; apply terraform/environments/$env first"
+  components=$(mktemp -d "$ROOT/deploy/overlays/.platform-apply.XXXXXX")
+  trap 'rm -rf "$components"' EXIT
+  cat >"$components/kustomization.yaml" <<KUSTOMIZATION
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../$overlay
+patches:
+  - target:
+      kind: IngressClassParams
+      name: changeport-console
+    patch: |-
+      - op: replace
+        path: /spec/certificateARNs
+        value: ["$certificate"]
+KUSTOMIZATION
 fi
 log "Applying the $overlay platform components to $KUBE_CONTEXT"
 apply "$components"

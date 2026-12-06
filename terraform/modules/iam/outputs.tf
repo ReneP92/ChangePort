@@ -7,3 +7,8 @@ output "kafka_broker_policy" {
   description = "The brokers' permissions, for checking them with the IAM policy simulator."
   value       = jsonencode(local.kafka_broker_policy)
 }
+
+output "provisioner_role_name" {
+  description = "Name of the provisioning service's role, which its pods assume through EKS Pod Identity."
+  value       = aws_iam_role.provisioner.name
+}

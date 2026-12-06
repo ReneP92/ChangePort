@@ -102,5 +102,16 @@ module "iam" {
 
   name                      = local.name
   cluster_arn               = module.eks.cluster_arn
+  cluster_name              = module.eks.cluster_name
   tiered_storage_bucket_arn = module.s3.tiered_storage_bucket_arn
+}
+
+# The console's address, its certificate and its record (terraform/README.md,
+# Console).
+module "console" {
+  source = "../../modules/console"
+
+  hostname           = "console.dev.${local.domain}"
+  cloudflare_zone_id = data.cloudflare_zone.domain.zone_id
+  cluster_name       = module.eks.cluster_name
 }
