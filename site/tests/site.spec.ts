@@ -15,7 +15,7 @@ async function holdClock(page: Page) {
 }
 
 /**
- * Scrolls the hero's model into view, and waits until the page knows: its
+ * Scrolls the hero's map into view, and waits until the page knows: its
  * story only plays while in view. An observer of the test's own reports in
  * the same step as the page's, after it.
  */
@@ -82,31 +82,41 @@ test("the 404 page leads home, and keeps out of search engines", async ({ page }
   await expect(page).toHaveURL(/\/$/);
 });
 
-test("the hero's model draws white blocks, with changes moving between them", async ({ page }) => {
+test("the hero's map draws its sources, Changeport and apps, with changes moving between them", async ({
+  page,
+}) => {
   await page.goto("/");
   test.skip((page.viewportSize()?.width ?? 0) < 640, "Phones get the streams as a column");
-  const diagram = page.locator("svg[data-flow]:visible");
-  await expect(diagram).toHaveAttribute("role", "img");
-  const drawn = await diagram.evaluate((svg) => {
-    const node = svg.querySelector(".node");
-    return node
-      ? {
-          node: getComputedStyle(node).fill,
-          moving: svg.querySelectorAll("animateMotion").length > 0,
-        }
-      : null;
-  });
-  expect(drawn).toEqual({ node: "rgb(255, 255, 255)", moving: true });
+  const map = page.locator(".flow-map:visible");
+  await expect(map).toHaveAttribute("role", "img");
+  await expect(map.locator(".flow-name")).toHaveText(
+    [...(Object.keys(topics) as Source[]), ...(Object.keys(subscriptions) as App[])].map(
+      (id) => names[id],
+    ),
+  );
+  for (const name of Object.values(names)) {
+    await expect(map).toHaveAttribute("aria-label", new RegExp(name));
+  }
+  await expect(map.locator(".flow-card").first()).toHaveCSS(
+    "background-color",
+    "rgb(255, 255, 255)",
+  );
+  const moving = await map
+    .locator(".flow-dots")
+    .evaluateAll((lines) =>
+      lines.every((line) => getComputedStyle(line).animationName === "flow-dots"),
+    );
+  expect(moving).toBe(true);
 });
 
 test("phones get the hero's streams as a column, with every reader", async ({ page }) => {
   // The story waits, so that the column shows the page's own state.
   await holdClock(page);
   await page.goto("/");
-  test.skip((page.viewportSize()?.width ?? 0) >= 640, "Wider screens get the model");
+  test.skip((page.viewportSize()?.width ?? 0) >= 640, "Wider screens get the map");
   const column = page.locator("[data-scene] [role=img]:visible");
   await expect(column).toHaveAccessibleName(
-    /subscribed to them: billing, fraud-checks, search-indexer and warehouse-sync\. Here search-indexer, then Postgres: shop, falls behind and catches up; In plain words says which, right now\.$/,
+    /subscribed to them: billing, fraud-checks and search-indexer, and loads shop\.public\.orders into Snowflake: analytics\. Here search-indexer, then Postgres: shop, falls behind and catches up; In plain words says which, right now\.$/,
   );
   await expect(column.locator(".stream-label")).toHaveText(
     [
@@ -116,7 +126,7 @@ test("phones get the hero's streams as a column, with every reader", async ({ pa
       "billing",
       "fraud-checks",
       "search-indexer falling behind",
-      "warehouse-sync",
+      "Snowflake: analytics",
     ],
     { useInnerText: true },
   );
@@ -139,7 +149,7 @@ test("the phone column and the plain words route as the model does", async ({ pa
       rgb(colors[source]),
     );
   }
-  // Each reader's dots, in the column and on the model, are its sources'.
+  // Each reader's dots, in the column, are its sources'.
   for (const app of apps) {
     const want = subscriptions[app].map((s) => rgb(colors[s]));
     for (const chip of await page
@@ -150,6 +160,16 @@ test("the phone column and the plain words route as the model does", async ({ pa
         .locator(".rounded-full")
         .evaluateAll((spans) => spans.map((span) => getComputedStyle(span).backgroundColor));
       expect(dots, names[app]).toEqual(want);
+    }
+  }
+  // Each wire on the map carries its sources' changes, in their colors.
+  for (const id of [...sources, ...apps]) {
+    const from = id in topics ? [id as Source] : subscriptions[id as App];
+    const dots = page.locator(`[data-wire="${id}"] .flow-dots`);
+    await expect(dots).toHaveCount(from.length);
+    for (const [i, source] of from.entries()) {
+      await expect(dots.nth(i)).toHaveAttribute("data-from", source);
+      await expect(dots.nth(i)).toHaveCSS("stroke", rgb(colors[source]));
     }
   }
   const plain = await page
@@ -168,7 +188,7 @@ test("the hero's story goes on from the page's state, and raises and clears aler
   await holdClock(page);
   await page.goto("/");
   await storyInView(page);
-  const alert = (id: string) => page.locator(`[data-alert="${id}"]`);
+  const card = (id: string) => page.locator(`.flow-card[data-chip="${id}"]`);
   const status = page.locator('[data-status="search"]');
   const pg = page.locator('[data-scene] [data-chip="pg"]:visible');
   // search-indexer, behind as the page starts, falls further behind.
@@ -176,24 +196,54 @@ test("the hero's story goes on from the page's state, and raises and clears aler
   await expect(status).toHaveText("falling behind");
   await expect(status).toHaveClass(/is-severe/);
   if (wide(page)) {
-    await expect(alert("search")).toBeVisible();
-    await expect(page.locator('.stack[data-node="search"]')).toHaveClass(/is-severe/);
+    await expect(card("search")).toHaveClass(/is-severe/);
+    await expect(card("search").locator(".flow-detail")).toBeVisible();
+    await expect(card("search").locator(".flow-detail")).toHaveText(
+      "1,085 changes wait for it to read them.",
+    );
+    await expect(page.locator('[data-queue="search"] .level.on')).toHaveCount(7);
   }
   // Then it catches up, and all is quiet.
   await page.clock.runFor(6_000);
-  await expect(status).toHaveText("caught up");
+  await expect(status).toHaveText("up to date");
   await expect(pg).not.toHaveClass(/is-behind/);
+  await expect(page.locator('[data-say="none"]')).not.toHaveAttribute("hidden");
   if (wide(page)) {
-    await expect(alert("search")).toBeHidden();
-    await expect(alert("none")).toBeVisible();
+    await expect(page.locator('[data-behind="search"]')).toHaveText("Up to date");
+    await expect(card("search").locator(".flow-detail")).toBeHidden();
   }
   // Then Postgres: shop falls behind.
   await page.clock.runFor(7_000);
   await expect(pg).toHaveClass(/is-behind/);
   await expect(page.locator('[data-say="pg"]')).not.toHaveAttribute("hidden");
+  // The latest change has moved on to the fourth, one every four seconds.
+  await expect(page.locator("[data-latest]:visible")).toHaveText(
+    "Postgres: shop · Order #48214 was placed",
+  );
   if (wide(page)) {
-    await expect(alert("pg")).toBeVisible();
-    await expect(alert("none")).toBeHidden();
+    await expect(card("pg").locator(".flow-detail")).toBeVisible();
+    await expect(card("pg").locator(".flow-kind")).toBeHidden();
+  }
+});
+
+test("the hero's latest change reads label first, and keeps its height as it moves on", async ({
+  page,
+}) => {
+  await holdClock(page);
+  await page.goto("/");
+  await storyInView(page);
+  const label = page.getByText("Latest change", { exact: true });
+  const latest = page.locator("[data-latest]:visible");
+  const [labelBox, latestBox] = [await label.boundingBox(), await latest.boundingBox()];
+  // Beside the change on one row where the figure is wide enough, else above it.
+  expect(
+    labelBox!.x + labelBox!.width <= latestBox!.x || labelBox!.y + labelBox!.height <= latestBox!.y,
+  ).toBe(true);
+  const row = label.locator("..");
+  const height = (await row.boundingBox())!.height;
+  for (let turn = 0; turn < 4; turn++) {
+    await page.clock.runFor(4_000);
+    expect((await row.boundingBox())!.height).toBe(height);
   }
 });
 
@@ -224,18 +274,27 @@ test("the hero tells its streams in plain words, and back", async ({ page }) => 
 
 test("the hero's plain words never leave its streams with a gap below them", async ({ page }) => {
   await page.goto("/");
-  // The two views share one place, as tall as the taller of them.
+  // The two views share one place, as tall as the taller of them, which
+  // should be the streams: their content, measured with each view's padding
+  // and border.
   for (const width of [320, 360, 412, 480, 640, 1024, 1280]) {
     await page.setViewportSize({ width, height: 900 });
-    const [scene, plain] = await page.evaluate(() => [
-      Math.max(
-        ...[...document.querySelectorAll("[data-scene] > *")].map(
-          (view) => view.getBoundingClientRect().height,
-        ),
-      ),
-      document.querySelector("[data-plain]")!.getBoundingClientRect().height,
-    ]);
-    expect(plain, `at ${width}px`).toBeLessThanOrEqual(scene + 1.5);
+    const [scene, plain] = await page.evaluate(() =>
+      ["[data-scene]", "[data-plain]"].map((selector) => {
+        const view = document.querySelector<HTMLElement>(selector)!;
+        const style = getComputedStyle(view);
+        const edges = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"]
+          .map((edge) => parseFloat(style[edge as keyof CSSStyleDeclaration] as string))
+          .reduce((sum, edge) => sum + edge);
+        const children = [...view.children].map((child) => child.getBoundingClientRect());
+        return (
+          edges +
+          Math.max(...children.map((box) => box.bottom)) -
+          Math.min(...children.filter((box) => box.height).map((box) => box.top))
+        );
+      }),
+    );
+    expect(plain, `at ${width}px`).toBeLessThanOrEqual(scene! + 1.5);
   }
 });
 
@@ -339,9 +398,9 @@ test("phones get a menu, and nothing scrolls sideways", async ({ page }) => {
   await page.locator("summary", { hasText: "Menu" }).click();
   await page
     .getByRole("navigation", { name: "Site" })
-    .getByRole("link", { name: "Questions" })
+    .getByRole("link", { name: "The console" })
     .click();
-  await expect(page).toHaveURL(/#faq$/);
+  await expect(page).toHaveURL(/#tour$/);
   // The menu closes, so that it does not cover where it led.
   await expect(page.getByRole("navigation", { name: "Site" })).toBeHidden();
 });
@@ -406,27 +465,18 @@ test.describe("with reduced motion", () => {
     await page.clock.runFor(20_000);
     await expect(page.locator('[data-status="search"]')).toHaveText("falling behind");
     await expect(page.locator('[data-say="search"]')).not.toHaveAttribute("hidden");
+    await expect(page.locator("[data-latest]:visible")).toContainText("Order #48213");
     if (wide(page)) {
-      await expect(page.locator('[data-alert="search"]')).toBeVisible();
+      await expect(page.locator('.flow-card[data-chip="search"] .flow-detail')).toBeVisible();
     }
   });
 
   test("the hero keeps still, and every section shows", async ({ page }) => {
     await page.goto("/");
-    const paused = await page
-      .locator("svg[data-flow]")
-      .evaluateAll((svgs) => svgs.every((svg) => (svg as SVGSVGElement).animationsPaused()));
-    expect(paused).toBe(true);
     const running = await page
-      .locator(".stream-link, .belt, .stack-ring, .console-log")
-      .evaluateAll((elements) =>
-        elements.filter(
-          (element) =>
-            getComputedStyle(element).animationName !== "none" ||
-            getComputedStyle(element, "::after").animationName !== "none",
-        ),
-      );
-    expect(running).toHaveLength(0);
+      .locator("[data-streams]")
+      .evaluate((figure) => figure.getAnimations({ subtree: true }).length);
+    expect(running).toBe(0);
     await page.locator("[data-cdc]").scrollIntoViewIfNeeded();
     await page.waitForTimeout(3_500);
     await expect(page.locator("[data-cdc-messages] > li").first()).toContainText("41");

@@ -10,10 +10,10 @@ review before launch.
 It is plain HTML with Tailwind's CSS in the console's brand
 ([docs/brand](brand)), and one small script with no framework,
 `site/src/main.ts`, for its animations and interactive parts: the hero's
-model of data streaming through Changeport, which plays a story of an app
+map of data streaming through Changeport, which plays a story of an app
 and then a source falling behind and the alerts Changeport raises (a column
 of labels on phones, whose text keeps its size), and also tells the same in
-plain words, the Postgres change data capture demo,
+plain words, with the latest change under it, the Postgres change data capture demo,
 the lag simulator and the console tour. There are no cookies, no analytics and no
 third-party requests. Vite builds it into `site/dist`, a folder of static
 files, which CloudFront serves from a private bucket in the prod account
@@ -41,11 +41,14 @@ just site-check   # type-check, format-check, build, test, then Lighthouse
 - **Shared parts**, such as the header and footer, are in
   `site/src/partials`. A page includes one where it says
   `<!-- include:header -->`.
-- **The hero's model** is drawn by `site/scripts/streams.ts` where the
-  page says `<!-- include:streams -->`, and `site/src/main.ts` plays its
-  story. Both take the model from `site/src/model.ts`: its sources and
-  apps, which app subscribes to which source, what Changeport watches, and
-  the second of the story the page starts at. The phone column and the
+- **The hero's map** is drawn by `site/scripts/streams.ts` where the
+  page says `<!-- include:streams -->`, as cards laid out in em off a font
+  size that follows its width, so that it scales as one drawing, and the
+  latest changes where it says `<!-- include:latest -->`.
+  `site/src/main.ts` plays its story. Both take the model from
+  `site/src/model.ts`: its sources and apps, which app subscribes to which
+  source, what Changeport watches, what each card says at each level of
+  changes waiting, and the second of the story the page starts at. The phone column and the
   plain words are written in `index.html`, and a test checks that they
   route as the model does.
 - **Addresses** come from the environment when the site is built:
