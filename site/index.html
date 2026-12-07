@@ -562,9 +562,9 @@
               From where your data lives to where it's needed
             </h2>
             <p class="mt-5 text-lg leading-relaxed text-pretty text-neutral-600">
-              Changeport runs the connections to Postgres and Snowflake for you. Everything else
-              speaks Kafka, so your own services and applications join with the client libraries
-              they already use.
+              Changeport runs the connections to your Postgres database and your Snowflake account
+              for you. Everything else speaks Kafka, so your own services and applications join with
+              the client libraries they already use.
             </p>
           </div>
           <div
@@ -575,22 +575,22 @@
               <h3 class="mb-3 text-sm font-medium text-neutral-500">Sources</h3>
               <div class="grid gap-4 md:grid-cols-2 lg:flex-1 lg:grid-cols-1 lg:grid-rows-2">
                 <article class="rounded-2xl border border-neutral-200 bg-white p-6">
-                  <div class="flex items-center justify-between gap-3">
-                    <h4 class="flex items-center gap-2.5 font-semibold">
+                  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <h4 class="flex items-center gap-2.5 font-semibold whitespace-nowrap">
                       <span aria-hidden="true" class="flex size-5"
                         ><!-- include:postgresLogo --></span
                       >
-                      Postgres
+                      Your Postgres
                     </h4>
                     <span
-                      class="rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium text-teal-dark"
-                      >Run by Changeport</span
+                      class="rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-teal-dark"
+                      >Managed connector</span
                     >
                   </div>
                   <p class="mt-3 text-sm leading-relaxed text-neutral-600">
-                    Every insert, update and delete in the tables you choose, starting with the rows
-                    already there. You run the SQL it gives you, and your application stays as it
-                    is.
+                    Your database, wherever it runs. Changeport reads every insert, update and
+                    delete in the tables you choose, starting with the rows already there. You run
+                    the SQL it gives you, and your application stays as it is.
                   </p>
                   <a
                     href="/docs/postgres.html"
@@ -599,8 +599,8 @@
                   >
                 </article>
                 <article class="rounded-2xl border border-neutral-200 bg-white p-6">
-                  <div class="flex items-center justify-between gap-3">
-                    <h4 class="flex items-center gap-2.5 font-semibold">
+                  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <h4 class="flex items-center gap-2.5 font-semibold whitespace-nowrap">
                       <svg
                         aria-hidden="true"
                         viewBox="0 0 24 24"
@@ -613,7 +613,7 @@
                       Your services
                     </h4>
                     <span
-                      class="rounded-full border border-neutral-200 px-2 py-0.5 text-xs font-medium text-neutral-600"
+                      class="rounded-full border border-neutral-200 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-neutral-600"
                       >Your code</span
                     >
                   </div>
@@ -693,22 +693,22 @@
               <h3 class="mb-3 text-sm font-medium text-neutral-500">Destinations</h3>
               <div class="grid gap-4 md:grid-cols-2 lg:flex-1 lg:grid-cols-1 lg:grid-rows-2">
                 <article class="rounded-2xl border border-neutral-200 bg-white p-6">
-                  <div class="flex items-center justify-between gap-3">
-                    <h4 class="flex items-center gap-2.5 font-semibold">
+                  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <h4 class="flex items-center gap-2.5 font-semibold whitespace-nowrap">
                       <span aria-hidden="true" class="flex size-5"
                         ><!-- include:snowflakeLogo --></span
                       >
-                      Snowflake
+                      Your Snowflake
                     </h4>
                     <span
-                      class="rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium text-teal-dark"
-                      >Run by Changeport</span
+                      class="rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-teal-dark"
+                      >Managed connector</span
                     >
                   </div>
                   <p class="mt-3 text-sm leading-relaxed text-neutral-600">
-                    Each table lands in a Snowflake table of its own, merged by its key, exactly
-                    once. You choose how often it loads, which sets what your Snowflake warehouse
-                    costs.
+                    Your account. Changeport loads each table into a Snowflake table of its own,
+                    merged by its key, exactly once. You choose how often it loads, which sets what
+                    your Snowflake warehouse costs.
                   </p>
                   <a
                     href="/docs/snowflake.html"
@@ -717,8 +717,8 @@
                   >
                 </article>
                 <article class="rounded-2xl border border-neutral-200 bg-white p-6">
-                  <div class="flex items-center justify-between gap-3">
-                    <h4 class="flex items-center gap-2.5 font-semibold">
+                  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <h4 class="flex items-center gap-2.5 font-semibold whitespace-nowrap">
                       <svg
                         aria-hidden="true"
                         viewBox="0 0 24 24"
@@ -731,7 +731,7 @@
                       Your apps
                     </h4>
                     <span
-                      class="rounded-full border border-neutral-200 px-2 py-0.5 text-xs font-medium text-neutral-600"
+                      class="rounded-full border border-neutral-200 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-neutral-600"
                       >Your code</span
                     >
                   </div>
@@ -749,7 +749,7 @@
             </div>
           </div>
           <p data-reveal class="mt-10 text-sm text-neutral-600">
-            Postgres to Snowflake is the first pair Changeport runs. Need another source or
+            Postgres to Snowflake is the first pair Changeport connects. Need another source or
             destination? Say so in your trial request.
           </p>
         </div>
