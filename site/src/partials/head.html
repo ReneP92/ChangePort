@@ -2,9 +2,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="theme-color" content="#111111" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-<!-- Hidden states for the animations apply only where the script runs. -->
+<!--
+  Hidden states for the animations apply only where the script runs. The
+  theme, the reader's choice or else their system's, is set before the page
+  draws, so that it never flashes the other one (main.ts keeps it).
+-->
 <script>
   document.documentElement.classList.add("js");
+  try {
+    var theme = localStorage.getItem("changeport-theme");
+  } catch (refused) {}
+  document.documentElement.dataset.theme =
+    theme === "dark" || theme === "light"
+      ? theme
+      : matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
 </script>
 <link rel="stylesheet" href="/src/style.css" />
 <script type="module" src="/src/main.ts"></script>

@@ -468,6 +468,68 @@ test("the docs show examples in several languages as tabs, and remember the choi
   expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(listBox!.x + listBox!.width);
 });
 
+/** The theme's button a reader can reach: the header's, or on a phone the menu's. */
+async function themeButton(page: Page) {
+  if (!wide(page)) {
+    await page.locator("summary", { hasText: "Menu" }).click();
+  }
+  return page.getByRole("button", { name: "Dark mode" }).locator("visible=true");
+}
+
+test("the site follows the system's theme until the reader turns it, and remembers", async ({
+  page,
+}) => {
+  const html = page.locator("html");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(html).toHaveAttribute("data-theme", "dark");
+
+  const button = await themeButton(page);
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await button.click();
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await expect(button).toHaveAttribute("aria-pressed", "false");
+  // The choice holds over the system's, on this page and the next. Each
+  // change of the system's is waited for, as Chromium tells the page a
+  // frame later, and two within a frame cancel out.
+  await page.evaluate(() => {
+    const changes = globalThis as unknown as { changes: number };
+    changes.changes = 0;
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => changes.changes++);
+  });
+  for (const [i, colorScheme] of (["light", "dark"] as const).entries()) {
+    await page.emulateMedia({ colorScheme });
+    await expect
+      .poll(() => page.evaluate(() => (globalThis as unknown as { changes: number }).changes))
+      .toBe(i + 1);
+  }
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.goto("/docs/connecting.html");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await (await themeButton(page)).click();
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+});
+
+test("the theme turns over where the browser refuses the page its storage", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Refused", "SecurityError");
+      },
+    });
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await (await themeButton(page)).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
 test("the docs lead from page to page, and nothing scrolls sideways", async ({ page }) => {
   await page.goto("/");
   if (wide(page)) {
@@ -553,16 +615,22 @@ test.describe("every page, fully shown", () => {
   // every element, which Lighthouse's audit of the first screen does not.
   test.use({ reducedMotion: "reduce" });
 
-  for (const path of pages) {
-    test(`${path} has no accessibility violations`, async ({ page }) => {
-      await page.goto(path);
-      const results = await new AxeBuilder({ page }).analyze();
-      expect(
-        results.violations.map(
-          (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`,
-        ),
-      ).toEqual([]);
-    });
+  for (const colorScheme of ["light", "dark"] as const) {
+    for (const path of pages) {
+      test(`${path} has no accessibility violations in the ${colorScheme} theme`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({ colorScheme });
+        await page.goto(path);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+        const results = await new AxeBuilder({ page }).analyze();
+        expect(
+          results.violations.map(
+            (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`,
+          ),
+        ).toEqual([]);
+      });
+    }
   }
 });
 
@@ -606,5 +674,8 @@ test.describe("without JavaScript", () => {
     await expect(page.locator("[data-scene]")).toBeVisible();
     await expect(page.locator("[data-view-toggle]")).toBeHidden();
     await expect(page.locator("[data-clock]")).toBeHidden();
+    for (const button of await page.locator("[data-theme-toggle]").all()) {
+      await expect(button).toBeHidden();
+    }
   });
 });

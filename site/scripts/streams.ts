@@ -157,7 +157,7 @@ function changeport() {
     .map(([source, op, table]) => `<li><b style="--c:${colors[source]}">${op}</b> ${table}</li>`)
     .join("");
   return (
-    `<div class="flow-hub">` +
+    `<div class="flow-hub island" data-theme="light">` +
     `<span class="flow-hub-name"><svg viewBox="0 0 32 32" aria-hidden="true">` +
     `<rect x="7" y="8" width="13" height="3.6" rx="1.8" fill="white" />` +
     `<rect x="7" y="14.2" width="8.5" height="3.6" rx="1.8" fill="white" />` +

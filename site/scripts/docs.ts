@@ -249,9 +249,11 @@ async function parse(name: string): Promise<Page> {
           problems.push(`has code in ${lang ?? "no language"}, not one of ${languages.join(", ")}`);
           return "";
         }
+        // Both themes' colors, the dark ones as variables that style.css
+        // switches to in the dark theme.
         return highlighter.codeToHtml(text, {
           lang: language,
-          theme: "github-light-high-contrast",
+          themes: { light: "github-light-high-contrast", dark: "github-dark-high-contrast" },
         });
       },
       // A diagram is a paragraph of its own (see diagram below); a figure
@@ -405,7 +407,7 @@ function languageRun(tokens: Token[], from: number): Section[] {
 }
 
 const highlighting = createHighlighter({
-  themes: ["github-light-high-contrast"],
+  themes: ["github-light-high-contrast", "github-dark-high-contrast"],
   langs: [...languages],
 });
 
