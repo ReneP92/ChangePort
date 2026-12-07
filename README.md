@@ -12,38 +12,10 @@ per customer; see [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 
 ## Architecture
 
-```text
-                                Customer team
-                              (browser, HTTPS)
-                                      |
-                                      v
-+-- Control plane: Go services ---------------------------------------------+
-|                                                                           |
-|  +-------------------+    +---------v---------+    +-------------------+  |
-|  | Provisioning      |    | API and React UI  |<---| Metrics, alerting |  |
-|  | cmd/provisioner   |    | topology, lag,    |    | VictoriaMetrics,  |  |
-|  |                   |    | diagnoses, usage  |    | Alertmanager      |  |
-|  +-------------------+    +-------------------+    +-------------------+  |
-|                               login: Clerk                                |
-+------------|-------------------------------------------------^------------+
-             | Kubernetes API:                                 |
-             | namespace, node pool,        broker and client  |
-             v Kafka (one template)     metrics, tenant label  |
-+-- Data plane: one EKS cluster per environment, 3 AZs --------|------------+
-|                                                                           |
-|  strimzi namespace: Strimzi cluster operator, watching all namespaces     |
-|                                                                           |
-|  +-- customer-acme --------------+     +-- customer-globex ------------+  |
-|  | Kafka 4.3, KRaft, RF 3        |     | Kafka 4.3, KRaft, RF 3        |  |
-|  | brokers across 3 AZs          |     | brokers across 3 AZs          |  |
-|  | dedicated nodes (Auto Mode)   |     | dedicated nodes (Auto Mode)   |  |
-|  +-------------------------------+     +-------------------------------+  |
-|                  ^                                     |                  |
-+------------------|-------------------------------------|------------------+
-                   |                                     v
-        Customer applications                    S3 tiered storage
-      over TLS to their own cluster             (history for replay)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/overview-dark.svg">
+  <img alt="The customer team uses the control plane's API and React UI over HTTPS. Provisioning creates each customer's namespace, node pool and Kafka cluster in the data plane through the Kubernetes API, from one template, and broker and client metrics with a tenant label flow back to metrics and alerting. The data plane is one EKS cluster per environment across three availability zones, with the Strimzi operator and a namespace per customer. Customer applications connect over TLS straight to their own cluster, and history moves to S3 tiered storage." src="docs/architecture/overview.svg" width="880">
+</picture>
 
 Every customer's Kafka cluster runs in its own namespace on dedicated nodes,
 inside one EKS cluster per environment. Customer applications connect
