@@ -16,6 +16,9 @@
   --color-teal-dark: #0f766e;
 }
 
+/* Laptop screens so short that the hero would run past the fold. */
+@custom-variant short (@media (min-width: 64rem) and (max-height: 48rem));
+
 :root {
   /* Lets the questions' answers open with a transition, where supported. */
   interpolate-size: allow-keywords;
@@ -96,28 +99,23 @@ html {
 
 /*
  * A source or app that falls behind, past the threshold: amber, or red once
- * far behind. On phones, its label says so in words.
+ * far behind. On phones its label keeps its width, and the line under the
+ * column says who.
  */
+.stream-label {
+  transition:
+    border-color 400ms,
+    background-color 400ms;
+}
+
 .stream-label.is-behind {
-  border-color: #f2d29c;
+  border-color: #f0d6a4;
+  background: #fdf8ee;
 }
 
 .stream-label.is-severe {
-  border-color: #f3b7b9;
-}
-
-.stream-status {
-  display: none;
-  font-weight: 500;
-  color: var(--color-amber-700);
-}
-
-.stream-label.is-behind .stream-status {
-  display: inline;
-}
-
-.stream-label.is-severe .stream-status {
-  color: var(--color-red-700);
+  border-color: #edc2bd;
+  background: #fdf4f3;
 }
 
 .stream-row-status {
