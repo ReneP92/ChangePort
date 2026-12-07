@@ -117,10 +117,13 @@ again as they change under `just site-dev`. The pages are written into
   start with its file's name, so that two diagrams on a page never share
   one. They are drawn in the site's colors (ink, teal and greys, and red
   for what is dropped) at about 720 wide, and shrink to four fifths of
-  that at most, then scroll sideways in their frame on a phone. HTML is
-  refused, as in the rest of the docs.
+  that at most, then scroll sideways in their frame on a phone. The dark
+  theme turns their lightness over and keeps their hues, so draw them in
+  the light theme's colors only. HTML is refused, as in the rest of the
+  docs.
 - **Code is highlighted** when the site is built (Shiki, its high-contrast
-  light theme), so the pages need no script for it.
+  light and dark themes, the dark one's colors as variables the dark theme
+  switches to), so the pages need no script for it.
 - **Folders' index pages,** such as `/docs/`, are served by the CloudFront
   function that redirects www (`terraform/modules/static-site`), as the
   bucket has no folders.
@@ -139,9 +142,10 @@ itself, that the questions open, that phones get a menu and nothing scrolls
 sideways, that the hero tells its streams in plain words and back, that
 reduced motion keeps the hero still, that without the script every section
 and console screen shows, and that the docs lead from
-page to page with nothing scrolling sideways. axe checks every page, and a
-page of each kind of the docs, for accessibility violations, such as text
-or code without enough contrast, with
+page to page with nothing scrolling sideways, and that the theme follows the
+system until the reader turns it. axe checks every page, and a page of each
+kind of the docs, in both themes, for accessibility violations, such as
+text or code without enough contrast, with
 reduced motion so that every section is on show: Lighthouse only audits
 what is visible on load, and misses what waits to rise into view.
 
@@ -153,6 +157,21 @@ near-black text (`--color-ink`), neutral greys, `--color-mist` to set every
 other section apart, and the brand's teal as the one accent, kept apart from
 the navy and blues of other streaming products. Small grey text is
 `neutral-600` or darker wherever it may sit on mist.
+
+There is a dark theme as well. It follows the reader's system until they
+turn it with the header's button (on a phone, the menu's), and then keeps
+their choice in `localStorage`. An inline script in `head.html` sets
+`data-theme` on the root before the page draws, so it never flashes the
+other theme; without the script the site is light. Every color is a token
+in `site/src/style.css`, set for both themes there, and the dark theme
+turns the greys over, so `text-ink`, `bg-white` and `neutral-600` keep
+their contrast in both. Write new colors as tokens or the palette entries
+`style.css` sets for both themes, never as hex codes, which stay as they
+are; Tailwind's other colors, such as `teal-300`, are the same in both. The parts that are
+dark in both themes, such as the announcement, the console-like cards and
+the closing call to action, say `data-theme="light"`, which keeps the
+light palette inside them; cards of them also take `island` for an edge
+in the dark theme. The console screens stay light, as the console is.
 
 On wide screens the hero fills the screen under the announcement and the
 header, so the next section starts exactly at the fold, whatever the

@@ -1,7 +1,21 @@
 <footer class="border-t border-neutral-200">
   <div class="mx-auto grid max-w-6xl gap-10 px-6 py-14 md:grid-cols-[1.4fr_1fr_1fr_1fr]">
     <div>
-      <img src="/logo.svg" alt="Changeport" width="140" height="19" class="h-[19px] w-[140px]" />
+      <img
+        src="/logo.svg"
+        alt="Changeport"
+        width="140"
+        height="19"
+        class="h-[19px] w-[140px] dark:hidden"
+      />
+      <img
+        src="/logo-dark.svg"
+        alt="Changeport"
+        width="140"
+        height="19"
+        loading="lazy"
+        class="hidden h-[19px] w-[140px] dark:block"
+      />
       <p class="mt-4 max-w-xs text-sm leading-relaxed text-neutral-600">
         Real-time data streams from your database and your services, with a console that explains
         them as they flow.

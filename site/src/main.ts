@@ -753,6 +753,62 @@ function codeTabs(): void {
   window.addEventListener("hashchange", show);
 }
 
+/**
+ * The theme: the reader's choice, remembered where the browser lets the
+ * page, or else their system's, which it follows as it changes. head.html
+ * sets it before the page draws; the header's button turns it over.
+ */
+function theme(): void {
+  const key = "changeport-theme";
+  const root = document.documentElement;
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-theme-toggle]");
+  const show = (dark: boolean) => {
+    // The whole page turns at once: without this, the parts with color
+    // transitions would fade over while the rest has already turned.
+    root.classList.add("theme-turning");
+    root.dataset.theme = dark ? "dark" : "light";
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => root.classList.remove("theme-turning")),
+    );
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String(dark));
+    }
+  };
+  const valid = (value: string | null) => value === "dark" || value === "light";
+  let chosen = false;
+  try {
+    chosen = valid(localStorage.getItem(key));
+  } catch {
+    // Storage refused: the system's theme holds, until the reader turns it.
+  }
+  show(root.dataset.theme === "dark");
+  // A choice made in another of the site's tabs.
+  window.addEventListener("storage", (event) => {
+    if (event.key === key && valid(event.newValue)) {
+      chosen = true;
+      show(event.newValue === "dark");
+    }
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (event) => {
+    if (!chosen) {
+      show(event.matches);
+    }
+  });
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const dark = root.dataset.theme !== "dark";
+      chosen = true;
+      show(dark);
+      try {
+        localStorage.setItem(key, dark ? "dark" : "light");
+      } catch {
+        // Storage refused: the choice holds for this page only.
+      }
+    });
+  }
+}
+
+theme();
 header();
 menu();
 reveal();

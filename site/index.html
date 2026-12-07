@@ -34,7 +34,7 @@
         ></div>
         <div
           aria-hidden="true"
-          class="absolute inset-0 -z-10 bg-[radial-gradient(rgb(17_17_17/0.09)_1px,transparent_1px)] mask-[radial-gradient(ellipse_at_70%_40%,black,transparent_70%)] bg-size-[22px_22px]"
+          class="absolute inset-0 -z-10 bg-[radial-gradient(var(--color-hero-dot)_1px,transparent_1px)] mask-[radial-gradient(ellipse_at_70%_40%,black,transparent_70%)] bg-size-[22px_22px]"
         ></div>
         <div
           class="mx-auto grid w-full max-w-6xl items-center gap-14 px-6 pt-16 pb-20 sm:pt-24 lg:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] lg:gap-8 lg:py-10 short:py-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] xl:gap-14"
@@ -135,7 +135,7 @@
             <div class="mt-4 grid">
               <div
                 data-scene
-                class="relative rounded-xl border border-neutral-200 bg-[#f6f6f3] bg-[radial-gradient(#d9d9d3_1px,transparent_1.2px)] bg-size-[16px_16px] p-3 [grid-area:1/1] sm:p-0"
+                class="relative rounded-xl border border-neutral-200 bg-panel bg-[radial-gradient(var(--color-dot)_1px,transparent_1.2px)] bg-size-[16px_16px] p-3 [grid-area:1/1] sm:p-0"
               >
                 <!-- Wide: the streams as a map (scripts/streams.ts). -->
                 <!-- include:streams -->
@@ -158,7 +158,7 @@
                     >
                   </div>
                   <div class="stream-link"></div>
-                  <div class="rounded-xl bg-ink p-3 text-white">
+                  <div data-theme="light" class="island rounded-xl bg-ink p-3 text-white">
                     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
                       <span class="flex items-center gap-2 text-sm font-semibold">
                         <svg viewBox="0 0 32 32" class="size-5">
@@ -631,12 +631,18 @@
             </div>
             <div aria-hidden="true" class="flex items-center justify-center">
               <svg viewBox="0 0 40 12" class="w-10 rotate-90 lg:rotate-0">
-                <path d="M2 6h31" stroke="#c9c9c3" stroke-width="2" stroke-dasharray="2 6" />
+                <path
+                  d="M2 6h31"
+                  stroke="var(--color-dash)"
+                  stroke-width="2"
+                  stroke-dasharray="2 6"
+                />
                 <path d="M31 1.5 37 6l-6 4.5" fill="none" stroke="#0d9488" stroke-width="2" />
               </svg>
             </div>
             <div
-              class="rounded-2xl bg-ink p-6 text-white shadow-[0_20px_60px_-24px_rgb(17_17_17/0.45)] lg:self-center"
+              data-theme="light"
+              class="island rounded-2xl bg-ink p-6 text-white shadow-[0_20px_60px_-24px_rgb(17_17_17/0.45)] lg:self-center"
             >
               <h3 class="flex items-center gap-2 font-semibold">
                 <svg aria-hidden="true" viewBox="0 0 32 32" class="size-6">
@@ -685,7 +691,12 @@
             </div>
             <div aria-hidden="true" class="flex items-center justify-center">
               <svg viewBox="0 0 40 12" class="w-10 rotate-90 lg:rotate-0">
-                <path d="M2 6h31" stroke="#c9c9c3" stroke-width="2" stroke-dasharray="2 6" />
+                <path
+                  d="M2 6h31"
+                  stroke="var(--color-dash)"
+                  stroke-width="2"
+                  stroke-dasharray="2 6"
+                />
                 <path d="M31 1.5 37 6l-6 4.5" fill="none" stroke="#0d9488" stroke-width="2" />
               </svg>
             </div>
@@ -818,7 +829,8 @@
           <figure
             data-reveal
             data-cdc
-            class="relative rounded-3xl bg-ink p-4 text-white shadow-[0_24px_70px_-28px_rgb(17_17_17/0.5)] sm:p-6"
+            data-theme="light"
+            class="island relative rounded-3xl bg-ink p-4 text-white shadow-[0_24px_70px_-28px_rgb(17_17_17/0.5)] sm:p-6"
           >
             <figcaption class="sr-only">
               The Postgres table public.orders beside its topic, shop.public.orders: every insert
@@ -1662,7 +1674,8 @@
       <!-- The closing call to action, over streams of data. -->
       <section aria-labelledby="start" class="px-4 pb-16 sm:px-6">
         <div
-          class="relative isolate mx-auto max-w-6xl overflow-hidden rounded-3xl bg-ink px-6 py-20 text-white sm:px-14"
+          data-theme="light"
+          class="island relative isolate mx-auto max-w-6xl overflow-hidden rounded-3xl bg-ink px-6 py-20 text-white sm:px-14"
         >
           <svg
             aria-hidden="true"

@@ -14,6 +14,148 @@
   --color-ink-soft: #2a2a2a;
   --color-teal: #0d9488;
   --color-teal-dark: #0f766e;
+  --color-panel: #f6f6f3;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/*
+ * The palette of each theme. Dark turns the greys over, so that each part
+ * keeps its contrast: the light page goes dark, ink text goes light, and a
+ * button of ink becomes a light one. Parts that are dark in both themes,
+ * such as the announcement and the console-like cards, say
+ * data-theme="light" and keep the light palette inside (see below). The
+ * main script sets the theme on the root before the page draws (head.html).
+ */
+:root,
+[data-theme="light"] {
+  --color-white: #ffffff;
+  --color-mist: #fafafa;
+  --color-ink: #111111;
+  --color-ink-soft: #2a2a2a;
+  --color-panel: #f6f6f3;
+  --color-neutral-50: oklch(98.5% 0 none);
+  --color-neutral-100: oklch(97% 0 none);
+  --color-neutral-200: oklch(92.2% 0 none);
+  --color-neutral-300: oklch(87% 0 none);
+  --color-neutral-400: oklch(70.8% 0 none);
+  --color-neutral-500: oklch(55.6% 0 none);
+  --color-neutral-600: oklch(43.9% 0 none);
+  --color-neutral-700: oklch(37.1% 0 none);
+  --color-neutral-800: oklch(26.9% 0 none);
+  --color-neutral-900: oklch(20.5% 0 none);
+  --color-teal-dark: #0f766e;
+  --color-teal-50: oklch(98.4% 0.014 180.72);
+  --color-teal-700: oklch(51.1% 0.096 186.391);
+  --color-amber-50: oklch(98.7% 0.022 95.277);
+  --color-amber-300: oklch(87.9% 0.169 91.605);
+  --color-amber-700: oklch(55.5% 0.163 48.998);
+  --color-amber-900: oklch(41.4% 0.112 45.904);
+  --color-red-50: oklch(97.1% 0.013 17.38);
+  --color-red-200: oklch(88.5% 0.062 18.334);
+  --color-red-600: oklch(57.7% 0.245 27.325);
+  --color-red-700: oklch(50.5% 0.213 27.518);
+  --color-emerald-50: oklch(97.9% 0.021 166.113);
+  --color-emerald-200: oklch(90.5% 0.093 164.15);
+  --color-emerald-700: oklch(50.8% 0.118 165.612);
+  --color-emerald-800: oklch(43.2% 0.095 166.913);
+  /* The warm greys of the hero's map. */
+  --color-warm-100: #f1f1ee;
+  --color-warm-200: #dcdcd7;
+  --color-warm-300: #cfcfca;
+  --color-warm-400: #b9b9b2;
+  --color-dot: #d9d9d3;
+  --color-hero-dot: rgb(17 17 17 / 0.09);
+  --color-dash: #c9c9c3;
+  /* A source or app behind, amber, and far behind, red. */
+  --color-warn: #fdf8ee;
+  --color-warn-line: #f0d6a4;
+  --color-warn-wire: #e9c27d;
+  --color-warn-text: #7a4a00;
+  --color-alarm: #fdf4f3;
+  --color-alarm-line: #edc2bd;
+  --color-alarm-wire: #e2a39c;
+  --color-alarm-text: #8f2420;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-white: #0c0c0e;
+  --color-mist: #131316;
+  --color-ink: #ededef;
+  --color-ink-soft: #d4d4d8;
+  --color-panel: #111114;
+  --color-neutral-50: #151518;
+  --color-neutral-100: #1b1b1f;
+  --color-neutral-200: #2a2a2f;
+  --color-neutral-300: #3a3a40;
+  --color-neutral-400: #5d5d65;
+  --color-neutral-500: #8b8b93;
+  --color-neutral-600: #a5a5ad;
+  --color-neutral-700: #c2c2c8;
+  --color-neutral-800: #dcdce0;
+  --color-neutral-900: #ececee;
+  --color-teal-dark: #2dd4bf;
+  --color-teal-50: #0f2b28;
+  --color-teal-700: #5eead4;
+  --color-amber-50: #261d0c;
+  --color-amber-300: #6b4f1a;
+  --color-amber-700: #fbbf24;
+  --color-amber-900: #fde68a;
+  --color-red-50: #2a1414;
+  --color-red-200: #7a3330;
+  --color-red-600: #f87171;
+  --color-red-700: #f87171;
+  --color-emerald-50: #0c2a1f;
+  --color-emerald-200: #1d5a43;
+  --color-emerald-700: #6ee7b7;
+  --color-emerald-800: #a7f3d0;
+  --color-warm-100: #1b1b1f;
+  --color-warm-200: #2a2a2f;
+  --color-warm-300: #3a3a40;
+  --color-warm-400: #5d5d65;
+  --color-dot: #26262b;
+  --color-hero-dot: rgb(255 255 255 / 0.07);
+  --color-dash: var(--color-warm-300);
+  --color-warn: #261d0c;
+  --color-warn-line: #6b4f1a;
+  --color-warn-wire: #8a6522;
+  --color-warn-text: #f5c56b;
+  --color-alarm: #2a1414;
+  --color-alarm-line: #7a3330;
+  --color-alarm-wire: #9a3f3a;
+  --color-alarm-text: #f4a19b;
+  color-scheme: dark;
+}
+
+/* In the dark theme, a part that stays dark lifts off the page a little. */
+:root[data-theme="dark"] [data-theme="light"] {
+  --color-ink: #19191c;
+  color-scheme: dark;
+}
+
+/*
+ * Chrome draws a light track for a dark accent color, and a dark one for a
+ * light accent, so the slider's accent is the dark theme's lighter teal.
+ */
+:root[data-theme="dark"] .accent-teal {
+  accent-color: var(--color-teal-dark);
+}
+
+.theme-turning,
+.theme-turning * {
+  transition: none !important;
+}
+
+/* Postgres's elephant has a light outline on a dark page, as its own dark mark does. */
+:root[data-theme="dark"] .logo-line {
+  fill: var(--color-ink);
+}
+
+/* And a card of it has an edge, where a bar across the page has none. */
+:root[data-theme="dark"] .island {
+  outline: 1px solid rgb(255 255 255 / 0.09);
+  outline-offset: -1px;
 }
 
 /* Laptop screens so short that the hero would run past the fold. */
@@ -89,7 +231,7 @@ html {
   white-space: nowrap;
   border: 1px solid var(--color-neutral-200);
   border-radius: 9999px;
-  background: white;
+  background: var(--color-white);
   padding: 0.125rem 0.625rem;
   font-size: 0.75rem;
   line-height: 1.125rem;
@@ -109,13 +251,13 @@ html {
 }
 
 .stream-label.is-behind {
-  border-color: #f0d6a4;
-  background: #fdf8ee;
+  border-color: var(--color-warn-line);
+  background: var(--color-warn);
 }
 
 .stream-label.is-severe {
-  border-color: #edc2bd;
-  background: #fdf4f3;
+  border-color: var(--color-alarm-line);
+  background: var(--color-alarm);
 }
 
 .stream-row-status {
@@ -188,7 +330,7 @@ html {
   width: 12.75em;
   border: 1px solid var(--color-neutral-200);
   border-radius: 0.75em;
-  background: white;
+  background: var(--color-white);
   padding-inline: 0.75em;
   box-shadow: 0 0.0625em 0.125em rgb(17 17 17 / 0.04);
   transition:
@@ -207,13 +349,18 @@ html {
   width: 1.875em;
   height: 1.875em;
   border-radius: 0.5em;
-  background: #f1f1ee;
+  background: var(--color-warm-100);
   color: var(--color-ink);
 }
 
 .flow-card.is-source .flow-tile {
-  background: color-mix(in srgb, var(--c) 13%, white);
-  color: color-mix(in srgb, var(--c), black 25%);
+  background: color-mix(in srgb, var(--c) 13%, var(--color-white));
+  color: color-mix(in srgb, var(--c), var(--tile-mix) 25%);
+  --tile-mix: black;
+}
+
+:root[data-theme="dark"] .flow-card.is-source .flow-tile {
+  --tile-mix: white;
 }
 
 .flow-tile:not(.is-mark) svg {
@@ -226,11 +373,11 @@ html {
   stroke-linejoin: round;
 }
 
-/* A product's own mark, in its colors, on white. */
+/* A product's own mark, in its colors, on the page's color. */
 .flow-tile.is-mark,
 .flow-card.is-source .flow-tile.is-mark {
   border: 1px solid var(--color-neutral-200);
-  background: white;
+  background: var(--color-white);
 }
 
 .flow-tile.is-mark svg {
@@ -317,13 +464,13 @@ html {
  */
 .flow-card.is-behind {
   grid-template-rows: var(--h) 1fr;
-  border-color: #f0d6a4;
-  background: #fdf8ee;
+  border-color: var(--color-warn-line);
+  background: var(--color-warn);
 }
 
 .flow-card.is-severe {
-  border-color: #edc2bd;
-  background: #fdf4f3;
+  border-color: var(--color-alarm-line);
+  background: var(--color-alarm);
 }
 
 .flow-card.is-behind .flow-status {
@@ -347,7 +494,7 @@ html {
   font-size: 0.75em;
   line-height: 1.4;
   text-wrap: balance;
-  color: #7a4a00;
+  color: var(--color-warn-text);
   opacity: 0;
   transition: opacity 400ms;
 }
@@ -362,7 +509,7 @@ html {
 }
 
 .flow-card.is-severe .flow-detail {
-  color: #8f2420;
+  color: var(--color-alarm-text);
 }
 
 /*
@@ -393,9 +540,9 @@ html {
   z-index: 1;
   width: 0.5em;
   height: 0.5em;
-  border: 1.5px solid #cfcfca;
+  border: 1.5px solid var(--color-warm-300);
   border-radius: 9999px;
-  background: white;
+  background: var(--color-white);
   translate: -50% -50%;
   transition: border-color 400ms;
 }
@@ -410,16 +557,16 @@ html {
 
 .flow-wire.is-behind::before,
 .flow-wire.is-behind::after {
-  border-color: #e9c27d;
+  border-color: var(--color-warn-wire);
 }
 
 .flow-wire.is-severe::before,
 .flow-wire.is-severe::after {
-  border-color: #e2a39c;
+  border-color: var(--color-alarm-wire);
 }
 
 .flow-base {
-  stroke: #dcdcd7;
+  stroke: var(--color-warm-200);
   stroke-width: 1.5;
 }
 
@@ -460,7 +607,7 @@ html {
   width: 0.375em;
   height: 0.375em;
   border-radius: 0.0625em;
-  background: #b9b9b2;
+  background: var(--color-warm-400);
   opacity: 0;
   scale: 0.4;
   transition:
@@ -605,7 +752,7 @@ html {
   height: 8px;
   border: 2px solid var(--color-teal);
   border-radius: 9999px;
-  background: white;
+  background: var(--color-white);
   translate: -50% 0;
   opacity: 0;
 }
@@ -647,7 +794,7 @@ html {
 }
 
 .view-option[aria-pressed="true"] {
-  background: white;
+  background: var(--color-white);
   color: var(--color-ink);
   box-shadow: 0 1px 2px rgb(17 17 17 / 0.08);
 }
@@ -682,9 +829,9 @@ html {
   fill: var(--color-teal);
 }
 
-/* Dark enough for the white numbers on it. */
+/* Dark enough for the white numbers on it, in either theme. */
 .flow .block-change-dark rect {
-  fill: var(--color-teal-dark);
+  fill: #0f766e;
 }
 
 .flow .segment-read rect {
@@ -698,7 +845,7 @@ html {
 }
 
 .flow .segment-aborted rect {
-  fill: white;
+  fill: var(--color-white);
   stroke: var(--color-neutral-300);
   stroke-dasharray: 3 3;
 }
@@ -753,6 +900,11 @@ html {
 
 .flow .change-badge {
   fill: var(--color-ink);
+}
+
+/* A badge's number turns over with it; a block's stays white on teal. */
+.flow .change-badge + .change-number {
+  fill: var(--color-white);
 }
 
 /*
@@ -1248,6 +1400,20 @@ html {
 /* Its link to itself leaves the keyboard's way, as the tab names it. */
 .doc .code-tabs[data-tabbed] .code-tab > :first-child .anchor {
   display: none;
+}
+
+/* Code in the dark theme takes Shiki's dark colors (scripts/docs.ts). */
+:root[data-theme="dark"] .doc .shiki,
+:root[data-theme="dark"] .doc .shiki span {
+  color: var(--shiki-dark) !important;
+}
+
+/*
+ * A diagram is drawn in the light theme's colors (content/docs/images); the
+ * dark theme turns its lightness over, and keeps its hues.
+ */
+:root[data-theme="dark"] .doc .diagram svg {
+  filter: invert(1) hue-rotate(180deg);
 }
 
 .doc blockquote {
