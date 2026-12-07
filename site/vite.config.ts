@@ -4,7 +4,8 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import { content, renderDocs } from "./scripts/docs.ts";
-import { renderStreams } from "./scripts/streams.ts";
+import { logo } from "./scripts/logos.ts";
+import { renderLatest, renderStreams } from "./scripts/streams.ts";
 
 // The landing site at the domain's root (docs/site.md): plain HTML pages
 // with Tailwind's CSS, one small script and no cookies. The console's address,
@@ -21,7 +22,12 @@ const siteURL = (process.env.CHANGEPORT_SITE_URL ?? "http://localhost:4174").rep
 const docs = await renderDocs();
 
 /** The partials drawn by a script rather than written by hand. */
-const drawn: Record<string, () => string> = { streams: renderStreams };
+const drawn: Record<string, () => string> = {
+  streams: renderStreams,
+  latest: renderLatest,
+  postgresLogo: () => logo("postgres"),
+  snowflakeLogo: () => logo("snowflake"),
+};
 
 /**
  * Puts the shared partials into each page, where it says

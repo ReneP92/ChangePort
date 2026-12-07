@@ -3,7 +3,7 @@
 // change data capture demo. Everything here enhances a page that is already
 // complete without it, and keeps still for people who ask for less motion.
 
-import { opening, severe, threshold, watched } from "./model.ts";
+import { isBehind, isSevere, lags, levelsAt, opening, states, waiting, watched } from "./model.ts";
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const numbers = new Intl.NumberFormat("en-US");
@@ -108,7 +108,7 @@ function words(): void {
   );
 }
 
-/** The hero's diagrams keep still for reduced motion; its rate wanders. */
+/** The hero keeps still for reduced motion; its rate wanders, and its latest change moves on. */
 function hero(): void {
   const figure = document.querySelector<HTMLElement>("[data-streams]");
   if (!figure) {
@@ -130,12 +130,7 @@ function hero(): void {
   clock?.classList.remove("hidden");
   tick();
 
-  const diagrams = figure.querySelectorAll<SVGSVGElement>("svg[data-flow]");
-  if (reducedMotion) {
-    for (const diagram of diagrams) {
-      diagram.pauseAnimations();
-    }
-  }
+  const latest = figure.querySelectorAll<HTMLElement>("[data-latest]");
   const rates = figure.querySelectorAll("[data-rate]");
   const play = story(figure);
   let value = 1284;
@@ -152,81 +147,80 @@ function hero(): void {
       for (const rate of rates) {
         rate.textContent = `${numbers.format(value)} changes/s`;
       }
-      play(second++);
+      play(second);
+      if ((second - opening) % 4 === 0) {
+        const shown = ((second - opening) / 4) % latest.length;
+        latest.forEach((element, i) => element.classList.toggle("invisible", i !== shown));
+      }
+      second++;
     }
   }, 1000);
 }
 
 /**
- * The hero's story, over 32 seconds: search-indexer falls behind and
- * catches up, then Postgres: shop does. Each watched block's stack shows the
- * changes waiting there, a few at most while it keeps up; past the dashed
- * line, Changeport raises an alert, which the model, its labels and the
- * sentences show. The page starts in the story, at its opening second
- * (src/model.ts), with search-indexer behind, and keeps that state without
- * the script or with reduced motion; the script goes on from there.
+ * Plays the hero's story (src/model.ts) on its map, labels and sentences:
+ * each watched card says how far behind it is, and a queue of the changes
+ * waiting there builds up on its wire; past the threshold, the card turns
+ * into an alert. The page starts at the story's opening second, and keeps
+ * that state without the script or with reduced motion.
  */
 function story(figure: HTMLElement): (second: number) => void {
-  // Up by one a second from a time to a peak, held until a later time, then
-  // down by three a second.
-  const ramp = (t: number, from: number, to: number, peak: number) =>
-    t < from ? 0 : t < to ? Math.min(peak, 1 + t - from) : Math.max(0, peak - 3 * (t - to + 1));
   const all = <T extends Element>(selector: string) => [...figure.querySelectorAll<T>(selector)];
-  const stacks = all<SVGGElement>(".stack[data-node]");
-  const chips = all<HTMLElement>("[data-chip]");
-  const odd = all<SVGGElement>(".change[data-odd]");
-  const alerts = all<HTMLElement>("[data-alert]");
+  const marked = all<HTMLElement>("[data-chip], [data-wire], [data-queue]");
+  const queues = all<HTMLElement>("[data-queue]");
+  const lagging = all<HTMLElement>("[data-behind]");
+  const counts = all<HTMLElement>("[data-waiting]");
+  const dots = all<SVGLineElement>(".flow-dots[data-from]");
   const says = all<HTMLElement>("[data-say]");
   const statuses = all<HTMLElement>("[data-status]");
 
   return (second) => {
-    const t = second % 32;
-    // A change or two waits now and then while a block keeps up.
-    const level = new Map<string, number>(
-      watched.map((id, i) => [
-        id,
-        (second * 7 + i * 3) % 5 === 0 ? 2 : (second + i) % 3 === 0 ? 1 : 0,
-      ]),
-    );
-    level.set("search", Math.max(level.get("search")!, ramp(t, 3, 14, 8)));
-    level.set("pg", Math.max(level.get("pg")!, ramp(t, 18, 28, 7)));
-    const behind = (id: string) => (level.get(id) ?? 0) > threshold;
-    const far = (id: string) => (level.get(id) ?? 0) >= severe;
-    const mark = (element: Element, id: string) => {
-      element.classList.toggle("is-behind", behind(id));
-      element.classList.toggle("is-severe", far(id));
-    };
+    const level: Record<string, number> = levelsAt(second);
+    const at = (id: string) => level[id] ?? 0;
+    const behind = (id: string) => isBehind(at(id));
 
-    for (const stack of stacks) {
-      const id = stack.dataset.node!;
-      mark(stack, id);
-      stack.querySelectorAll(".level").forEach((cube, i) => {
-        cube.classList.toggle("on", i < level.get(id)!);
+    for (const element of marked) {
+      const id = element.dataset.chip ?? element.dataset.wire ?? element.dataset.queue!;
+      for (const [name, on] of Object.entries(states(at(id)))) {
+        element.classList.toggle(name, on);
+      }
+    }
+    for (const queue of queues) {
+      queue.querySelectorAll(".level").forEach((square, i) => {
+        square.classList.toggle("on", i < at(queue.dataset.queue!));
       });
     }
-    for (const chip of chips) {
-      mark(chip, chip.dataset.chip!);
+    for (const element of lagging) {
+      element.textContent = lags[at(element.dataset.behind!)]!;
+    }
+    // A card keeps its last count as it catches up, while its alert fades.
+    for (const element of counts) {
+      const id = element.dataset.waiting!;
+      if (behind(id)) {
+        element.textContent = numbers.format(waiting(at(id)));
+      }
     }
     // Fewer of a source's changes get through while it falls behind.
-    for (const change of odd) {
-      change.classList.toggle("is-thin", (level.get(change.dataset.from!) ?? 0) >= 3);
+    for (const line of dots) {
+      line.classList.toggle("is-thin", at(line.dataset.from!) >= 3);
     }
     const quiet = !watched.some(behind);
-    for (const element of [...alerts, ...says]) {
-      const id = element.dataset.alert ?? element.dataset.say!;
+    for (const element of says) {
+      const id = element.dataset.say!;
       element.hidden = id === "none" ? !quiet : !behind(id);
-      element.classList.toggle("is-severe", far(id));
+      element.classList.toggle("is-severe", isSevere(at(id)));
     }
     for (const status of statuses) {
       const id = status.dataset.status!;
-      mark(status, id);
-      status.textContent = behind(id) ? "falling behind" : "caught up";
+      status.classList.toggle("is-behind", behind(id));
+      status.classList.toggle("is-severe", isSevere(at(id)));
+      status.textContent = behind(id) ? "falling behind" : lags[at(id)]!.toLowerCase();
     }
   };
 }
 
 /**
- * The hero's choice between its model of the streams and the same in
+ * The hero's choice between its map of the streams and the same in
  * sentences. Both share one place, so that the hero keeps its height.
  */
 function views(figure: HTMLElement): void {

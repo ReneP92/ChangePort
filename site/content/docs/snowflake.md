@@ -154,6 +154,10 @@ Each catch-up merges every change a table's source made since the last
 one. You choose the pace when you add the destination, and can change
 it on its page.
 
+Each change lands exactly once, even when a catch-up is cut short:
+Changeport records how far each table has merged in Snowflake, in the same
+transaction as the merge, and goes on from there.
+
 The console shows, for each table, the rows merged, when its latest
 change was made in Postgres, and how far behind its source it is: how long
 ago it last held every change the source had made. At a pace of every 15
