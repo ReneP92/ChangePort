@@ -409,6 +409,28 @@ test("the questions open and close", async ({ page }) => {
   await expect(question.getByText("There is no Changeport SDK")).toBeHidden();
 });
 
+test("the header's buttons start with the theme, and end with the hero's streams", async ({
+  page,
+}) => {
+  test.skip(!wide(page), "Phones keep the theme in the menu, and the streams in the column");
+  await page.goto("/");
+  const buttons = page.locator("[data-header] .ml-auto > :visible");
+  await expect(buttons).toHaveText(["Dark mode", "Sign in", "Start a trial"]);
+  const right = async (selector: string) => {
+    const box = (await page.locator(selector).first().boundingBox())!;
+    return Math.round(box.x + box.width);
+  };
+  expect(await right("[data-header] .ml-auto")).toBe(await right("[data-streams]"));
+  // Pages without the hero keep the header's buttons to the column.
+  await page.goto("/docs/connecting.html");
+  const column = await page
+    .locator("[data-header] > div")
+    .evaluate((e) =>
+      Math.round(e.getBoundingClientRect().right - parseFloat(getComputedStyle(e).paddingRight)),
+    );
+  expect(await right("[data-header] .ml-auto")).toBe(column);
+});
+
 test("phones get a menu, and nothing scrolls sideways", async ({ page }) => {
   await page.goto("/");
   const width = await page.evaluate(() => document.documentElement.scrollWidth);

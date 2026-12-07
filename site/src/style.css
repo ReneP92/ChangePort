@@ -161,6 +161,15 @@
 /* Laptop screens so short that the hero would run past the fold. */
 @custom-variant short (@media (min-width: 64rem) and (max-height: 48rem));
 
+/*
+ * How far the hero's streams reach past the page's column on wide screens,
+ * up to 10rem, keeping half a rem from the window's edge; the header's
+ * buttons end there too.
+ */
+@utility -mr-hero-reach {
+  margin-right: calc(-1 * min(10rem, calc((100vw - 72rem) / 2 - 0.5rem)));
+}
+
 :root {
   /* Lets the questions' answers open with a transition, where supported. */
   interpolate-size: allow-keywords;
