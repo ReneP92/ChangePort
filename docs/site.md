@@ -94,9 +94,18 @@ again as they change under `just site-dev`. The pages are written into
 - **The navigation** is `navigation` in `site/scripts/docs.ts`; the build
   fails on a page it lacks, and on one it names that does not exist. The
   troubleshooting pages show in it only among themselves.
-- **Code** is allowed only in the connection guide, whose examples
-  `hack/connecting-guide-test.sh` runs on kind; elsewhere it fails the
+- **Code** is allowed only where a test runs or checks it, as
+  `site/scripts/docs.ts` lists: the connection guide's examples, which
+  `hack/connecting-guide-test.sh` runs on kind, and the Snowflake page's
+  SQL, which `internal/snowflake`'s tests take; elsewhere it fails the
   build, as nothing would test it.
+- **One thing in several languages,** written as `###` sections in a row,
+  each with its own code in a language of its own (Java, Python, Go and so
+  on), shows as tabs, one per section, named by its heading. The reader's
+  choice holds for every such group on every page, and for their next
+  visit where the browser lets the page remember it; a link to one of the
+  sections opens its tab. Without the script, and on GitHub, they are the
+  sections they are written as.
 - **Diagrams** are SVG files in `site/content/docs/images`, each a
   Markdown image in a paragraph of its own,
   `![what it shows](images/table-copy.svg "Its caption")`, which GitHub

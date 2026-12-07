@@ -633,6 +633,126 @@ function cdc(): void {
   void loop();
 }
 
+/**
+ * The docs' examples in several languages, as tabs (scripts/docs.ts): one
+ * language shows at a time, the same in every group, and the next visit
+ * starts with it, where the browser lets the page remember. A link to a
+ * section shows its tab.
+ */
+function codeTabs(): void {
+  const groups = [...document.querySelectorAll<HTMLElement>("[data-code-tabs]")];
+  if (groups.length === 0) {
+    return;
+  }
+  const key = "changeport-docs-language";
+  let current = "";
+  try {
+    current = localStorage.getItem(key) ?? "";
+  } catch {
+    // Storage refused: each group starts with its first language.
+  }
+  const tabsOf = (group: HTMLElement) => [
+    ...group.querySelectorAll<HTMLButtonElement>("[data-tab]"),
+  ];
+  const panelsOf = (group: HTMLElement) => [...group.querySelectorAll<HTMLElement>("[data-panel]")];
+  const select = (group: HTMLElement, language: string) => {
+    const tabs = tabsOf(group);
+    const chosen = tabs.find((tab) => tab.dataset.language === language) ?? tabs[0]!;
+    for (const tab of tabs) {
+      tab.setAttribute("aria-selected", String(tab === chosen));
+      tab.tabIndex = tab === chosen ? 0 : -1;
+    }
+    for (const panel of panelsOf(group)) {
+      panel.hidden = panel.dataset.language !== chosen.dataset.language;
+    }
+    // On a narrow screen the tabs scroll sideways; the chosen one shows.
+    const list = chosen.parentElement!;
+    if (chosen.offsetLeft + chosen.offsetWidth > list.scrollLeft + list.clientWidth) {
+      list.scrollLeft = chosen.offsetLeft + chosen.offsetWidth - list.clientWidth;
+    } else if (chosen.offsetLeft < list.scrollLeft) {
+      list.scrollLeft = chosen.offsetLeft;
+    }
+  };
+  // What a link leads to, if it is in a group.
+  const linked = () => {
+    let id = "";
+    try {
+      id = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      return undefined;
+    }
+    const target = id ? document.getElementById(id) : null;
+    const panel = target?.closest<HTMLElement>("[data-panel]");
+    return target && panel ? { target, panel } : undefined;
+  };
+  const choose = (language: string) => {
+    current = language;
+    for (const group of groups) {
+      select(group, language);
+    }
+    try {
+      localStorage.setItem(key, language);
+    } catch {
+      // Storage refused: the choice holds for this page only.
+    }
+    // The address no longer leads to the section on show, so that a link to
+    // it shows its tab again.
+    if (linked()) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+  };
+
+  for (const group of groups) {
+    const list = group.querySelector<HTMLElement>("[data-tablist]")!;
+    const tabs = tabsOf(group);
+    list.setAttribute("role", "tablist");
+    list.setAttribute("aria-label", "Language");
+    for (const tab of tabs) {
+      const panel = panelsOf(group).find((p) => p.dataset.language === tab.dataset.language)!;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", panel.id);
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+      tab.addEventListener("click", () => choose(tab.dataset.language!));
+    }
+    list.addEventListener("keydown", (event) => {
+      const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      const next = {
+        ArrowLeft: at - 1,
+        ArrowRight: at + 1,
+        Home: 0,
+        End: tabs.length - 1,
+      }[event.key];
+      if (at < 0 || next === undefined) {
+        return;
+      }
+      event.preventDefault();
+      const tab = tabs[(next + tabs.length) % tabs.length]!;
+      choose(tab.dataset.language!);
+      tab.focus();
+    });
+    list.hidden = false;
+    group.toggleAttribute("data-tabbed", true);
+  }
+
+  // A link into a group shows its tab; any other keeps the reader's choice.
+  const show = () => {
+    const link = linked();
+    for (const group of groups) {
+      select(group, link?.panel.dataset.language ?? current);
+    }
+    if (link) {
+      // The page scrolled to the section before its group became tabs. A
+      // link to the tab's own section lands on its heading, which keeps the
+      // tabs in view.
+      const heading = link.panel.firstElementChild;
+      (link.target === link.panel ? heading : link.target)?.scrollIntoView();
+    }
+  };
+  show();
+  window.addEventListener("hashchange", show);
+}
+
 header();
 menu();
 reveal();
@@ -641,3 +761,4 @@ hero();
 lag();
 tour();
 cdc();
+codeTabs();

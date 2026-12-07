@@ -424,6 +424,50 @@ test("phones get a menu, and nothing scrolls sideways", async ({ page }) => {
   await expect(page.getByRole("navigation", { name: "Site" })).toBeHidden();
 });
 
+test("the docs show examples in several languages as tabs, and remember the choice", async ({
+  page,
+}) => {
+  await page.goto("/docs/connecting.html");
+  const tabs = page.getByRole("tablist", { name: "Language" }).getByRole("tab");
+  await expect(tabs).toHaveText(["Java", "Python", "Go", "Node.js", "Command line"]);
+  await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+  const panel = page.getByRole("tabpanel");
+  await expect(panel).toHaveCount(1);
+  await expect(panel).toContainText("The Java client reads client.properties as it is.");
+
+  await page.getByRole("tab", { name: "Python" }).click();
+  await expect(panel).toContainText("pip install confluent-kafka");
+  await expect(panel).not.toContainText("The Java client");
+  // The arrow keys move along the tabs, and choose as they go.
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Go" })).toBeFocused();
+  await expect(panel).toContainText("go get github.com/twmb/franz-go");
+  // Tab leads into the panel, to what shows there.
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveText("franz-go");
+  // A link elsewhere on the page keeps the choice.
+  await page.evaluate(() => (location.hash = "#if-you-cannot-connect"));
+  await expect(page.getByRole("tab", { name: "Go" })).toHaveAttribute("aria-selected", "true");
+
+  // The next visit starts with the last choice, and a link opens its tab.
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "Go" })).toHaveAttribute("aria-selected", "true");
+  await page.goto("/docs/consumer-groups.html");
+  await page.locator('a[href$="connecting.html#command-line"]').first().click();
+  await expect(page.getByRole("tab", { name: "Command line" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const list = page.getByRole("tablist", { name: "Language" });
+  await expect(list).toBeInViewport();
+  // Every tab fits, on a phone too.
+  const [listBox, tabBox] = [
+    await list.boundingBox(),
+    await page.getByRole("tab", { name: "Command line" }).boundingBox(),
+  ];
+  expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(listBox!.x + listBox!.width);
+});
+
 test("the docs lead from page to page, and nothing scrolls sideways", async ({ page }) => {
   await page.goto("/");
   if (wide(page)) {
@@ -524,6 +568,16 @@ test.describe("every page, fully shown", () => {
 
 test.describe("without JavaScript", () => {
   test.use({ javaScriptEnabled: false });
+
+  test("the docs show every language's example, one after another", async ({ page }) => {
+    await page.goto("/docs/connecting.html");
+    await expect(page.locator("[data-tablist]")).toBeHidden();
+    const headings = page.locator("[data-panel] > h3");
+    await expect(headings).toHaveText(["Java#", "Python#", "Go#", "Node.js#", "Command line#"]);
+    for (const heading of await headings.all()) {
+      await expect(heading).toBeVisible();
+    }
+  });
 
   test("every section and every console screen shows", async ({ page }) => {
     await page.goto("/");

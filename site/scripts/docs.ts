@@ -285,8 +285,43 @@ async function parse(name: string): Promise<Page> {
       },
     },
   });
+  // One thing shown in several languages, as tabs (see languageRun), and
+  // everything else as it comes.
+  const render = (tokens: Token[]): string => {
+    let html = "";
+    for (let i = 0; i < tokens.length;) {
+      const run = languageRun(tokens, i);
+      if (run.length < 2) {
+        html += marked.parser([tokens[i]!]);
+        i++;
+        continue;
+      }
+      const panels = run.map((section) => {
+        const at = headings.length;
+        const body = marked.parser(section.tokens);
+        return { heading: headings[at]!, body, language: section.language };
+      });
+      const tabs = panels
+        .map(
+          ({ heading, language }) =>
+            `<button type="button" id="tab-${heading.id}" data-tab data-language="${language}">${escape(heading.text)}</button>`,
+        )
+        .join("");
+      html +=
+        `<div class="code-tabs" data-code-tabs><div class="code-tabs-list" data-tablist hidden>${tabs}</div>` +
+        panels
+          .map(
+            ({ heading, body, language }) =>
+              `<section class="code-tab" id="panel-${heading.id}" data-panel data-language="${language}">${body}</section>`,
+          )
+          .join("") +
+        `</div>\n`;
+      i += run.reduce((sum, section) => sum + section.tokens.length, 0);
+    }
+    return html;
+  };
   const tokens = marked.lexer(source);
-  const html = marked.parser(tokens);
+  const html = render(tokens);
   const first = tokens.find((t) => t.type !== "space");
   // A diagram's paragraph has no words to describe the page with.
   const paragraph = tokens.find(
@@ -318,6 +353,55 @@ async function parse(name: string): Promise<Page> {
     headings,
     links,
   };
+}
+
+/** A section of a page: its heading, and everything up to the next of its depth or less. */
+interface Section {
+  tokens: Token[];
+  language: string;
+}
+
+/**
+ * The sections from tokens[from] that show one thing in several languages:
+ * every section under one heading, ### or deeper, each with code of its
+ * own before any heading under it, in a language of its own. A page shows
+ * them as tabs, one per section, named by its heading (src/main.ts), and
+ * as its sections without the script, as GitHub shows the Markdown.
+ * Sections with code beside one without are separate things, and stay as
+ * they are.
+ */
+function languageRun(tokens: Token[], from: number): Section[] {
+  const first = tokens[from];
+  if (first?.type !== "heading" || first.depth < 3) {
+    return [];
+  }
+  const depth = first.depth;
+  const isHeading = (t: Token | undefined, deepest: number): t is Tokens.Heading =>
+    t?.type === "heading" && t.depth <= deepest;
+  // The first section under its heading: the heading before it is its parent's.
+  const before = tokens.slice(0, from).findLast((t) => isHeading(t, depth));
+  if (before && (before as Tokens.Heading).depth === depth) {
+    return [];
+  }
+  const run: Section[] = [];
+  let start = from;
+  while (isHeading(tokens[start], depth) && (tokens[start] as Tokens.Heading).depth === depth) {
+    let end = start + 1;
+    while (end < tokens.length && !isHeading(tokens[end], depth)) {
+      end++;
+    }
+    const section = tokens.slice(start, end);
+    const below = section.findIndex((t, i) => i > 0 && t.type === "heading");
+    const code = section
+      .slice(0, below < 0 ? undefined : below)
+      .find((t): t is Tokens.Code => t.type === "code");
+    if (!code?.lang || run.some((s) => s.language === code.lang)) {
+      return [];
+    }
+    run.push({ tokens: section, language: code.lang });
+    start = end;
+  }
+  return run;
 }
 
 const highlighting = createHighlighter({

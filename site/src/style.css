@@ -1157,6 +1157,99 @@ html {
   line-height: 1.65;
 }
 
+/*
+ * Examples in several languages, as tabs once the script makes them so
+ * (src/main.ts): each tab's section, without its heading, which the tab
+ * names, and which stays for screen readers and links.
+ */
+.doc .code-tabs[data-tabbed] {
+  margin-top: 1.5rem;
+  border: 1px solid var(--color-neutral-200);
+  border-radius: 0.875rem;
+}
+
+.doc .code-tabs-list {
+  display: flex;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--color-neutral-200);
+  padding-inline: 0.5rem;
+  scrollbar-width: none;
+}
+
+/* Every tab fits the card on a phone, down to 360 wide. */
+.doc .code-tabs-list button {
+  position: relative;
+  flex: none;
+  padding: 0.75rem 0.4rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  color: var(--color-neutral-600);
+  transition: color 150ms;
+}
+
+.doc .code-tabs-list button:hover {
+  color: var(--color-ink);
+}
+
+.doc .code-tabs-list button[aria-selected="true"] {
+  color: var(--color-ink);
+}
+
+@media (min-width: 40rem) {
+  .doc .code-tabs-list {
+    gap: 0.25rem;
+    padding-inline: 0.75rem;
+  }
+
+  .doc .code-tabs-list button {
+    padding-inline: 0.625rem;
+    font-size: 0.875rem;
+  }
+}
+
+.doc .code-tabs-list button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.4rem -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-teal);
+}
+
+@media (min-width: 40rem) {
+  .doc .code-tabs-list button[aria-selected="true"]::after {
+    inset-inline: 0.625rem;
+  }
+}
+
+.doc .code-tabs-list button:focus-visible {
+  outline: 2px solid var(--color-teal);
+  outline-offset: -4px;
+  border-radius: 0.5rem;
+}
+
+.doc .code-tabs[data-tabbed] .code-tab {
+  padding: 0.25rem 1.25rem 1.25rem;
+}
+
+/* A link to a tab's section shows the tabs above it, under the header. */
+.doc .code-tabs[data-tabbed] .code-tab > :first-child {
+  scroll-margin-top: calc(5rem + 3rem + 1px);
+  position: absolute;
+  margin: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Its link to itself leaves the keyboard's way, as the tab names it. */
+.doc .code-tabs[data-tabbed] .code-tab > :first-child .anchor {
+  display: none;
+}
+
 .doc blockquote {
   border-left: 3px solid var(--color-teal);
   padding-left: 1rem;
