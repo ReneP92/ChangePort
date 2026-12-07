@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 720" width="880" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">Changeport's architecture</title>
+  <desc id="desc">The customer team uses the control plane's API and React UI in a browser over HTTPS. The control plane's Go services are provisioning, the API and UI, and metrics and alerting with VictoriaMetrics and Alertmanager; login is through Clerk. Provisioning creates each customer's namespace, node pool and Kafka cluster from one template through the Kubernetes API, and broker and client metrics with a tenant label flow back to metrics and alerting. The data plane is one EKS cluster per environment across three availability zones: the Strimzi cluster operator watches all namespaces, and each customer, such as acme and globex, has a Kafka 4.3 cluster in KRaft mode with replication factor 3, its brokers across three zones on dedicated nodes. Customer applications connect over TLS straight to their own cluster, and older messages move to S3 tiered storage for replay.</desc>
+  <!-- The overview.svg copy differs only in this style block: change both. -->
+  <style>
+    .plane { fill: #151b23; stroke: #2a313c; }
+    .card { fill: #0d1117; stroke: #3d444d; }
+    .tenant { fill: #0d1117; stroke: #2dd4bf; }
+    .bar { fill: #0f2b28; stroke: #1f5f58; }
+    .title { fill: #f0f6fc; }
+    .text { fill: #9198a1; }
+    .accent { fill: #2dd4bf; }
+    .wire { stroke: #9198a1; }
+    .head { fill: #9198a1; }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    .h { font-size: 15px; font-weight: 600; }
+    .small { font-size: 12px; }
+    .wire { fill: none; stroke-width: 1.5; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0 0 10 5 0 10z" />
+    </marker>
+  </defs>
+
+  <!-- The control plane. -->
+  <rect class="plane" x="20" y="80" width="840" height="200" rx="14" />
+  <text class="title h" x="40" y="108">Control plane</text>
+  <text class="text" x="148" y="108">Go services</text>
+
+  <rect class="card" x="45" y="130" width="245" height="110" rx="10" />
+  <text class="title h" x="65" y="158">Provisioning</text>
+  <text class="text mono" x="65" y="182">cmd/provisioner</text>
+  <text class="text" x="65" y="204">each customer's cluster,</text>
+  <text class="text" x="65" y="222">from one template</text>
+
+  <rect class="card" x="317" y="130" width="245" height="110" rx="10" />
+  <text class="title h" x="337" y="158">API and React UI</text>
+  <text class="text" x="337" y="182">topology, lag, diagnoses,</text>
+  <text class="text" x="337" y="200">usage</text>
+  <text class="text small" x="440" y="263" text-anchor="middle">login: Clerk</text>
+
+  <rect class="card" x="590" y="130" width="245" height="110" rx="10" />
+  <text class="title h" x="610" y="158">Metrics and alerting</text>
+  <text class="text" x="610" y="182">VictoriaMetrics,</text>
+  <text class="text" x="610" y="200">Alertmanager</text>
+  <path class="wire" d="M589 185H564" marker-end="url(#arrow)" />
+
+  <!-- The customer team, into the console. -->
+  <text class="title h" x="440" y="22" text-anchor="middle">Customer team</text>
+  <text class="text small" x="440" y="40" text-anchor="middle">browser, HTTPS</text>
+  <path class="wire" d="M440 50V128" marker-end="url(#arrow)" />
+
+  <!-- Between the planes: provisioning down, metrics up. -->
+  <path class="wire" d="M167 241V358" marker-end="url(#arrow)" />
+  <text class="accent small" x="181" y="313" font-weight="600">Kubernetes API</text>
+  <text class="text small" x="181" y="330">namespace, node pool, Kafka</text>
+
+  <path class="wire" d="M712 360V242" marker-end="url(#arrow)" />
+  <text class="accent small" x="698" y="313" text-anchor="end" font-weight="600">Broker and client metrics</text>
+  <text class="text small" x="698" y="330" text-anchor="end">with a tenant label</text>
+
+  <!-- The data plane. -->
+  <rect class="plane" x="20" y="360" width="840" height="250" rx="14" />
+  <text class="title h" x="40" y="388">Data plane</text>
+  <text class="text" x="128" y="388">one EKS cluster per environment, 3 availability zones</text>
+
+  <rect class="bar" x="45" y="404" width="790" height="40" rx="8" />
+  <text class="accent mono" x="65" y="429">strimzi</text>
+  <text class="text" x="128" y="429">Strimzi cluster operator, watching every namespace</text>
+
+  <rect class="tenant" x="45" y="462" width="380" height="122" rx="10" />
+  <text class="title h mono" x="65" y="490">customer-acme</text>
+  <text class="text" x="65" y="516">Kafka 4.3, KRaft, replication factor 3</text>
+  <text class="text" x="65" y="536">brokers across 3 availability zones</text>
+  <text class="text" x="65" y="556">dedicated nodes (EKS Auto Mode)</text>
+
+  <rect class="tenant" x="455" y="462" width="380" height="122" rx="10" />
+  <text class="title h mono" x="475" y="490">customer-globex</text>
+  <text class="text" x="475" y="516">Kafka 4.3, KRaft, replication factor 3</text>
+  <text class="text" x="475" y="536">brokers across 3 availability zones</text>
+  <text class="text" x="475" y="556">dedicated nodes (EKS Auto Mode)</text>
+
+  <!-- Outside: applications in, history out. -->
+  <path class="wire" d="M235 656V586" marker-end="url(#arrow)" />
+  <text class="title h" x="235" y="682" text-anchor="middle">Customer applications</text>
+  <text class="text small" x="235" y="700" text-anchor="middle">over TLS, straight to their own cluster</text>
+
+  <path class="wire" d="M645 585V654" marker-end="url(#arrow)" />
+  <text class="title h" x="645" y="682" text-anchor="middle">S3 tiered storage</text>
+  <text class="text small" x="645" y="700" text-anchor="middle">history for replay</text>
+</svg>
