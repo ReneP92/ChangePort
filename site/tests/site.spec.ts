@@ -125,11 +125,27 @@ test("phones get the hero's streams as a column, with every reader", async ({ pa
       "payments-api",
       "billing",
       "fraud-checks",
-      "search-indexer falling behind",
+      "search-indexer",
       "Snowflake: analytics",
     ],
     { useInnerText: true },
   );
+  await expect(column.locator('[data-chip="search"]')).toHaveClass(/is-behind/);
+  await expect(column.locator("[data-say]:visible")).toHaveText("search-indexer is falling behind");
+});
+
+test("phones keep the hero's column one height through its story", async ({ page }) => {
+  await holdClock(page);
+  await page.goto("/");
+  test.skip(wide(page) || (page.viewportSize()?.width ?? 0) >= 640, "Wider screens get the map");
+  await storyInView(page);
+  const column = page.locator("[data-scene] [role=img]:visible");
+  const height = (await column.boundingBox())!.height;
+  // One second at a time through the whole story, both alerts and the quiet between.
+  for (let second = 0; second < 32; second++) {
+    await page.clock.runFor(1_000);
+    expect((await column.boundingBox())!.height, `at second ${second}`).toBe(height);
+  }
 });
 
 test("the phone column and the plain words route as the model does", async ({ page }) => {
@@ -207,7 +223,7 @@ test("the hero's story goes on from the page's state, and raises and clears aler
   await page.clock.runFor(6_000);
   await expect(status).toHaveText("up to date");
   await expect(pg).not.toHaveClass(/is-behind/);
-  await expect(page.locator('[data-say="none"]')).not.toHaveAttribute("hidden");
+  await expect(page.locator('[data-plain] [data-say="none"]')).not.toHaveAttribute("hidden");
   if (wide(page)) {
     await expect(page.locator('[data-behind="search"]')).toHaveText("Up to date");
     await expect(card("search").locator(".flow-detail")).toBeHidden();
@@ -215,7 +231,7 @@ test("the hero's story goes on from the page's state, and raises and clears aler
   // Then Postgres: shop falls behind.
   await page.clock.runFor(7_000);
   await expect(pg).toHaveClass(/is-behind/);
-  await expect(page.locator('[data-say="pg"]')).not.toHaveAttribute("hidden");
+  await expect(page.locator('[data-plain] [data-say="pg"]')).not.toHaveAttribute("hidden");
   // The latest change has moved on to the fourth, one every four seconds.
   await expect(page.locator("[data-latest]:visible")).toHaveText(
     "Postgres: shop · Order #48214 was placed",
@@ -302,16 +318,19 @@ test("the hero fills the first screen, so the next section starts at the fold", 
   page,
 }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024, "Phones scroll on through the hero");
-  for (const height of [800, 900, 1000]) {
-    await page.setViewportSize({ width: page.viewportSize()?.width ?? 0, height });
-    await page.goto("/");
-    // Measured in the site's own font, which lays the hero out.
-    await page.evaluate(() => document.fonts.ready);
-    const bottom = await page
-      .locator("main > section")
-      .first()
-      .evaluate((hero) => hero.getBoundingClientRect().bottom);
-    expect(Math.round(bottom)).toBe(height);
+  // Laptops down to 720 high, where the hero tightens, up to tall screens.
+  for (const width of [1024, 1280, 1440]) {
+    for (const height of [720, 768, 800, 900, 1000]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/");
+      // Measured in the site's own font, which lays the hero out.
+      await page.evaluate(() => document.fonts.ready);
+      const bottom = await page
+        .locator("main > section")
+        .first()
+        .evaluate((hero) => hero.getBoundingClientRect().bottom);
+      expect(Math.round(bottom), `at ${width}x${height}`).toBe(height);
+    }
   }
 });
 
@@ -464,7 +483,7 @@ test.describe("with reduced motion", () => {
     await storyInView(page);
     await page.clock.runFor(20_000);
     await expect(page.locator('[data-status="search"]')).toHaveText("falling behind");
-    await expect(page.locator('[data-say="search"]')).not.toHaveAttribute("hidden");
+    await expect(page.locator('[data-plain] [data-say="search"]')).not.toHaveAttribute("hidden");
     await expect(page.locator("[data-latest]:visible")).toContainText("Order #48213");
     if (wide(page)) {
       await expect(page.locator('.flow-card[data-chip="search"] .flow-detail')).toBeVisible();
