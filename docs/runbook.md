@@ -1084,8 +1084,12 @@ recovers it with these steps:
 
    ```bash
    kubectl -n customer-c-7f3k2q patch postgressource shop --type merge -p '{"spec":{"state":"Stopped"}}'
-   kubectl -n customer-c-7f3k2q get postgressource shop -o jsonpath='{.status.phase}{"\n"}'   # Stopped
+   kubectl -n customer-c-7f3k2q get postgressource shop -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}{"\n"}'   # Stopped
    ```
+
+   Wait for the reason `Stopped`; the console's badge then says Paused rather
+   than Pausing. `Stopping` means the connector still holds the slot, and the
+   database refuses to drop a slot in use.
 
 2. The customer drops the lost slot:
 

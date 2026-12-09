@@ -49,6 +49,23 @@ wait_phase() {
   done
   die "source $source_name is in phase \"$phase\", not $1, after 10 minutes: $(source_field '.status.conditions[?(@.type=="Ready")].message')"
 }
+# Waits until the source is stopped: the phase says so as soon as it is
+# asked to stop, the reason only once its connector has, and with it let go
+# of the slot.
+wait_stopped() {
+  local reason
+  wait_phase Stopped
+  for _ in $(seq 150); do
+    reason=$(source_field '.status.conditions[?(@.type=="Ready")].reason')
+    [[ $reason == Stopped ]] && return
+    sleep 4
+  done
+  kubectl -n "$namespace" get kafkaconnector "$source_name-$id" -o jsonpath='{.status}' >&2 || true
+  echo >&2
+  kubectl -n strimzi get pods -l name=strimzi-cluster-operator \
+    -o jsonpath='{range .items[*]}{.metadata.name} restarted {.status.containerStatuses[0].restartCount} times{"\n"}{end}' >&2 || true
+  die "source $source_name is still stopping after 10 minutes: $(source_field '.status.conditions[?(@.type=="Ready")].message')"
+}
 slot_active() { pg -c "SELECT active FROM pg_replication_slots WHERE slot_name = '$slot'"; }
 
 # Calls the schema registry's Confluent-compatible API from the Connect worker.
@@ -365,7 +382,7 @@ done
 
 log "A stopped source keeps its slot, and catches up once it runs again"
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type merge -p '{"spec":{"state":"Stopped"}}' >/dev/null
-wait_phase Stopped
+wait_stopped
 for _ in $(seq 30); do
   [[ $(slot_active) == f ]] && break
   sleep 2

@@ -102,7 +102,11 @@ const (
 	SourceReasonWaitingForPassword = "WaitingForPassword"
 	// SourceReasonStarting: the connector is starting.
 	SourceReasonStarting = "Starting"
-	// SourceReasonStopped: the source is stopped.
+	// SourceReasonStopping: the source is paused, and its connector is still
+	// stopping, so its slot may still be in use.
+	SourceReasonStopping = "Stopping"
+	// SourceReasonStopped: the source is paused, and its connector has
+	// stopped, so its slot is no longer in use.
 	SourceReasonStopped = "Stopped"
 	// SourceReasonFailed: the connector failed; the message says why.
 	SourceReasonFailed = "Failed"
