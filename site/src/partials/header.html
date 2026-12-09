@@ -45,13 +45,13 @@
       <a href="/#tour" class="hover:text-ink">The console</a>
       <a href="/docs/" class="hover:text-ink">Docs</a>
     </nav>
-    <div class="ml-auto flex items-center gap-2 text-sm min-[360px]:gap-3 sm:gap-5">
-      <a href="%CONSOLE_URL%/" class="text-neutral-600 hover:text-ink max-sm:hidden">Sign in</a>
-      <a
-        href="%CONSOLE_URL%/trial"
-        class="rounded-lg bg-ink px-3 py-2 font-medium whitespace-nowrap min-[360px]:px-3.5 text-white transition-colors hover:bg-ink-soft"
-        >Start a trial</a
-      >
+    <!--
+      On the home page its end lines up with the hero's streams, which reach
+      past the column; elsewhere it keeps to the column, as the pages do.
+    -->
+    <div
+      class="ml-auto flex items-center gap-2 text-sm min-[360px]:gap-3 sm:gap-5 xl:in-[body:has([data-streams])]:-mr-hero-reach"
+    >
       <!--
         The theme's buttons show once the script runs, which makes them work:
         this one from sm up, and on a phone, where the header is full, the
@@ -85,6 +85,12 @@
           />
         </svg>
       </button>
+      <a href="%CONSOLE_URL%/" class="text-neutral-600 hover:text-ink max-sm:hidden">Sign in</a>
+      <a
+        href="%CONSOLE_URL%/trial"
+        class="rounded-lg bg-ink px-3 py-2 font-medium whitespace-nowrap min-[360px]:px-3.5 text-white transition-colors hover:bg-ink-soft"
+        >Start a trial</a
+      >
       <details class="relative lg:hidden">
         <summary
           class="flex size-9 cursor-pointer list-none items-center justify-center rounded-lg border border-neutral-200 [&::-webkit-details-marker]:hidden"
