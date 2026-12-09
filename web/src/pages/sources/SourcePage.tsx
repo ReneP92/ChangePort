@@ -80,8 +80,9 @@ function SourceDetails({ admin }: { admin: boolean }) {
 }
 
 /** What the source is doing, or waits for, in words. */
-function StatusNote({ source }: { source: Source }) {
+export function StatusNote({ source }: { source: Source }) {
   const failed = source.phase === "Failed";
+  const paused = source.state === "Stopped" && !source.deleting;
   return (
     <p
       role="status"
@@ -90,9 +91,11 @@ function StatusNote({ source }: { source: Source }) {
         failed ? "border-destructive/40 bg-destructive/5 text-destructive" : "bg-muted/40",
       )}
     >
-      {source.state === "Stopped" && !source.deleting
-        ? "Paused. The database keeps the WAL the source has not read until it resumes, so do not leave it paused for long."
-        : source.message}
+      {!paused
+        ? source.message
+        : source.reason === "Stopped"
+          ? "Paused. The database keeps the WAL the source has not read until it resumes, so do not leave it paused for long."
+          : "Pausing. The source still reads from its slot until its connector has stopped."}
     </p>
   );
 }

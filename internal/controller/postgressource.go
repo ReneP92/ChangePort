@@ -143,8 +143,9 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 	requeue := r.PollInterval
-	// Snapshots are followed at the poll interval.
-	if status.Phase == v1alpha1.PhaseStreaming || status.Phase == v1alpha1.PhaseStopped {
+	// Snapshots are followed at the poll interval, and so is a connector that
+	// is stopping, which no watch reports.
+	if status.Phase == v1alpha1.PhaseStreaming || (status.Phase == v1alpha1.PhaseStopped && ready.Reason != v1alpha1.SourceReasonStopping) {
 		requeue = r.SlotInterval
 	}
 	if status.PasswordSecret != "" && r.slotDue(status) {
@@ -260,7 +261,7 @@ func (r *PostgresSourceReconciler) connectorState(ctx context.Context, source *v
 		return condition(v1alpha1.PhaseStopped, metav1.ConditionFalse, v1alpha1.SourceReasonStopped,
 			"The source is stopped. Its slot keeps the database's WAL until it runs again."), connector
 	case stopped:
-		return condition(v1alpha1.PhaseStopped, metav1.ConditionFalse, v1alpha1.SourceReasonStopped, "The source is stopping."), connector
+		return condition(v1alpha1.PhaseStopped, metav1.ConditionFalse, v1alpha1.SourceReasonStopping, "The source is stopping."), connector
 	case state == "FAILED":
 		return condition(v1alpha1.PhaseFailed, metav1.ConditionFalse, v1alpha1.SourceReasonFailed, Explain(trace, source, names)), connector
 	case state == "RUNNING":

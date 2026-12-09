@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { Source, SourceTable, TableRef } from "@/api/client";
 import { CheckList } from "@/pages/sources/CheckList";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
-import { SnapshotState } from "@/pages/sources/SourcePage";
+import { SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
 import { TablePicker } from "@/pages/sources/TablePicker";
 
 afterEach(cleanup);
@@ -142,7 +142,8 @@ describe("PhaseBadge", () => {
     const cases: [Partial<Source>, string][] = [
       [{ phase: "Streaming" }, "Streaming"],
       [{ phase: "Snapshotting" }, "Copying rows"],
-      [{ phase: "Stopped" }, "Paused"],
+      [{ phase: "Stopped", reason: "Stopped" }, "Paused"],
+      [{ phase: "Stopped", reason: "Stopping" }, "Pausing"],
       [{ phase: "Failed" }, "Failed"],
       [{ phase: "Pending" }, "Starting"],
       [{ phase: "Streaming", deleting: true }, "Being deleted"],
@@ -150,6 +151,30 @@ describe("PhaseBadge", () => {
     for (const [change, want] of cases) {
       const { unmount } = render(<PhaseBadge source={{ ...source, ...change }} />);
       expect(screen.getByText(want)).toBeDefined();
+      unmount();
+    }
+  });
+});
+
+describe("StatusNote", () => {
+  test("says a source is paused only once its connector has stopped", () => {
+    const cases: [Partial<Source>, string][] = [
+      [{ state: "Stopped", phase: "Streaming", reason: "Streaming" }, "Pausing."],
+      [
+        {
+          state: "Stopped",
+          phase: "Stopped",
+          reason: "Stopping",
+          message: "The source is stopping.",
+        },
+        "Pausing.",
+      ],
+      [{ state: "Stopped", phase: "Stopped", reason: "Stopped" }, "Paused."],
+      [{ state: "Running", phase: "Streaming", reason: "Streaming" }, "Changes stream."],
+    ];
+    for (const [change, want] of cases) {
+      const { unmount } = render(<StatusNote source={{ ...source, ...change }} />);
+      expect(screen.getByRole("status").textContent).toStartWith(want);
       unmount();
     }
   });

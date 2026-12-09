@@ -74,6 +74,15 @@ patches:
   # JVMs that start and idle lightly, as the customers' do on kind
   # (provisioning.LeanJVMOptions): two processors, whatever the laptop has,
   # and only the quick compiler. Strimzi's launch script adds JAVA_OPTS.
+  #
+  # No leader election either: kind freezes for longer than any lease, in
+  # dev-pause, a laptop's sleep or a busy Docker VM, and the operator exits
+  # whenever it loses its lease, which left a source's connector unstopped
+  # for minutes while it started again. Without a lease, nothing but timing
+  # keeps two operators apart: a rollout with no surge, like a deleted pod,
+  # starts the new one as the old one shuts down, and the old one stops
+  # reconciling within a tenth of a second of SIGTERM, while the new one
+  # takes seconds to start.
   - target:
       kind: Deployment
       name: strimzi-cluster-operator
@@ -83,6 +92,10 @@ patches:
       metadata:
         name: strimzi-cluster-operator
       spec:
+        strategy:
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 1
         template:
           spec:
             containers:
@@ -90,6 +103,8 @@ patches:
                 env:
                   - name: JAVA_OPTS
                     value: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1
+                  - name: STRIMZI_LEADER_ELECTION_ENABLED
+                    value: "false"
   # The platform the provisioner provisions customers on.
   - target:
       kind: Deployment

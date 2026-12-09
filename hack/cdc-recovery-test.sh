@@ -41,6 +41,23 @@ wait_phase() {
   kubectl -n "$namespace" logs changeport-connect-connect-0 --since=10m 2>&1 | grep -F "$source_name" | grep -E "ERROR|WARN|Exception" | tail -20 >&2 || true
   die "source $source_name is in phase \"$phase\", not $1: $(source_field '.status.conditions[?(@.type=="Ready")].message')"
 }
+# Waits until the source is stopped: the phase says so as soon as it is
+# asked to stop, the reason only once its connector has, and with it let go
+# of the slot.
+wait_stopped() {
+  local reason
+  wait_phase Stopped
+  for _ in $(seq 90); do
+    reason=$(source_field '.status.conditions[?(@.type=="Ready")].reason')
+    [[ $reason == Stopped ]] && return
+    sleep 4
+  done
+  kubectl -n "$namespace" get kafkaconnector "$connector" -o jsonpath='{.status}' >&2 || true
+  echo >&2
+  kubectl -n strimzi get pods -l name=strimzi-cluster-operator \
+    -o jsonpath='{range .items[*]}{.metadata.name} restarted {.status.containerStatuses[0].restartCount} times{"\n"}{end}' >&2 || true
+  die "source $source_name is still stopping after 6 minutes: $(source_field '.status.conditions[?(@.type=="Ready")].message')"
+}
 slot_column() { pg -c "SELECT $1 FROM pg_replication_slots WHERE slot_name = '$slot'"; }
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }
 cleanup() {
@@ -75,7 +92,7 @@ check_alerts "$customer" "$source_name" ""
 
 log "The paused source holds back more WAL than the database allows, which invalidates its slot"
 set_state Stopped
-wait_phase Stopped
+wait_stopped
 for _ in $(seq 60); do
   [[ $(slot_column active) == f ]] && break
   sleep 2
@@ -98,7 +115,7 @@ check_alerts "$customer" "$source_name" PostgresSourceSlotLost,PostgresSourceFai
 log "Recovering as the runbook says"
 # 1. Pause the source, which stops its connector.
 set_state Stopped
-wait_phase Stopped
+wait_stopped
 # 2. The customer drops the lost slot, with the SQL the console shows.
 pg -c "SELECT pg_drop_replication_slot('$slot')" >/dev/null
 # 3. Strimzi resets the stopped connector's offsets, so that it starts

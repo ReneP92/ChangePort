@@ -12,7 +12,7 @@ export function PhaseBadge({ source }: { source: Source }) {
     case "Snapshotting":
       return <Badge>Copying rows</Badge>;
     case "Stopped":
-      return <Badge variant="outline">Paused</Badge>;
+      return <Badge variant="outline">{source.reason === "Stopping" ? "Pausing" : "Paused"}</Badge>;
     case "Failed":
       return <Badge variant="destructive">Failed</Badge>;
     default:

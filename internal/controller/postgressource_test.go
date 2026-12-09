@@ -289,6 +289,7 @@ func TestSourceReportsItsConnector(t *testing.T) {
 			"trace": "org.apache.kafka.connect.errors.ConnectException: Error\n\tat x\nCaused by: org.postgresql.util.PSQLException: FATAL: password authentication failed for user \"changeport_app_x1y2z3\"",
 		}), v1alpha1.PhaseFailed, v1alpha1.SourceReasonFailed, "The database refused the password of role changeport_app_x1y2z3. Run the SQL for a new password, and give it to Changeport."},
 		{"stopped", v1alpha1.StateStopped, connectorWith("STOPPED"), v1alpha1.PhaseStopped, v1alpha1.SourceReasonStopped, "The source is stopped. Its slot keeps the database's WAL until it runs again."},
+		{"stopping", v1alpha1.StateStopped, connectorWith("RUNNING", running), v1alpha1.PhaseStopped, v1alpha1.SourceReasonStopping, "The source is stopping."},
 		{"no connector yet", v1alpha1.StateRunning, nil, v1alpha1.PhasePending, v1alpha1.SourceReasonStarting, "Waiting for Kafka Connect to start the connector."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -311,7 +312,7 @@ func TestSourceReportsItsConnector(t *testing.T) {
 				t.Errorf("Ready = %s in phase %s", ready.Status, got.Status.Phase)
 			}
 			wantRequeue := pollInterval
-			if test.phase == v1alpha1.PhaseStreaming || test.phase == v1alpha1.PhaseStopped {
+			if test.phase == v1alpha1.PhaseStreaming || (test.phase == v1alpha1.PhaseStopped && test.reason != v1alpha1.SourceReasonStopping) {
 				wantRequeue = time.Minute
 			}
 			if result.RequeueAfter != wantRequeue {
