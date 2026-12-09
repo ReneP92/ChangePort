@@ -30,7 +30,7 @@ func TestDiffTellsWhatChangedInPlainWords(t *testing.T) {
 			"old":      {ID: "x1", Partitions: 1, Configs: map[string]string{}},
 			"replaced": {ID: "r1", Partitions: 1, Configs: map[string]string{}},
 		},
-		ACLs: map[string]bool{"User:alice may read topic orders": true},
+		ACLs: map[string]bool{"User:alice may read topic \"orders\"": true},
 		Groups: map[string]GroupState{
 			"billing":  {Epoch: -1, Members: map[string]Member{"m1": {ClientID: "billing-1", Host: "/10.0.0.1"}}},
 			"shipping": {Epoch: 4, Members: map[string]Member{"s1": {ClientID: "shipping-1"}, "s2": {ClientID: "shipping-2"}}},
@@ -48,7 +48,7 @@ func TestDiffTellsWhatChangedInPlainWords(t *testing.T) {
 			"replaced": {ID: "r2", Partitions: 2, Configs: map[string]string{}},
 			"new":      {ID: "n1", Partitions: 1, Configs: map[string]string{}},
 		},
-		ACLs: map[string]bool{"User:bob may write topics starting with logs-": true},
+		ACLs: map[string]bool{"User:bob may write to topics starting with \"logs-\"": true},
 		Groups: map[string]GroupState{
 			"billing":  {Epoch: -1, Members: map[string]Member{"m1": {ClientID: "billing-1", Host: "/10.0.0.1"}, "m2": {ClientID: "billing-2", Host: "/10.0.0.2"}}},
 			"shipping": {Epoch: 5, Members: map[string]Member{"s1": {ClientID: "shipping-1"}, "s2": {ClientID: "shipping-2"}}},
@@ -68,8 +68,8 @@ func TestDiffTellsWhatChangedInPlainWords(t *testing.T) {
 		"topic.config: Topic orders: retention.ms changed from 604800000 (7 days) to 86400000 (1 day).",
 		"topic.config: Topic payments: cleanup.policy set to compact; max.message.bytes back to the cluster's default (was 2000000 (2 MB)).",
 		"topic.created: Topic replaced was created with 2 partitions.",
-		"acl.added: Access granted: User:bob may write topics starting with logs-.",
-		"acl.removed: Access revoked: User:alice may read topic orders.",
+		"acl.added: Access rule added: User:bob may write to topics starting with \"logs-\".",
+		"acl.removed: Access rule removed: User:alice may read topic \"orders\".",
 		"group.rebalanced: Consumer group billing rebalanced: billing-2 on 10.0.0.2 joined. It has 2 members.",
 		"group.rebalanced: Consumer group fresh started: fresh-1 joined. It has 1 member.",
 		"group.rebalanced: Consumer group leaving's last 2 members left; it consumes nothing until one joins.",
@@ -108,19 +108,55 @@ func TestDescribeACL(t *testing.T) {
 		{kadm.DescribedACL{
 			Principal: "User:alice", Host: "*", Type: kmsg.ACLResourceTypeTopic, Name: "orders", Pattern: kadm.ACLPatternLiteral,
 			Operation: kadm.OpRead, Permission: kmsg.ACLPermissionTypeAllow,
-		}, "User:alice may read topic orders"},
+		}, "User:alice may read topic \"orders\""},
 		{kadm.DescribedACL{
 			Principal: "User:bob", Host: "10.0.0.1", Type: kmsg.ACLResourceTypeGroup, Name: "*", Pattern: kadm.ACLPatternLiteral,
 			Operation: kadm.OpDescribe, Permission: kmsg.ACLPermissionTypeDeny,
-		}, "User:bob may not describe groups (all) from 10.0.0.1"},
+		}, "User:bob may not describe all groups from 10.0.0.1"},
 		{kadm.DescribedACL{
 			Principal: "User:carol", Host: "*", Type: kmsg.ACLResourceTypeCluster, Name: "kafka-cluster", Pattern: kadm.ACLPatternLiteral,
 			Operation: kadm.OpDescribeConfigs, Permission: kmsg.ACLPermissionTypeAllow,
-		}, "User:carol may describe configs cluster"},
+		}, "User:carol may describe the configs of the cluster"},
 		{kadm.DescribedACL{
 			Principal: "User:dan", Host: "*", Type: kmsg.ACLResourceTypeTransactionalId, Name: "tx-", Pattern: kadm.ACLPatternPrefixed,
 			Operation: kadm.OpWrite, Permission: kmsg.ACLPermissionTypeAllow,
-		}, "User:dan may write transactional ids starting with tx-"},
+		}, "User:dan may use transactional ids starting with \"tx-\""},
+		{kadm.DescribedACL{
+			Principal: "User:admin", Host: "*", Type: kmsg.ACLResourceTypeTopic, Name: "shop.", Pattern: kadm.ACLPatternPrefixed,
+			Operation: kadm.OpCreate, Permission: kmsg.ACLPermissionTypeDeny,
+		}, "User:admin may not create topics starting with \"shop.\""},
+		{kadm.DescribedACL{
+			Principal: "User:erin", Host: "*", Type: kmsg.ACLResourceTypeCluster, Name: "kafka-cluster", Pattern: kadm.ACLPatternLiteral,
+			Operation: kadm.OpIdempotentWrite, Permission: kmsg.ACLPermissionTypeAllow,
+		}, "User:erin may write idempotently to the cluster"},
+		{kadm.DescribedACL{
+			Principal: "User:admin", Host: "*", Type: kmsg.ACLResourceTypeGroup, Name: "changeport.", Pattern: kadm.ACLPatternPrefixed,
+			Operation: kadm.OpAll, Permission: kmsg.ACLPermissionTypeDeny,
+		}, "User:admin may not do anything with groups starting with \"changeport.\""},
+		{kadm.DescribedACL{
+			Principal: "User:admin", Host: "*", Type: kmsg.ACLResourceTypeTopic, Name: "orders.", Pattern: kadm.ACLPatternLiteral,
+			Operation: kadm.OpWrite, Permission: kmsg.ACLPermissionTypeAllow,
+		}, "User:admin may write to topic \"orders.\""},
+		{kadm.DescribedACL{
+			Principal: "User:frank", Host: "*", Type: kmsg.ACLResourceTypeCluster, Name: "kafka-cluster", Pattern: kadm.ACLPatternLiteral,
+			Operation: kadm.OpCreate, Permission: kmsg.ACLPermissionTypeAllow,
+		}, "User:frank may create topics in the cluster"},
+		{kadm.DescribedACL{
+			Principal: "User:grace", Host: "*", Type: kmsg.ACLResourceTypeCluster, Name: "kafka-cluster", Pattern: kadm.ACLPatternLiteral,
+			Operation: kadm.OpClusterAction, Permission: kmsg.ACLPermissionTypeDeny,
+		}, "User:grace may not run broker actions on the cluster"},
+		{kadm.DescribedACL{
+			Principal: "User:heidi", Host: "*", Type: kmsg.ACLResourceTypeUser, Name: "User:bob", Pattern: kadm.ACLPatternLiteral,
+			Operation: kmsg.ACLOperationCreateTokens, Permission: kmsg.ACLPermissionTypeAllow,
+		}, "User:heidi may create tokens for user \"User:bob\""},
+		{kadm.DescribedACL{
+			Principal: "User:admin", Host: "*", Type: kmsg.ACLResourceTypeTopic, Name: "*", Pattern: kadm.ACLPatternLiteral,
+			Operation: kadm.OpAll, Permission: kmsg.ACLPermissionTypeAllow,
+		}, "User:admin may do anything with all topics"},
+		{kadm.DescribedACL{
+			Principal: "User:admin", Host: "*", Type: kmsg.ACLResourceTypeTopic, Name: "__", Pattern: kadm.ACLPatternPrefixed,
+			Operation: kadm.OpAlterConfigs, Permission: kmsg.ACLPermissionTypeDeny,
+		}, "User:admin may not alter the configs of topics starting with \"__\""},
 	} {
 		if got := describeACL(c.acl); got != c.want {
 			t.Errorf("describeACL() = %q, want %q", got, c.want)
