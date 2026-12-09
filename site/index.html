@@ -1249,7 +1249,7 @@
                   aria-labelledby="tab-overview"
                   class="md:in-[.js]:absolute md:in-[.js]:inset-0"
                 >
-                  <picture>
+                  <picture class="dark:hidden">
                     <source
                       media="(max-width: 767px)"
                       srcset="/screens/overview-phone-390.webp 1x, /screens/overview-phone.webp 2x"
@@ -1268,7 +1268,33 @@
                       width="1000"
                       height="800"
                       loading="lazy"
-                      alt="The console's overview of a cluster: an alert that a consumer group is 3 minutes behind, how clients connect, and the brokers' health."
+                      alt="The console's overview of a cluster: an alert that a consumer group is 5 minutes behind, what needs attention and why, and the brokers' health."
+                      class="mx-auto h-auto w-full max-w-sm md:h-full md:max-w-none md:object-cover md:object-top"
+                    />
+                  </picture>
+                  <picture class="hidden dark:inline">
+                    <source
+                      media="(max-width: 767px)"
+                      srcset="
+                        /screens/overview-phone-dark-390.webp 1x,
+                        /screens/overview-phone-dark.webp     2x
+                      "
+                      width="390"
+                      height="340"
+                    />
+                    <img
+                      src="/screens/overview-dark-1280.webp"
+                      srcset="
+                        /screens/overview-dark-640.webp   640w,
+                        /screens/overview-dark-960.webp   960w,
+                        /screens/overview-dark-1280.webp 1280w,
+                        /screens/overview-dark.webp      2000w
+                      "
+                      sizes="(min-width: 1152px) 794px, (min-width: 1024px) calc(100vw - 368px), calc(100vw - 48px)"
+                      width="1000"
+                      height="800"
+                      loading="lazy"
+                      alt="The console's overview of a cluster: an alert that a consumer group is 5 minutes behind, what needs attention and why, and the brokers' health."
                       class="mx-auto h-auto w-full max-w-sm md:h-full md:max-w-none md:object-cover md:object-top"
                     />
                   </picture>
@@ -1279,7 +1305,7 @@
                   aria-labelledby="tab-lag"
                   class="md:in-[.js]:absolute md:in-[.js]:inset-0"
                 >
-                  <picture>
+                  <picture class="dark:hidden">
                     <source
                       media="(max-width: 767px)"
                       srcset="/screens/lag-phone-390.webp 1x, /screens/lag-phone.webp 2x"
@@ -1298,7 +1324,30 @@
                       width="1000"
                       height="800"
                       loading="lazy"
-                      alt="A consumer group's lag over the last hour, 3 minutes behind on its topic, with the change that preceded it."
+                      alt="A consumer group's lag over the last hour, 5 minutes behind on its topic since its last member left, with the changes that preceded it."
+                      class="mx-auto h-auto w-full max-w-sm md:max-w-none"
+                    />
+                  </picture>
+                  <picture class="hidden dark:inline">
+                    <source
+                      media="(max-width: 767px)"
+                      srcset="/screens/lag-phone-dark-390.webp 1x, /screens/lag-phone-dark.webp 2x"
+                      width="390"
+                      height="652"
+                    />
+                    <img
+                      src="/screens/lag-dark-1280.webp"
+                      srcset="
+                        /screens/lag-dark-640.webp   640w,
+                        /screens/lag-dark-960.webp   960w,
+                        /screens/lag-dark-1280.webp 1280w,
+                        /screens/lag-dark.webp      2000w
+                      "
+                      sizes="(min-width: 1152px) 794px, (min-width: 1024px) calc(100vw - 368px), calc(100vw - 48px)"
+                      width="1000"
+                      height="800"
+                      loading="lazy"
+                      alt="A consumer group's lag over the last hour, 5 minutes behind on its topic since its last member left, with the changes that preceded it."
                       class="mx-auto h-auto w-full max-w-sm md:max-w-none"
                     />
                   </picture>
@@ -1309,7 +1358,7 @@
                   aria-labelledby="tab-timeline"
                   class="md:in-[.js]:absolute md:in-[.js]:inset-0"
                 >
-                  <picture>
+                  <picture class="dark:hidden">
                     <source
                       media="(max-width: 767px)"
                       srcset="/screens/timeline-phone-390.webp 1x, /screens/timeline-phone.webp 2x"
@@ -1328,7 +1377,33 @@
                       width="1000"
                       height="680"
                       loading="lazy"
-                      alt="Throughput over the last hour with numbered changes: consumer groups starting and topics being created."
+                      alt="Throughput over the last hour with numbered changes: consumer groups rejoining, a topic created in the console, and a Postgres source's topics."
+                      class="mx-auto h-auto w-full max-w-sm md:max-w-none"
+                    />
+                  </picture>
+                  <picture class="hidden dark:inline">
+                    <source
+                      media="(max-width: 767px)"
+                      srcset="
+                        /screens/timeline-phone-dark-390.webp 1x,
+                        /screens/timeline-phone-dark.webp     2x
+                      "
+                      width="390"
+                      height="742"
+                    />
+                    <img
+                      src="/screens/timeline-dark-1280.webp"
+                      srcset="
+                        /screens/timeline-dark-640.webp   640w,
+                        /screens/timeline-dark-960.webp   960w,
+                        /screens/timeline-dark-1280.webp 1280w,
+                        /screens/timeline-dark.webp      2000w
+                      "
+                      sizes="(min-width: 1152px) 794px, (min-width: 1024px) calc(100vw - 368px), calc(100vw - 48px)"
+                      width="1000"
+                      height="680"
+                      loading="lazy"
+                      alt="Throughput over the last hour with numbered changes: consumer groups rejoining, a topic created in the console, and a Postgres source's topics."
                       class="mx-auto h-auto w-full max-w-sm md:max-w-none"
                     />
                   </picture>
@@ -1339,12 +1414,12 @@
                   aria-labelledby="tab-topology"
                   class="md:in-[.js]:absolute md:in-[.js]:inset-0 md:flex md:items-center"
                 >
-                  <picture class="md:w-full">
+                  <picture class="md:w-full dark:hidden">
                     <source
                       media="(max-width: 767px)"
                       srcset="/screens/topology-phone-390.webp 1x, /screens/topology-phone.webp 2x"
                       width="390"
-                      height="408"
+                      height="672"
                     />
                     <img
                       src="/screens/topology-1280.webp"
@@ -1356,9 +1431,35 @@
                       "
                       sizes="(min-width: 1152px) 794px, (min-width: 1024px) calc(100vw - 368px), calc(100vw - 48px)"
                       width="1000"
-                      height="371"
+                      height="537"
                       loading="lazy"
-                      alt="A data flow map: one producer writing to three topics, read by three consumer groups, one of them 3 minutes behind."
+                      alt="A data flow map: a producer and two Postgres tables writing to five topics, read by three consumer groups, one of them 5 minutes behind."
+                      class="mx-auto h-auto w-full max-w-sm md:max-w-none"
+                    />
+                  </picture>
+                  <picture class="hidden md:w-full dark:inline">
+                    <source
+                      media="(max-width: 767px)"
+                      srcset="
+                        /screens/topology-phone-dark-390.webp 1x,
+                        /screens/topology-phone-dark.webp     2x
+                      "
+                      width="390"
+                      height="672"
+                    />
+                    <img
+                      src="/screens/topology-dark-1280.webp"
+                      srcset="
+                        /screens/topology-dark-640.webp   640w,
+                        /screens/topology-dark-960.webp   960w,
+                        /screens/topology-dark-1280.webp 1280w,
+                        /screens/topology-dark.webp      2000w
+                      "
+                      sizes="(min-width: 1152px) 794px, (min-width: 1024px) calc(100vw - 368px), calc(100vw - 48px)"
+                      width="1000"
+                      height="537"
+                      loading="lazy"
+                      alt="A data flow map: a producer and two Postgres tables writing to five topics, read by three consumer groups, one of them 5 minutes behind."
                       class="mx-auto h-auto w-full max-w-sm md:max-w-none"
                     />
                   </picture>
