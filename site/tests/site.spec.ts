@@ -392,6 +392,19 @@ test("the console tour switches screens by click and arrow keys", async ({ page 
   await expect(tab("Data flow")).toHaveAttribute("aria-selected", "true");
 });
 
+test("the console tour shows the console in the site's theme", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/#tour");
+  const shown = page.locator("#panel-overview img").locator("visible=true");
+  await expect(shown).toHaveCount(1);
+  await expect(shown).toHaveJSProperty("complete", true);
+  expect(await shown.evaluate((img: HTMLImageElement) => img.currentSrc)).toMatch(/-dark[-.]/);
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(shown).toHaveJSProperty("complete", true);
+  expect(await shown.evaluate((img: HTMLImageElement) => img.currentSrc)).not.toMatch(/-dark/);
+});
+
 test("the console tour moves on by itself on wide screens", async ({ page }) => {
   test.skip(!wide(page), "Phones show one screen until someone picks another");
   await page.goto("/");

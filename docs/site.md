@@ -182,11 +182,24 @@ screen's height, instead of peeking in cut off.
 The console screens the site shows are WebP images in
 `site/public/screens`, committed: four screens, the overview, lag, the
 timeline and the topology map, each at its full size and at the widths the
-pages' `srcset` attributes name. They were cropped from the real console on
-kind at twice the pixels. Phones get crops of the console's phone layout,
-through a `<picture>` `<source>`, since the desktop's would be too small to
-read. When the console changes enough that a screen looks dated, capture it
-again by hand and replace its files at the same sizes.
+pages' `srcset` attributes name, in the console's light theme and, with
+`-dark` in their names, its dark one. The tour shows the pair that matches
+the site's theme, each in a `<picture>` that the other theme hides, so the
+browser loads only the one on show. Phones get crops of the console's phone
+layout, through a `<picture>` `<source>`, since the desktop's would be too
+small to read.
+
+They are cropped from the real console on kind at twice the pixels, both
+themes from one scene, so that a pair shows the same: a customer whose
+admin, a Clerk test user named Ada Lovelace, created its topics in the
+console; `kafka-producer-perf-test.sh` writing to `orders`, `clickstream`
+and `payments`; consumer groups `billing`, `fraud-checks` and
+`search-indexer`, the last stopped until it is past a lowered lag
+threshold, so that its alert fires; and a Postgres source, `shop`, over the
+stand-in database while rows change in it. Restarting two groups and
+creating one more topic gives the timeline its latest changes. When the
+console changes enough that a screen looks dated, set the scene up again,
+capture both themes by hand, and replace the files at the same sizes.
 
 ## Lighthouse
 
