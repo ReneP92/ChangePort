@@ -233,20 +233,46 @@ func describeACL(acl kadm.DescribedACL) string {
 	if acl.Permission == kmsg.ACLPermissionTypeDeny {
 		verb = "may not"
 	}
+	cluster := acl.Type == kmsg.ACLResourceTypeCluster
 	operation := strings.ReplaceAll(strings.ToLower(acl.Operation.String()), "_", " ")
-	resource := strings.ReplaceAll(strings.ToLower(acl.Type.String()), "_", " ")
-	name := acl.Name
-	switch {
-	case acl.Type == kmsg.ACLResourceTypeCluster:
-		name = ""
-	case name == "*":
-		resource += "s"
-		name = "(all)"
-	case acl.Pattern == kadm.ACLPatternPrefixed:
-		resource += "s"
-		name = "starting with " + name
+	switch acl.Operation {
+	case kadm.OpAll:
+		operation = "do anything with"
+	case kadm.OpAlterConfigs, kadm.OpDescribeConfigs:
+		operation = strings.TrimSuffix(operation, " configs") + " the configs of"
+	case kadm.OpIdempotentWrite:
+		operation = "write idempotently to"
+	case kadm.OpClusterAction:
+		operation = "run broker actions on"
+	case kmsg.ACLOperationCreateTokens:
+		operation = "create tokens for"
+	case kmsg.ACLOperationDescribeTokens:
+		operation = "describe the tokens of"
+	case kadm.OpCreate:
+		// Create on the cluster lets a client create any topic.
+		if cluster {
+			operation = "create topics in"
+		}
+	case kadm.OpWrite:
+		// Write on a transactional ID lets a producer use it.
+		if acl.Type == kmsg.ACLResourceTypeTransactionalId {
+			operation = "use"
+		} else {
+			operation = "write to"
+		}
 	}
-	sentence := strings.Join(strings.Fields(fmt.Sprintf("%s %s %s %s %s", acl.Principal, verb, operation, resource, name)), " ")
+	resource := strings.ReplaceAll(strings.ToLower(acl.Type.String()), "_", " ")
+	switch {
+	case cluster:
+		resource = "the cluster"
+	case acl.Name == "*":
+		resource = "all " + resource + "s"
+	case acl.Pattern == kadm.ACLPatternPrefixed:
+		resource = fmt.Sprintf("%ss starting with %q", resource, acl.Name)
+	default:
+		resource = fmt.Sprintf("%s %q", resource, acl.Name)
+	}
+	sentence := fmt.Sprintf("%s %s %s %s", acl.Principal, verb, operation, resource)
 	if acl.Host != "*" && acl.Host != "" {
 		sentence += " from " + acl.Host
 	}
@@ -288,12 +314,12 @@ func Diff(before, after Snapshot, tenant string, now time.Time) []events.Event {
 	}
 	for _, acl := range slices.Sorted(maps.Keys(after.ACLs)) {
 		if !before.ACLs[acl] {
-			found = append(found, event(events.ACLAdded, "Access granted: "+acl+"."))
+			found = append(found, event(events.ACLAdded, "Access rule added: "+acl+"."))
 		}
 	}
 	for _, acl := range slices.Sorted(maps.Keys(before.ACLs)) {
 		if !after.ACLs[acl] {
-			found = append(found, event(events.ACLRemoved, "Access revoked: "+acl+"."))
+			found = append(found, event(events.ACLRemoved, "Access rule removed: "+acl+"."))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(after.Groups)) {
