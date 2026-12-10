@@ -331,6 +331,42 @@ include, so `Ready` keeps meaning that clients can connect.
   - A platform without the gateway's image, such as EKS until it is first
     published, runs no gateway.
 
+### Schema changes
+
+When a customer changes a table with `ALTER TABLE`, Debezium registers new
+versions of the table's schemas with the first row change after it, as DDL
+isn't replicated. Changeport warns about changes that hurt consumers rather
+than blocking them (#262).
+
+- **Subjects:** each table has three.
+  - `<topic>-value` is the envelope. Through registry references, it refers
+    to the row's record, `<prefix>.<schema>.<table>.Value` (with the
+    prefix's dashes as underscores), and to Debezium's own
+    `io.debezium.connector.postgresql.Source` and `event.block`, which every
+    table shares. Each reference pins a version, so a new version of the row
+    record makes a new envelope version too.
+  - `<topic>-key` holds the key's record inline.
+- **Catalog timing:** Debezium reads a table's columns from the catalog when
+  it handles a change, not when the change was made. When `ALTER`s follow
+  each other closely, a message's schema can already show later ones, so
+  changes are classified per version, not per `ALTER`.
+- **Compatibility stays `NONE`:** a rule in the registry would make
+  Debezium's registration fail and stop the whole source.
+- **Classifier:** `internal/cdc/schemachange` compares two versions of a row
+  record, or of a key, column by column. It checks both directions with
+  Avro's rules, as the registry does, then adds the changes those rules miss.
+
+  | Severity | Changes |
+  | --- | --- |
+  | Safe | A column added that has a default (a nullable one has null); a nullable column dropped; a decimal's precision grown; `smallint` to `integer`, which Avro writes as an int either way; `text` to `uuid` or `json`, which Debezium writes as the same text; a default changed |
+  | Caution | `DROP NOT NULL` and `SET NOT NULL`, which fail a consumer only once a null, or an old null, reaches it; a decimal's precision shrunk |
+  | Breaking | Consumers on one of the two versions fail, such as after `integer` to `bigint`, a `NOT NULL` column dropped, or a column added without a default, which older messages lack |
+  | Dangerous | Consumers on both versions fail, such as after `bigint` to `text`; what Avro reads without an error now means something else, as its rules ignore what Debezium and logical types say the bytes mean (a decimal's scale changed, so 6.50 read with the old scale is 650.00; `timestamp(3)` to `timestamp(6)`, or `time(3)` to `time(6)`, which Debezium writes in milliseconds and then microseconds; `date` to `timestamp`); a probable rename, which is one column dropped and one of the same type added in one version, and reads as null both ways, or fails both ways for a `NOT NULL` column; any change to the key, which moves a row's changes to another partition |
+
+  Its tests replay a probe on kind (`testdata/probe.json`): thirteen
+  `ALTER TABLE`s, each awaited in the topic, with the schemas Debezium
+  registered and the registry's own verdicts, which the classifier's match.
+
 ### The database password
 
 - **The console writes it once:** as an immutable Secret of its own type. An
