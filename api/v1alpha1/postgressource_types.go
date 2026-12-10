@@ -311,6 +311,81 @@ type TableStatus struct {
 	// copies it again for (docs/cdc.md, Snapshots).
 	// +optional
 	Resyncs []string `json:"resyncs,omitempty"`
+
+	// SchemaVersions are the versions of the table's topic's schemas the
+	// source controller last classified (docs/cdc.md, Schema changes).
+	// +optional
+	SchemaVersions *SchemaVersions `json:"schemaVersions,omitempty"`
+
+	// SchemaChanges are the table's latest schema changes that can hurt its
+	// topic's consumers, oldest first.
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	SchemaChanges []SchemaChange `json:"schemaChanges,omitempty"`
+}
+
+// SchemaVersions are versions of a topic's value and key subjects in the
+// customer's schema registry, <topic>-value and <topic>-key; 0 is a subject
+// the registry has no version of yet.
+type SchemaVersions struct {
+	Value int `json:"value"`
+	Key   int `json:"key"`
+}
+
+// The parts of a topic's schema.
+const (
+	SchemaPartValue = "Value"
+	SchemaPartKey   = "Key"
+)
+
+// SchemaChange is a version of a table's schema that can hurt its topic's
+// consumers.
+type SchemaChange struct {
+	// At is when the source controller found it.
+	At metav1.Time `json:"at"`
+
+	// Part is Value, for the table's columns, or Key.
+	// +kubebuilder:validation:Enum=Value;Key
+	Part string `json:"part"`
+
+	// Version is the version of the topic's value or key subject.
+	Version int `json:"version"`
+
+	// Severity is the worst of its columns' changes.
+	// +kubebuilder:validation:Enum=Caution;Breaking;Dangerous
+	Severity string `json:"severity"`
+
+	// Message says what changed and what that does to consumers.
+	Message string `json:"message"`
+
+	// Columns are its changes, column by column, the first 20.
+	// +kubebuilder:validation:MaxItems=20
+	Columns []ColumnChange `json:"columns"`
+}
+
+// ColumnChange is one column's change in a SchemaChange.
+type ColumnChange struct {
+	// Column is the column's name.
+	Column string `json:"column"`
+
+	// NewColumn is its probable new name, for ColumnRenamed.
+	// +optional
+	NewColumn string `json:"newColumn,omitempty"`
+
+	// Kind is what happened to it.
+	// +kubebuilder:validation:Enum=ColumnAdded;ColumnDropped;ColumnRenamed;TypeChanged;NullAllowed;NullForbidden;PrecisionChanged;ScaleChanged;DefaultChanged
+	Kind string `json:"kind"`
+
+	// From and To are its type before and after, as Avro and Debezium name
+	// it, such as "decimal(12,2) or null".
+	// +optional
+	From string `json:"from,omitempty"`
+	// +optional
+	To string `json:"to,omitempty"`
+
+	// Severity is how much it can hurt consumers.
+	// +kubebuilder:validation:Enum=Safe;Caution;Breaking;Dangerous
+	Severity string `json:"severity"`
 }
 
 // CatalogTable is a table of a source's database, as the table picker shows

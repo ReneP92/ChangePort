@@ -1,9 +1,10 @@
 // Package events keeps the changes in customers' clusters, which the
 // console shows on a timeline over its graphs (docs/timeline.md), in
 // VictoriaLogs: topics created, deleted and changed, ACLs, consumer group
-// rebalances, broker restarts, throttling, and Snowflake destinations'
-// tables starting, stopping, resuming and resyncing. Writers record events without
-// waiting for the store; readers always select one customer's events.
+// rebalances, broker restarts, throttling, Snowflake destinations' tables
+// starting, stopping, resuming and resyncing, and Postgres source tables'
+// schema changes. Writers record events without waiting for the store;
+// readers always select one customer's events.
 package events
 
 import (
@@ -71,6 +72,9 @@ const (
 	// set running again.
 	DestinationPaused  Kind = "destination.paused"
 	DestinationResumed Kind = "destination.resumed"
+	// SchemaChanged is a new version of a Postgres source table's columns
+	// or key, as Debezium registered it after the table changed.
+	SchemaChanged Kind = "schema.changed"
 )
 
 // Kinds lists every kind.
@@ -79,6 +83,7 @@ func Kinds() []Kind {
 		TopicCreated, TopicDeleted, TopicConfigChanged, TopicPartitionsAdded, ACLAdded, ACLRemoved,
 		GroupRebalanced, GroupMoved, GroupReplayed, BrokerRestarted, ClientThrottled, ClientUnthrottled,
 		TableStarted, TableStopped, TableResumed, TableResynced, DestinationPaused, DestinationResumed,
+		SchemaChanged,
 	}
 }
 
@@ -97,7 +102,8 @@ type Event struct {
 	Broker        string `json:"broker,omitempty"`
 	ClientID      string `json:"client_id,omitempty"`
 	// Destination and Table are a Snowflake destination and its source
-	// table, as schema.name; a table's events name its topic too.
+	// table, as schema.name; a table's events name its topic too, and a
+	// source table's schema changes name only the table and its topic.
 	Destination string `json:"destination,omitempty"`
 	Table       string `json:"table,omitempty"`
 	// Actor is who made the change, where Changeport knows it.

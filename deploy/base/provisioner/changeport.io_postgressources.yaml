@@ -464,6 +464,113 @@ spec:
                     schema:
                       description: Schema is the table's schema.
                       type: string
+                    schemaChanges:
+                      description: |-
+                        SchemaChanges are the table's latest schema changes that can hurt its
+                        topic's consumers, oldest first.
+                      items:
+                        description: |-
+                          SchemaChange is a version of a table's schema that can hurt its topic's
+                          consumers.
+                        properties:
+                          at:
+                            description: At is when the source controller found it.
+                            format: date-time
+                            type: string
+                          columns:
+                            description: Columns are its changes, column by column,
+                              the first 20.
+                            items:
+                              description: ColumnChange is one column's change in
+                                a SchemaChange.
+                              properties:
+                                column:
+                                  description: Column is the column's name.
+                                  type: string
+                                from:
+                                  description: |-
+                                    From and To are its type before and after, as Avro and Debezium name
+                                    it, such as "decimal(12,2) or null".
+                                  type: string
+                                kind:
+                                  description: Kind is what happened to it.
+                                  enum:
+                                  - ColumnAdded
+                                  - ColumnDropped
+                                  - ColumnRenamed
+                                  - TypeChanged
+                                  - NullAllowed
+                                  - NullForbidden
+                                  - PrecisionChanged
+                                  - ScaleChanged
+                                  - DefaultChanged
+                                  type: string
+                                newColumn:
+                                  description: NewColumn is its probable new name,
+                                    for ColumnRenamed.
+                                  type: string
+                                severity:
+                                  description: Severity is how much it can hurt consumers.
+                                  enum:
+                                  - Safe
+                                  - Caution
+                                  - Breaking
+                                  - Dangerous
+                                  type: string
+                                to:
+                                  type: string
+                              required:
+                              - column
+                              - kind
+                              - severity
+                              type: object
+                            maxItems: 20
+                            type: array
+                          message:
+                            description: Message says what changed and what that does
+                              to consumers.
+                            type: string
+                          part:
+                            description: Part is Value, for the table's columns, or
+                              Key.
+                            enum:
+                            - Value
+                            - Key
+                            type: string
+                          severity:
+                            description: Severity is the worst of its columns' changes.
+                            enum:
+                            - Caution
+                            - Breaking
+                            - Dangerous
+                            type: string
+                          version:
+                            description: Version is the version of the topic's value
+                              or key subject.
+                            type: integer
+                        required:
+                        - at
+                        - columns
+                        - message
+                        - part
+                        - severity
+                        - version
+                        type: object
+                      maxItems: 10
+                      type: array
+                    schemaVersions:
+                      description: |-
+                        SchemaVersions are the versions of the table's topic's schemas the
+                        source controller last classified (docs/cdc.md, Schema changes).
+                      properties:
+                        key:
+                          type: integer
+                        value:
+                          type: integer
+                      required:
+                      - key
+                      - value
+                      type: object
                     signalledAt:
                       description: |-
                         SignalledAt is when the source controller last signalled the table's

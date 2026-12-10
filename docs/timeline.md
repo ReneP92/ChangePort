@@ -20,6 +20,7 @@ restarts, which affect everything, show everywhere.
 | A broker restarted: a rolling update, a certificate renewal, a crash, or its pod replaced | The provisioner | At once |
 | The brokers started or stopped throttling a client | vmalert, Alertmanager and the provisioner | Within a minute or two, stamped with when it started and stopped |
 | A Snowflake destination's table started landing, stopped, with why, or catches up again, a resync replaced its rows, or the destination was paused or resumed ([snowflake.md](snowflake.md)) | The provisioner | Within seconds of the sink's report; a resync stamped with when it finished |
+| A Postgres source table's columns or key changed, with what that does to the topic's consumers ([cdc.md](cdc.md#schema-changes)) | The provisioner | Within about a minute of the first row change after the `ALTER TABLE`, as Debezium registers the new schema only then |
 
 Changes are found by comparing the cluster from one look to the next, so a
 change the agent finds is stamped with when it found it, up to 30 seconds
@@ -42,7 +43,8 @@ For operators:
   VictoriaMetrics in the `metrics` namespace, and kept as long: 30 days. Each
   event is a log entry in its customer's stream (`tenant`), with its `kind`,
   a plain-language `_msg`, and what it is about: `topic`,
-  `consumer_group`, `broker`, `client_id`, or `destination` and `table`. A group's change of members
+  `consumer_group`, `broker`, `client_id`, `table`, or `destination` and
+  `table`. A group's change of members
   carries `rebalance` when the group had members before and after it, as
   opposed to starting or emptying, which the diagnoses count
   ([diagnosis.md](diagnosis.md)). Its NetworkPolicy lets only the
@@ -61,7 +63,12 @@ For operators:
   (`internal/controller/destinationevents.go`): its tables' states, their
   resyncs and its own state. What changed while the provisioner did not
   run goes unrecorded. A table's events name its destination, the source
-  table and its topic, so they show on the topic's page too.
+  table and its topic, so they show on the topic's page too. The source
+  controller records each new version of a source table's schemas, which
+  it compares with the one before once a minute
+  (`internal/controller/schemachanges.go`); its events name the table and
+  its topic, so they show on the topic's page and on the pages of the
+  groups that read it.
 - **Writers never wait for the store:** each keeps events in memory and
   writes them in batches, again while VictoriaLogs is down, up to 10,000
   events (`internal/events`). The `changeport_events_*` metrics count what

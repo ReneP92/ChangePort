@@ -329,3 +329,100 @@ func TestParseRefusesWhatIsNoRecord(t *testing.T) {
 		t.Errorf("Parse of an array = %v, want an error naming records", err)
 	}
 }
+
+// TestParseResolvesReferences parses a row record that refers to a named
+// type the registry keeps as a subject of its own, as Apicurio's converter
+// registers Debezium's Point and VariableScaleDecimal.
+func TestParseResolvesReferences(t *testing.T) {
+	point := `{"type":"record","name":"Point","namespace":"io.debezium.data.geometry","fields":[{"name":"x","type":"double"},{"name":"y","type":"double"}]}`
+	record, err := Parse(rowRecord(`{"name":"at","type":["null","io.debezium.data.geometry.Point"],"default":null}`), point)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := describe(field(record, "at").Type()); got != "io.debezium.data.geometry.Point or null" {
+		t.Errorf("the column's type = %q", got)
+	}
+	if _, err := Parse(rowRecord(`{"name":"at","type":"io.debezium.data.geometry.Point"}`)); err == nil {
+		t.Error("Parse without the reference accepted the record")
+	}
+}
+
+// TestDescribe says what each of the probe's changes did, as the timeline
+// shows it.
+func TestDescribe(t *testing.T) {
+	want := map[string]string{
+		"01-add-nullable-column":        "column extra was added. Consumers on either schema read every message.",
+		"03-widen-integer-to-bigint":    "column qty went from int to long. Consumers still on the previous schema fail on new messages.",
+		"05-numeric-other-scale":        "column price went from decimal(12,2) to decimal(12,4). A consumer still on the previous schema reads column price's values 100 times too large, such as 6.5000 as 650.00.",
+		"07-drop-not-null":              "column name now allows null. Consumers still on the previous schema fail on the first null in column name.",
+		"08-set-not-null":               "column note no longer allows null. Consumers on the new schema fail on an older message with a null in column note.",
+		"09-rename-column":              "column status looks renamed to state. Consumers read column status as null in new messages, and column state as null in older ones.",
+		"11-drop-not-null-column":       "column note was dropped. Consumers still on the previous schema fail on new messages.",
+		"12-change-type-bigint-to-text": "column qty went from long to string. Consumers on either schema fail on the other's messages.",
+	}
+	steps := loadProbe(t)
+	for i := 1; i < len(steps); i++ {
+		before, after := steps[i-1], steps[i]
+		w, ok := want[after.Name]
+		if !ok {
+			continue
+		}
+		if got := Describe(Compare(parse(t, string(before.Value)), parse(t, string(after.Value)))); got != w {
+			t.Errorf("%s: Describe = %q, want %q", after.Name, got, w)
+		}
+	}
+	key := Describe(CompareKey(parse(t, string(steps[len(steps)-2].Key)), parse(t, string(steps[len(steps)-1].Key))))
+	if want := "column code joined the key. Each row's changes now go under a new key: consumers that follow rows by key see a row under both keys, and a compacted topic keeps both. Consumers on the new schema fail on older messages, as when they read the topic from the start."; key != want {
+		t.Errorf("Describe of the key's change = %q, want %q", key, want)
+	}
+}
+
+func TestDescribeOtherChanges(t *testing.T) {
+	const (
+		millis = `{"type":"long","connect.version":1,"connect.name":"io.debezium.time.Timestamp"}`
+		micros = `{"type":"long","connect.version":1,"connect.name":"io.debezium.time.MicroTimestamp"}`
+	)
+	for name, tc := range map[string]struct {
+		before, after, want string
+	}{
+		"a unit changed": {
+			before: rowRecord(`{"name":"ts","type":["null",` + millis + `],"default":null}`),
+			after:  rowRecord(`{"name":"ts","type":["null",` + micros + `],"default":null}`),
+			want: "column ts went from io.debezium.time.Timestamp to io.debezium.time.MicroTimestamp. " +
+				"Consumers still on the previous schema read column ts's new values as io.debezium.time.Timestamp, without an error. " +
+				"Consumers on the new schema read column ts's older values as io.debezium.time.MicroTimestamp, without an error.",
+		},
+		"several changes, the worst first": {
+			before: rowRecord(`{"name":"a","type":["null","string"],"default":null},{"name":"q","type":"int"}`),
+			after:  rowRecord(`{"name":"q","type":"long"},{"name":"b","type":["null","string"],"default":null},{"name":"c","type":"string"}`),
+			want: "column q went from int to long, column a was dropped, and columns b and c were added. " +
+				"Consumers still on the previous schema fail on new messages. " +
+				"Consumers on the new schema fail on older messages, as when they read the topic from the start.",
+		},
+		"a decimal's scale gone": {
+			before: rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12,"scale":2}}`),
+			after:  rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12}}`),
+			want:   "column p went from decimal(12,2) to decimal(12,0). A consumer still on the previous schema reads column p's values 100 times too small, such as 7 as 0.07.",
+		},
+		"more changes than a message names": {
+			before: rowRecord(`{"name":"q","type":"int"}`),
+			after: rowRecord(`{"name":"q","type":"long"},{"name":"a1","type":["null","string"],"default":null},{"name":"a2","type":["null","string"],"default":null},` +
+				`{"name":"a3","type":["null","string"],"default":null},{"name":"a4","type":["null","string"],"default":null},{"name":"a5","type":["null","string"],"default":null},` +
+				`{"name":"a6","type":["null","string"],"default":null},{"name":"a7","type":["null","string"],"default":null},{"name":"a8","type":["null","string"],"default":null},` +
+				`{"name":"a9","type":["null","string"],"default":null},{"name":"a10","type":["null","string"],"default":null},{"name":"a11","type":["null","string"],"default":null}`),
+			want: "column q went from int to long, columns a1, a2, a3, a4, a5, a6, a7, a8, and a9 were added, and 2 more changes. " +
+				"Consumers still on the previous schema fail on new messages.",
+		},
+		"a decimal's scale shrunk": {
+			before: rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12,"scale":4}}`),
+			after:  rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12,"scale":2}}`),
+			want:   "column p went from decimal(12,4) to decimal(12,2). A consumer still on the previous schema reads column p's values 100 times too small, such as 6.50 as 0.0650.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Describe(Compare(parse(t, tc.before), parse(t, tc.after))); got != tc.want {
+				t.Errorf("Describe = %q\nwant       %q", got, tc.want)
+			}
+		})
+	}
+}
