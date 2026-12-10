@@ -1,7 +1,9 @@
 version: "2"
 
 run:
-  timeout: 5m
+  # CI lints in 2 to 3 minutes, mostly loading packages; a slow runner
+  # once took over 5.
+  timeout: 10m
 
 linters:
   default: standard
