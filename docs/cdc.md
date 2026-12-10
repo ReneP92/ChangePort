@@ -366,6 +366,41 @@ than blocking them (#262).
   Its tests replay a probe on kind (`testdata/probe.json`): thirteen
   `ALTER TABLE`s, each awaited in the topic, with the schemas Debezium
   registered and the registry's own verdicts, which the classifier's match.
+- **Detection:** the source controller reads each table's `-value` and
+  `-key` versions once a minute, apart from its slot reading
+  (`internal/controller/schemachanges.go`), and classifies each version
+  after the last it classified against the one before, oldest first. For
+  the value it compares the row records the envelopes refer to, with the
+  named types they refer to in turn, such as `VariableScaleDecimal`.
+  - **Baseline:** its first look at a table only takes the latest
+    versions, so a source made before this classifies none of its past. A
+    table without versions yet, as before its first message, compares from
+    its first.
+  - **Debezium's own records:** a version that only changes them refers to
+    the same row record, which compares unchanged, so it records nothing.
+    They change only when Debezium is upgraded, which is checked before
+    release instead (#261).
+  - **Status:** each table's `schemaVersions` are the versions it last
+    classified, and its `schemaChanges` the newest ten of caution and
+    above, each with its part (value or key), its version, its message and
+    its columns' changes (the first twenty). A message names the first ten
+    changes and the worst five consequences. The source's kept changes stay
+    within 256 KiB, the oldest dropped first, so its status always fits in
+    one Kubernetes object.
+  - **Timeline:** every change, safe ones too, is a `schema.changed` event
+    with the table and its topic ([timeline.md](timeline.md)), recorded once
+    the status holds its version. Its ID names the version and the
+    registry's ID of its schema, so a second recording doesn't repeat it,
+    and a subject made anew doesn't take an old one's.
+  - **Failures:** a look gives up after 30 seconds, or at the first error
+    listing a subject's versions, as the registry is then likely down for
+    every table; the source's phase is unaffected, and the tables' versions
+    stay as far as they got, to be read on from there next time. A version
+    that can never be classified, such as one that doesn't parse, is
+    skipped and logged. A subject whose versions went, or start again
+    lower, as after its topic was deleted, compares from its first version.
+  - **Not seen:** a table whose primary key is dropped after it was added
+    gets null keys, for which Debezium registers no new key version.
 
 ### The database password
 

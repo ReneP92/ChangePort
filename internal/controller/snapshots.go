@@ -247,10 +247,7 @@ func (k *KafkaSnapshots) spec(source *v1alpha1.PostgresSource) provisioning.Spec
 }
 
 func (k *KafkaSnapshots) registryURL(source *v1alpha1.PostgresSource) string {
-	if k.RegistryURL != nil {
-		return k.RegistryURL(k.spec(source))
-	}
-	return fmt.Sprintf("http://%s.%s.svc:%d", provisioning.Registry, source.Namespace, provisioning.RegistryPort)
+	return registryURL(k.RegistryURL, source)
 }
 
 // kafka connects to the source's customer's cluster as the Connect worker's

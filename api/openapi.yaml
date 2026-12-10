@@ -3914,6 +3914,7 @@ components:
             - table.resynced
             - destination.paused
             - destination.resumed
+            - schema.changed
         message:
           type: string
           description: What happened, in plain language
@@ -3930,7 +3931,7 @@ components:
           description: The Snowflake destination, for a destination's events
         table:
           type: string
-          description: The source table, as schema.name, for the events of a destination's table
+          description: The source table, as schema.name, for the events of a destination's table and of a source table's schema
         actor:
           type: string
           description: Who made the change, where Changeport knows it

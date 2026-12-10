@@ -29,6 +29,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/events"
 	"github.com/ReneP92/changeport/internal/provisioning"
 )
 
@@ -62,6 +63,9 @@ var _ Database = cdc.Checker{}
 //   - it asks for a snapshot of each table once, when the table is new and
 //     the database checks pass, and follows its progress;
 //   - it reads the slot every SlotInterval, and exports the WAL it keeps;
+//   - as often, it classifies each new version of its tables' schemas
+//     (docs/cdc.md, Schema changes), keeps those that can hurt consumers
+//     in the status, and records each on the timeline;
 //   - it lists the database's tables when the console asks, as the console
 //     cannot read the password;
 //   - once the source is deleted and its connector gone, it drops the slot.
@@ -69,6 +73,13 @@ type PostgresSourceReconciler struct {
 	Client    client.Client
 	Database  Database
 	Snapshots SnapshotChannel
+	// Registry reads the tables' schemas; nil classifies none.
+	Registry SchemaRegistry
+	// Events records schema changes on the timeline; nil records none.
+	Events EventRecorder
+	// SchemaTimeout bounds a look at a source's schemas; 30 seconds by
+	// default.
+	SchemaTimeout time.Duration
 	// PollInterval is how soon a source that is not streaming yet is
 	// looked at again.
 	PollInterval time.Duration
@@ -83,6 +94,9 @@ type PostgresSourceReconciler struct {
 	// once per signal.
 	mu        sync.Mutex
 	signalled map[string]time.Time
+	// schemasChecked is when each source's schemas were last read, by
+	// UID, every SlotInterval, whether or not its slot can be read.
+	schemasChecked map[string]time.Time
 }
 
 // signalMemory is how long the controller remembers a snapshot it asked for.
@@ -148,15 +162,32 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if status.Phase == v1alpha1.PhaseStreaming || (status.Phase == v1alpha1.PhaseStopped && ready.Reason != v1alpha1.SourceReasonStopping) {
 		requeue = r.SlotInterval
 	}
-	if status.PasswordSecret != "" && r.slotDue(status) {
+	due := r.slotDue(status)
+	if status.PasswordSecret != "" && due {
 		r.readSlot(ctx, &source, names, status)
+	}
+	var schemaChanges []events.Event
+	schemasDue := r.Registry != nil && r.schemasDue(&source)
+	if schemasDue {
+		schemaChanges = r.checkSchemas(ctx, &source, status)
 	}
 	if err := r.listCatalog(ctx, &source, names, status); err != nil {
 		return ctrl.Result{}, err
 	}
 	setSourceCondition(status, source.Generation, ready)
 	recordPhase(&source, status.Phase)
-	return ctrl.Result{RequeueAfter: requeue}, r.updateStatus(ctx, &source, status)
+	if err := r.updateStatus(ctx, &source, status); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Only once the status holds their versions, so that none is lost
+	// for good and the next look finds no other.
+	if schemasDue {
+		r.schemasRead(&source)
+	}
+	if r.Events != nil && len(schemaChanges) > 0 {
+		r.Events.Record(schemaChanges...)
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
 // handOver moves the password from the Secret the console wrote into the

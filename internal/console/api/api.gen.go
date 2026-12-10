@@ -709,6 +709,7 @@ const (
 	GroupMoved         TimelineEventKind = "group.moved"
 	GroupRebalanced    TimelineEventKind = "group.rebalanced"
 	GroupReplayed      TimelineEventKind = "group.replayed"
+	SchemaChanged      TimelineEventKind = "schema.changed"
 	TableResumed       TimelineEventKind = "table.resumed"
 	TableResynced      TimelineEventKind = "table.resynced"
 	TableStarted       TimelineEventKind = "table.started"
@@ -741,6 +742,8 @@ func (e TimelineEventKind) Valid() bool {
 	case GroupRebalanced:
 		return true
 	case GroupReplayed:
+		return true
+	case SchemaChanged:
 		return true
 	case TableResumed:
 		return true
@@ -2171,7 +2174,7 @@ type TimelineEvent struct {
 	// Message What happened, in plain language
 	Message string `json:"message"`
 
-	// Table The source table, as schema.name, for the events of a destination's table
+	// Table The source table, as schema.name, for the events of a destination's table and of a source table's schema
 	Table *string   `json:"table,omitempty"`
 	Time  time.Time `json:"time"`
 	Topic *string   `json:"topic,omitempty"`

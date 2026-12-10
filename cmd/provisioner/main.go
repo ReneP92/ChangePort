@@ -433,13 +433,24 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	var recorder *events.Recorder
+	if *eventsURL != "" {
+		if recorder, err = newRecorder(mgr, *eventsURL, logger); err != nil {
+			return err
+		}
+	}
 	sources := &controller.PostgresSourceReconciler{
 		Client: mgr.GetClient(),
 		// On kind, the stand-in database is on the cluster's own network.
 		Database:     cdc.Checker{Guard: cdc.Guard{AllowPrivate: platform.SourceDatabaseNamespace != ""}},
 		Snapshots:    &controller.KafkaSnapshots{Client: mgr.GetClient()},
+		Registry:     &controller.Registry{},
 		PollInterval: 10 * time.Second,
 		SlotInterval: time.Minute,
+	}
+	// A nil *events.Recorder would make a non-nil EventRecorder.
+	if recorder != nil {
+		sources.Events = recorder
 	}
 	if err := sources.SetupWithManager(mgr); err != nil {
 		return err
@@ -456,8 +467,8 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 	if err := routing.SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if *eventsURL != "" {
-		if err := setupTimeline(mgr, *eventsURL, *eventsAddress, logger); err != nil {
+	if recorder != nil {
+		if err := setupTimeline(mgr, recorder, *eventsAddress, logger); err != nil {
 			return err
 		}
 	}
@@ -509,22 +520,28 @@ func cacheByObject(timeline bool) map[client.Object]cache.ByObject {
 	return byObject
 }
 
-// setupTimeline records brokers' restarts, Snowflake destinations' tables
-// starting, stopping, resuming and resyncing, and the throttling of clients
-// that Alertmanager reports, in VictoriaLogs for the console's timeline
-// (docs/timeline.md).
-func setupTimeline(mgr ctrl.Manager, eventsURL, address string, logger *slog.Logger) error {
+// newRecorder records events in the VictoriaLogs at eventsURL for the
+// console's timeline (docs/timeline.md), while mgr runs.
+func newRecorder(mgr ctrl.Manager, eventsURL string, logger *slog.Logger) (*events.Recorder, error) {
 	store, err := events.NewClient(eventsURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	recorder := events.NewRecorder(store, logger, events.RecorderOptions{Registry: metrics.Registry})
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		recorder.Run(ctx)
 		return nil
 	})); err != nil {
-		return err
+		return nil, err
 	}
+	return recorder, nil
+}
+
+// setupTimeline records brokers' restarts, Snowflake destinations' tables
+// starting, stopping, resuming and resyncing, and the throttling of clients
+// that Alertmanager reports, for the console's timeline; the source
+// controller records its tables' schema changes itself.
+func setupTimeline(mgr ctrl.Manager, recorder *events.Recorder, address string, logger *slog.Logger) error {
 	brokers := &controller.BrokerEvents{Client: mgr.GetClient(), Recorder: recorder, ReplacementGrace: 30 * time.Second}
 	if err := brokers.SetupWithManager(mgr); err != nil {
 		return err

@@ -75,7 +75,13 @@ type Change struct {
 	// "decimal(12,2) or null"; From is empty for an added column, and To
 	// for a dropped one.
 	From, To string
-	Severity Severity
+	// FromScale and ToScale are a decimal's scales, for ScaleChanged.
+	FromScale, ToScale int
+	// OldReadsNew is whether a consumer on the old version reads the
+	// column in messages written with the new one, by Avro's rules, and
+	// NewReadsOld the other way round.
+	OldReadsNew, NewReadsOld bool
+	Severity                 Severity
 }
 
 // Result is what changed between two versions of a record.
@@ -85,6 +91,8 @@ type Result struct {
 	// written with the old one, and Forward the other way round, by Avro's
 	// rules, as the registry decides them.
 	Backward, Forward bool
+	// Key is whether the versions are a key's.
+	Key bool
 }
 
 // Severity is the highest of the changes' severities.
@@ -96,11 +104,18 @@ func (r Result) Severity() Severity {
 	return highest
 }
 
-// Parse parses a version of a row record or key, as the registry holds it.
-func Parse(schema string) (*avro.RecordSchema, error) {
+// Parse parses a version of a row record or key, as the registry holds it,
+// after the schemas it refers to, each after those it refers to itself.
+func Parse(schema string, references ...string) (*avro.RecordSchema, error) {
 	// A cache per schema keeps a version from resolving a named type that
 	// only another version defined, and keeps no global state.
-	parsed, err := avro.ParseWithCache(schema, "", &avro.SchemaCache{})
+	cache := &avro.SchemaCache{}
+	for _, reference := range references {
+		if _, err := avro.ParseWithCache(reference, "", cache); err != nil {
+			return nil, fmt.Errorf("a schema it refers to: %w", err)
+		}
+	}
+	parsed, err := avro.ParseWithCache(schema, "", cache)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +137,7 @@ func Compare(before, after *avro.RecordSchema) Result {
 // partition, and compaction keeps rows under both keys.
 func CompareKey(before, after *avro.RecordSchema) Result {
 	r := compare(before, after)
+	r.Key = true
 	for i := range r.Changes {
 		r.Changes[i].Severity = Dangerous
 	}
@@ -140,12 +156,7 @@ func compare(before, after *avro.RecordSchema) Result {
 	for _, old := range before.Fields() {
 		new := field(after, old.Name())
 		if new == nil {
-			dropped = append(dropped, Change{
-				Column:   old.Name(),
-				Kind:     ColumnDropped,
-				From:     describe(old.Type()),
-				Severity: oneWay(old.HasDefault(), true),
-			})
+			dropped = append(dropped, rated(Change{Column: old.Name(), Kind: ColumnDropped, From: describe(old.Type())}, old.HasDefault(), true))
 			continue
 		}
 		if c, ok := changed(checker, old, new); ok {
@@ -154,23 +165,14 @@ func compare(before, after *avro.RecordSchema) Result {
 	}
 	for _, new := range after.Fields() {
 		if field(before, new.Name()) == nil {
-			added = append(added, Change{
-				Column:   new.Name(),
-				Kind:     ColumnAdded,
-				To:       describe(new.Type()),
-				Severity: oneWay(true, new.HasDefault()),
-			})
+			added = append(added, rated(Change{Column: new.Name(), Kind: ColumnAdded, To: describe(new.Type())}, true, new.HasDefault()))
 		}
 	}
 	if len(dropped) == 1 && len(added) == 1 && dropped[0].From == added[0].To {
-		r.Changes = append(r.Changes, Change{
-			Column:    dropped[0].Column,
-			NewColumn: added[0].Column,
-			Kind:      ColumnRenamed,
-			From:      dropped[0].From,
-			To:        added[0].To,
-			Severity:  Dangerous,
-		})
+		renamed := rated(Change{Column: dropped[0].Column, NewColumn: added[0].Column, Kind: ColumnRenamed, From: dropped[0].From, To: added[0].To},
+			dropped[0].OldReadsNew, added[0].NewReadsOld)
+		renamed.Severity = Dangerous
+		r.Changes = append(r.Changes, renamed)
 		return r
 	}
 	r.Changes = append(r.Changes, dropped...)
@@ -184,6 +186,8 @@ func changed(checker *avro.SchemaCompatibility, old, new *avro.Field) (Change, b
 	c := Change{Column: old.Name(), From: describe(old.Type()), To: describe(new.Type())}
 	oldType, oldNullable := nonNull(old.Type())
 	newType, newNullable := nonNull(new.Type())
+	c.OldReadsNew = checker.Compatible(old.Type(), new.Type()) == nil
+	c.NewReadsOld = checker.Compatible(new.Type(), old.Type()) == nil
 	switch {
 	case same(oldType, newType) && oldNullable == newNullable:
 		if old.HasDefault() == new.HasDefault() && reflect.DeepEqual(old.Default(), new.Default()) {
@@ -201,6 +205,7 @@ func changed(checker *avro.SchemaCompatibility, old, new *avro.Field) (Change, b
 		switch {
 		case o.Scale() != n.Scale():
 			c.Kind, c.Severity = ScaleChanged, Dangerous
+			c.FromScale, c.ToScale = o.Scale(), n.Scale()
 		case n.Precision() > o.Precision():
 			c.Kind, c.Severity = PrecisionChanged, Safe
 		default:
@@ -208,11 +213,8 @@ func changed(checker *avro.SchemaCompatibility, old, new *avro.Field) (Change, b
 			c.Kind, c.Severity = PrecisionChanged, Caution
 		}
 	default:
+		c = rated(c, checker.Compatible(oldType, newType) == nil, checker.Compatible(newType, oldType) == nil)
 		c.Kind = TypeChanged
-		c.Severity = oneWay(
-			checker.Compatible(oldType, newType) == nil,
-			checker.Compatible(newType, oldType) == nil,
-		)
 		if name(oldType, meaning) != name(newType, meaning) {
 			// What Avro reads without an error is wrong, such as
 			// milliseconds read as microseconds: Avro's rules ignore what
@@ -252,16 +254,19 @@ func definition(schema avro.Schema) string {
 	return schema.String()
 }
 
-// oneWay rates a change by whether consumers on the old version read new
+// rated rates a change by whether consumers on the old version read new
 // messages, and consumers on the new version read old ones.
-func oneWay(oldReadsNew, newReadsOld bool) Severity {
+func rated(c Change, oldReadsNew, newReadsOld bool) Change {
+	c.OldReadsNew, c.NewReadsOld = oldReadsNew, newReadsOld
 	switch {
 	case oldReadsNew && newReadsOld:
-		return Safe
+		c.Severity = Safe
 	case oldReadsNew || newReadsOld:
-		return Breaking
+		c.Severity = Breaking
+	default:
+		c.Severity = Dangerous
 	}
-	return Dangerous
+	return c
 }
 
 func field(record *avro.RecordSchema, name string) *avro.Field {

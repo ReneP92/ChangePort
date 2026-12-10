@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  TableProperties,
   Trash2,
   Users,
   type LucideIcon,
@@ -40,6 +41,7 @@ const icons: Record<TimelineEvent["kind"], LucideIcon> = {
   "table.resynced": RefreshCw,
   "destination.paused": CirclePause,
   "destination.resumed": CirclePlay,
+  "schema.changed": TableProperties,
 };
 
 /** When an event happened, for people. */
