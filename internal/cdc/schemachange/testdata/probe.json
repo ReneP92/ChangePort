@@ -1,0 +1,1431 @@
+{
+ "about": "A table changed one ALTER TABLE at a time on kind, with a row inserted after each change and awaited in the topic before the next: the table's row record and key, as its source registered them for that row (Debezium 3.7 with the source's settings, through the Apicurio registry), and the registry's own BACKWARD and FORWARD verdicts on each new version, asked on scratch subjects.",
+ "steps": [
+  {
+   "name": "00-baseline",
+   "sql": "SELECT 1",
+   "valueVersion": 1,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "int"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "2",
+         "connect.decimal.precision": "10"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 10,
+        "scale": 2
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   }
+  },
+  {
+   "name": "01-add-nullable-column",
+   "sql": "ALTER TABLE schema_probe_2uthka ADD COLUMN extra text",
+   "valueVersion": 2,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "int"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "2",
+         "connect.decimal.precision": "10"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 10,
+        "scale": 2
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "02-add-not-null-column-with-default",
+   "sql": "ALTER TABLE schema_probe_2uthka ADD COLUMN flag boolean NOT NULL DEFAULT false",
+   "valueVersion": 3,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "int"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "2",
+         "connect.decimal.precision": "10"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 10,
+        "scale": 2
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "03-widen-integer-to-bigint",
+   "sql": "ALTER TABLE schema_probe_2uthka ALTER COLUMN qty TYPE bigint",
+   "valueVersion": 4,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "2",
+         "connect.decimal.precision": "10"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 10,
+        "scale": 2
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": false
+    }
+   }
+  },
+  {
+   "name": "04-numeric-more-digits",
+   "sql": "ALTER TABLE schema_probe_2uthka ALTER COLUMN price TYPE numeric(12, 2)",
+   "valueVersion": 5,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "2",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 2
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "05-numeric-other-scale",
+   "sql": "ALTER TABLE schema_probe_2uthka ALTER COLUMN price TYPE numeric(12, 4)",
+   "valueVersion": 6,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "06-longer-varchar",
+   "sql": "ALTER TABLE schema_probe_2uthka ALTER COLUMN code TYPE varchar(50)",
+   "valueVersion": 6,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   }
+  },
+  {
+   "name": "07-drop-not-null",
+   "sql": "ALTER TABLE schema_probe_2uthka ALTER COLUMN name DROP NOT NULL",
+   "valueVersion": 7,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "note",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": false
+    }
+   }
+  },
+  {
+   "name": "08-set-not-null",
+   "sql": "UPDATE schema_probe_2uthka SET note = 'n' WHERE note IS NULL; ALTER TABLE schema_probe_2uthka ALTER COLUMN note SET NOT NULL",
+   "valueVersion": 8,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "note",
+      "type": "string"
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "status",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": false,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "09-rename-column",
+   "sql": "ALTER TABLE schema_probe_2uthka RENAME COLUMN status TO state",
+   "valueVersion": 9,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "note",
+      "type": "string"
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "state",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "extra",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "10-drop-nullable-column",
+   "sql": "ALTER TABLE schema_probe_2uthka DROP COLUMN extra",
+   "valueVersion": 10,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "note",
+      "type": "string"
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "state",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": true
+    }
+   }
+  },
+  {
+   "name": "11-drop-not-null-column",
+   "sql": "ALTER TABLE schema_probe_2uthka DROP COLUMN note",
+   "valueVersion": 11,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "long"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "state",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": true,
+     "forward": false
+    }
+   }
+  },
+  {
+   "name": "12-change-type-bigint-to-text",
+   "sql": "ALTER TABLE schema_probe_2uthka ALTER COLUMN qty TYPE text USING qty::text",
+   "valueVersion": 12,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "state",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 1,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": false,
+     "forward": false
+    }
+   }
+  },
+  {
+   "name": "13-change-primary-key",
+   "sql": "ALTER TABLE schema_probe_2uthka DROP CONSTRAINT schema_probe_2uthka_pkey, ADD PRIMARY KEY (id, code)",
+   "valueVersion": 13,
+   "value": {
+    "type": "record",
+    "name": "Value",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "name",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "qty",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "price",
+      "type": [
+       "null",
+       {
+        "type": "bytes",
+        "connect.version": 1,
+        "connect.parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "12"
+        },
+        "connect.name": "org.apache.kafka.connect.data.Decimal",
+        "logicalType": "decimal",
+        "precision": 12,
+        "scale": 4
+       }
+      ],
+      "default": null
+     },
+     {
+      "name": "code",
+      "type": "string"
+     },
+     {
+      "name": "state",
+      "type": [
+       "null",
+       "string"
+      ],
+      "default": null
+     },
+     {
+      "name": "flag",
+      "type": {
+       "type": "boolean",
+       "connect.default": false
+      },
+      "default": false
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Value"
+   },
+   "keyVersion": 2,
+   "key": {
+    "type": "record",
+    "name": "Key",
+    "namespace": "probe_29378.public.schema_probe_2uthka",
+    "fields": [
+     {
+      "name": "id",
+      "type": "long"
+     },
+     {
+      "name": "code",
+      "type": "string"
+     }
+    ],
+    "connect.name": "probe_29378.public.schema_probe_2uthka.Key"
+   },
+   "registry": {
+    "value": {
+     "backward": false,
+     "forward": true
+    },
+    "key": {
+     "backward": false,
+     "forward": true
+    }
+   }
+  }
+ ]
+}
