@@ -109,8 +109,9 @@ func consequences(r Result) []string {
 		case r.Key:
 		case c.Kind == ScaleChanged:
 			// Libraries that apply the reader's scale to the integer Avro
-			// writes, as hamba/avro does, misread both ways; fastavro
-			// applies the writer's, and reads every value right.
+			// writes, as Java's (hack/cdc-schema-test.sh) and hamba/avro
+			// (TestDecimalScaleMisreadsBothWays) do, misread both ways;
+			// fastavro applies the writer's, and reads every value right.
 			factor := math.Pow10(abs(c.ToScale - c.FromScale))
 			larger, smaller := "too large", "too small"
 			if c.ToScale < c.FromScale {
