@@ -381,17 +381,28 @@ than blocking them (#262).
     They change only when Debezium is upgraded, which is checked before
     release instead (#261).
   - **Status:** each table's `schemaVersions` are the versions it last
-    classified, and its `schemaChanges` the newest ten of caution and
-    above, each with its part (value or key), its version, its message and
-    its columns' changes (the first twenty). A message names the first ten
-    changes and the worst five consequences. The source's kept changes stay
-    within 256 KiB, the oldest dropped first, so its status always fits in
-    one Kubernetes object.
+    classified, and its `schemaChanges` ten of caution and above, each with
+    its part (value or key), its version, its message and its columns'
+    changes (the first twenty). A message names the first ten changes and
+    the worst five consequences. The source's kept changes stay within 256
+    KiB, so its status always fits in one Kubernetes object. Past either
+    limit the oldest cautious change goes first, and only then the oldest
+    breaking or dangerous one, so those keep alerting.
   - **Timeline:** every change, safe ones too, is a `schema.changed` event
     with the table and its topic ([timeline.md](timeline.md)), recorded once
     the status holds its version. Its ID names the version and the
     registry's ID of its schema, so a second recording doesn't repeat it,
     and a subject made anew doesn't take an old one's.
+  - **Alert:** `changeport_source_schema_changes_unacknowledged` counts the
+    kept changes of each table in the source's spec by severity
+    ([metrics-labels.md](metrics-labels.md)), none once the source is being
+    deleted, and `PostgresSourceSchemaChangeBreaking`, a customer alert,
+    fires for a source with tables that keep a breaking or dangerous one,
+    counting them ([alerts.md](alerts.md)). One alert per source, not per
+    table, as customers' notifications are grouped by source and worded
+    from what their alerts share. It fires at once, as the changes stay;
+    customers turn it off on the Alerts page (`sourceSchemaChange` of their
+    AlertSettings).
   - **Failures:** a look gives up after 30 seconds, or at the first error
     listing a subject's versions, as the registry is then likely down for
     every table; the source's phase is unaffected, and the tables' versions

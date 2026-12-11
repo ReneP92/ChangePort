@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/alerts"
 )
 
 func baseAlertmanagerConfig(t *testing.T) []byte {
@@ -91,6 +93,30 @@ func TestAlertmanagerConfigRoutesEachCustomerToItsOwnReceivers(t *testing.T) {
 	}
 	if !strings.Contains(globex, "https://hooks.globex.example/alerts") || strings.Contains(globex, "acme") || strings.Contains(globex, "slack") {
 		t.Errorf("globex's receiver:\n%s", globex)
+	}
+}
+
+// A customer's receivers word each notification from the annotations its
+// alerts share, so every label a customer alert's summary or description
+// names must be one the customer's route groups by: otherwise two alerts that
+// differ in it share a notification with no summary or description.
+func TestCustomerAlertsGroupByTheLabelsTheyName(t *testing.T) {
+	rules, err := alerts.Load(filepath.Join("..", "..", "deploy", "base", "alerting", "rules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := regexp.MustCompile(`\$labels\.([a-z_]+)`)
+	for _, rule := range rules {
+		if rule.Labels["audience"] != "customer" {
+			continue
+		}
+		for _, annotation := range []string{"summary", "description"} {
+			for _, m := range named.FindAllStringSubmatch(rule.Annotations[annotation], -1) {
+				if !slices.Contains(customerGroupBy, m[1]) {
+					t.Errorf("%s's %s names label %s, which customers' alerts are not grouped by", rule.Alert, annotation, m[1])
+				}
+			}
+		}
 	}
 }
 

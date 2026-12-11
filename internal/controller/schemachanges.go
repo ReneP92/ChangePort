@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,8 +106,8 @@ func (r *PostgresSourceReconciler) checkSchemas(ctx context.Context, source *v1a
 	return found
 }
 
-// keepWithinBudget drops the oldest of the source's kept schema changes
-// until they fit maxSchemaChangeBytes.
+// keepWithinBudget drops the source's kept schema changes until they fit
+// maxSchemaChangeBytes: the oldest cautious one first, then the oldest.
 func keepWithinBudget(status *v1alpha1.PostgresSourceStatus) {
 	size := 0
 	for _, table := range status.Tables {
@@ -115,15 +116,39 @@ func keepWithinBudget(status *v1alpha1.PostgresSourceStatus) {
 		}
 	}
 	for size > maxSchemaChangeBytes {
-		oldest := -1
-		for i, table := range status.Tables {
-			if len(table.SchemaChanges) > 0 && (oldest < 0 || table.SchemaChanges[0].At.Before(&status.Tables[oldest].SchemaChanges[0].At)) {
-				oldest = i
+		table, drop := -1, -1
+		for i, t := range status.Tables {
+			if len(t.SchemaChanges) == 0 {
+				continue
+			}
+			j := firstToDrop(t.SchemaChanges)
+			if table < 0 || dropsBefore(t.SchemaChanges[j], status.Tables[table].SchemaChanges[drop]) {
+				table, drop = i, j
 			}
 		}
-		size -= changeSize(status.Tables[oldest].SchemaChanges[0])
-		status.Tables[oldest].SchemaChanges = status.Tables[oldest].SchemaChanges[1:]
+		size -= changeSize(status.Tables[table].SchemaChanges[drop])
+		status.Tables[table].SchemaChanges = slices.Delete(status.Tables[table].SchemaChanges, drop, drop+1)
 	}
+}
+
+// firstToDrop returns which of a table's kept changes, oldest first, goes
+// first: its oldest cautious one, as the others break consumers and alert,
+// or else its oldest.
+func firstToDrop(changes []v1alpha1.SchemaChange) int {
+	return max(0, slices.IndexFunc(changes, cautious))
+}
+
+// dropsBefore reports whether change a goes before change b: cautious ones
+// first, then older ones.
+func dropsBefore(a, b v1alpha1.SchemaChange) bool {
+	if cautious(a) != cautious(b) {
+		return cautious(a)
+	}
+	return a.At.Before(&b.At)
+}
+
+func cautious(change v1alpha1.SchemaChange) bool {
+	return change.Severity == severityName(schemachange.Caution)
 }
 
 // changeSize is about how many bytes a change takes in the status.
@@ -257,7 +282,10 @@ func (r *PostgresSourceReconciler) keep(source *v1alpha1.PostgresSource, table *
 			})
 		}
 		table.SchemaChanges = append(table.SchemaChanges, change)
-		table.SchemaChanges = table.SchemaChanges[max(0, len(table.SchemaChanges)-maxSchemaChanges):]
+		for len(table.SchemaChanges) > maxSchemaChanges {
+			drop := firstToDrop(table.SchemaChanges)
+			table.SchemaChanges = slices.Delete(table.SchemaChanges, drop, drop+1)
+		}
 	}
 	return events.Event{
 		// A version recorded again, as when its status update failed,

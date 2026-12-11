@@ -115,8 +115,9 @@ scrape_configs:
       - if: '{__name__=~"jvm_.*|process_.*", __name__!~"jvm_memory_(used|max)_bytes|jvm_gc_collection_seconds_(count|sum)|jvm_threads_current|process_cpu_seconds_total|process_open_fds"}'
         action: drop
   # The provisioner, whose source controller exports what it reads of each
-  # Postgres CDC source's slot and phase (changeport_source_*), each series
-  # with its own tenant and source labels, which this job keeps.
+  # Postgres CDC source's slot and phase, and the schema changes its tables
+  # keep (changeport_source_*), each series with its own tenant and source
+  # labels, which this job keeps.
   - job_name: changeport-provisioner
     honor_labels: true
     kubernetes_sd_configs:

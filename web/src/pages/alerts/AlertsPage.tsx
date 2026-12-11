@@ -220,6 +220,13 @@ const thresholds: Threshold[] = [
     },
   },
   {
+    key: "sourceSchemaChange",
+    group: "sources",
+    title: "A table's change can break consumers",
+    description:
+      "When a source's tables change in a way that makes their topics' consumers fail or read wrong values.",
+  },
+  {
     key: "destinationBehind",
     group: "destinations",
     title: "A destination's table is behind",

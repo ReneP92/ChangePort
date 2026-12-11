@@ -30,6 +30,7 @@ that is down, and act on it; see [runbook.md](runbook.md).
 | `PostgresSourceBehind` | The changes a Postgres source writes happened in its database longer ago than the threshold, for 5 minutes | 15 minutes |
 | `PostgresSourceRetainedWALHigh` | A source's slot keeps more WAL than the threshold in a database without `max_slot_wal_keep_size`, for 30 minutes | 20 GB |
 | `PostgresSourceSlotFilling` | A source's slot keeps more than the threshold's share of what the database's `max_slot_wal_keep_size` allows, for 10 minutes | 50% |
+| `PostgresSourceSchemaChangeBreaking` | Tables of a Postgres source changed in a way that breaks consumers of their topics; only on or off | On |
 | `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, for 5 minutes | 30 minutes |
 | `SnowflakeTableStopped` | Tables of a destination are stopped, for 5 minutes; only on or off | On |
 

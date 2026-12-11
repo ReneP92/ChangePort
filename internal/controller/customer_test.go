@@ -426,6 +426,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	if got := threshold("PostgresSourceSlotFilling"); got != 0.5 {
 		t.Errorf("default slot filling threshold = %v, want 0.5", got)
 	}
+	if got := threshold("PostgresSourceSchemaChangeBreaking"); got != 1 {
+		t.Errorf("the schema change alert = %v, want 1 for on", got)
+	}
 	// The Snowflake destinations': one in seconds, one only on or off.
 	if got := threshold("SnowflakeTableBehind"); got != 1800 {
 		t.Errorf("default destination behind threshold = %v, want 1800 seconds", got)
@@ -443,6 +446,7 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	settings.Spec.SourceRetainedWAL.Gigabytes = 2
 	settings.Spec.SourceSlotFilling.Enabled = false
 	settings.Spec.DestinationStopped.Enabled = false
+	settings.Spec.SourceSchemaChange.Enabled = false
 	if err := c.Create(t.Context(), settings); err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +467,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	}
 	if alertThreshold.DeleteLabelValues("acme", "SnowflakeTableStopped") {
 		t.Error("the table stopped alert is off, but has a threshold")
+	}
+	if alertThreshold.DeleteLabelValues("acme", "PostgresSourceSchemaChangeBreaking") {
+		t.Error("the schema change alert is off, but has a threshold")
 	}
 }
 

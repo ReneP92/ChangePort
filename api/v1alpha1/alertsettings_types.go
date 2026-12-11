@@ -131,6 +131,15 @@ type SourceSlotFillingAlert struct {
 	Percent int64 `json:"percent"`
 }
 
+// SourceSchemaChangeAlert is the alert on a Postgres source whose tables
+// changed in a way that breaks their topics' consumers.
+type SourceSchemaChangeAlert struct {
+	// Enabled turns the alert on.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+}
+
 // DestinationBehindAlert is the alert on a Snowflake destination's table
 // that has not caught up with its source for longer than its destination's
 // pace allows.
@@ -234,6 +243,12 @@ type AlertSettingsSpec struct {
 	// +optional
 	SourceSlotFilling SourceSlotFillingAlert `json:"sourceSlotFilling"`
 
+	// SourceSchemaChange is the alert on a Postgres source whose tables
+	// changed in a way that breaks their topics' consumers.
+	// +kubebuilder:default={}
+	// +optional
+	SourceSchemaChange SourceSchemaChangeAlert `json:"sourceSchemaChange"`
+
 	// DestinationBehind is the alert on a Snowflake destination's table
 	// that has not caught up with its source for longer than its pace.
 	// +kubebuilder:default={}
@@ -260,9 +275,10 @@ var DefaultAlertSettings = AlertSettingsSpec{
 	Throttling:    ThrottlingAlert{Enabled: true, Milliseconds: 100},
 	Errors:        ErrorsAlert{Enabled: true, Percent: 5},
 
-	SourceBehind:      SourceBehindAlert{Enabled: true, Seconds: 900},
-	SourceRetainedWAL: SourceRetainedWALAlert{Enabled: true, Gigabytes: 20},
-	SourceSlotFilling: SourceSlotFillingAlert{Enabled: true, Percent: 50},
+	SourceBehind:       SourceBehindAlert{Enabled: true, Seconds: 900},
+	SourceRetainedWAL:  SourceRetainedWALAlert{Enabled: true, Gigabytes: 20},
+	SourceSlotFilling:  SourceSlotFillingAlert{Enabled: true, Percent: 50},
+	SourceSchemaChange: SourceSchemaChangeAlert{Enabled: true},
 
 	DestinationBehind:  DestinationBehindAlert{Enabled: true, Seconds: 1800},
 	DestinationStopped: DestinationStoppedAlert{Enabled: true},
@@ -270,7 +286,8 @@ var DefaultAlertSettings = AlertSettingsSpec{
 
 // AlertSettings are a customer's settings of the alerts about their own
 // applications: consumer lag, stuck consumers, throttling and errors, and
-// their Postgres sources falling behind or keeping WAL, and their Snowflake
+// their Postgres sources falling behind, keeping WAL or changing in a way
+// that breaks consumers, and their Snowflake
 // destinations' tables falling behind or stopping, and where the alerts go
 // besides the console. A customer has at most one, named
 // alerts, in its namespace; without it the defaults apply.

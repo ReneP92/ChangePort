@@ -51,6 +51,7 @@ and can turn each one off. Changes take effect within two minutes.
 | A source is behind its database      | The changes a source writes happened longer ago in the database than the threshold, for 5 minutes                                    | 15 minutes |
 | A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                    | 20 GB      |
 | A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes | 50%        |
+| A table's change can break consumers | A source's tables changed in a way that breaks their topics' consumers; this one is only on or off                                   | On         |
 | A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                   | 30 minutes |
 | A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                        | On         |
 
@@ -112,8 +113,8 @@ and [a producer's messages fail](troubleshooting/producer-errors.md).
 ## Postgres sources
 
 These alerts are about a [Postgres source](postgres.md) and the database it
-reads. You set the thresholds of the first three, as [above](#thresholds);
-the others are fixed.
+reads. You set the thresholds of the first three, and turn the table change
+alert on or off, as [above](#thresholds); the others are fixed.
 
 ### A source holds back a lot of history
 
@@ -171,6 +172,30 @@ whether the history it holds back grows.
   Changeport's addresses, which the source's page lists.
 - Check that the role's password has not changed, and that the database's
   TLS certificate is still valid.
+
+### A table's change can break consumers
+
+Tables of the source changed their columns or key in a way that makes the
+apps reading their topics fail, or read wrong values
+(`PostgresSourceSchemaChangeBreaking`). Changes that only some messages
+can trip, such as a column that now allows null, show on the topic's page
+but raise no alert.
+
+- **Fail:** a column changed type, such as `integer` to `bigint`, or a column
+  that doesn't allow null was dropped. Apps still decoding with the previous
+  schema can't read the new messages.
+- **Read wrong values:** a `numeric` column's scale changed, so the same
+  bytes read with the previous scale are off by a factor of 10 or more; a
+  `timestamp` or `time` column's precision changed between milliseconds and
+  microseconds; or a column was renamed, which reads as dropped and added,
+  so its values go missing.
+- **The key changed:** the primary key's columns changed, so a row's changes
+  now go under a new key.
+
+Each topic's page in the console says what changed, under Changes, and
+lists the consumer groups that read it. Check that those apps decode each
+message with the schema it was written with, as Confluent's deserializers
+do.
 
 ### A source has been paused for a day
 

@@ -246,6 +246,7 @@ func (s *Server) ChangeAlertSettings(ctx context.Context, request api.ChangeAler
 	settings.Spec.SourceBehind = v1alpha1.SourceBehindAlert{Enabled: t.SourceBehind.Enabled, Seconds: t.SourceBehind.Seconds}
 	settings.Spec.SourceRetainedWAL = v1alpha1.SourceRetainedWALAlert{Enabled: t.SourceRetainedWAL.Enabled, Gigabytes: t.SourceRetainedWAL.Gigabytes}
 	settings.Spec.SourceSlotFilling = v1alpha1.SourceSlotFillingAlert{Enabled: t.SourceSlotFilling.Enabled, Percent: t.SourceSlotFilling.Percent}
+	settings.Spec.SourceSchemaChange = v1alpha1.SourceSchemaChangeAlert{Enabled: t.SourceSchemaChange.Enabled}
 	settings.Spec.DestinationBehind = v1alpha1.DestinationBehindAlert{Enabled: t.DestinationBehind.Enabled, Seconds: t.DestinationBehind.Seconds}
 	settings.Spec.DestinationStopped = v1alpha1.DestinationStoppedAlert{Enabled: t.DestinationStopped.Enabled}
 	if err := s.alertSettings.Save(ctx, caller.id(), settings); errors.Is(err, ErrAlertSettingsChanged) {
@@ -361,9 +362,10 @@ func toAPIThresholds(spec v1alpha1.AlertSettingsSpec) api.AlertThresholds {
 		Throttling:    api.MillisecondsThreshold{Enabled: spec.Throttling.Enabled, Milliseconds: spec.Throttling.Milliseconds},
 		Errors:        api.PercentThreshold{Enabled: spec.Errors.Enabled, Percent: spec.Errors.Percent},
 
-		SourceBehind:      api.SecondsThreshold{Enabled: spec.SourceBehind.Enabled, Seconds: spec.SourceBehind.Seconds},
-		SourceRetainedWAL: api.GigabytesThreshold{Enabled: spec.SourceRetainedWAL.Enabled, Gigabytes: spec.SourceRetainedWAL.Gigabytes},
-		SourceSlotFilling: api.PercentThreshold{Enabled: spec.SourceSlotFilling.Enabled, Percent: spec.SourceSlotFilling.Percent},
+		SourceBehind:       api.SecondsThreshold{Enabled: spec.SourceBehind.Enabled, Seconds: spec.SourceBehind.Seconds},
+		SourceRetainedWAL:  api.GigabytesThreshold{Enabled: spec.SourceRetainedWAL.Enabled, Gigabytes: spec.SourceRetainedWAL.Gigabytes},
+		SourceSlotFilling:  api.PercentThreshold{Enabled: spec.SourceSlotFilling.Enabled, Percent: spec.SourceSlotFilling.Percent},
+		SourceSchemaChange: api.SwitchThreshold{Enabled: spec.SourceSchemaChange.Enabled},
 
 		DestinationBehind:  api.SecondsThreshold{Enabled: spec.DestinationBehind.Enabled, Seconds: spec.DestinationBehind.Seconds},
 		DestinationStopped: api.SwitchThreshold{Enabled: spec.DestinationStopped.Enabled},

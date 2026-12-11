@@ -184,6 +184,7 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if schemasDue {
 		r.schemasRead(&source)
 	}
+	recordSchemaChanges(&source, status.Tables)
 	if r.Events != nil && len(schemaChanges) > 0 {
 		r.Events.Record(schemaChanges...)
 	}
@@ -759,6 +760,9 @@ func (r *PostgresSourceReconciler) finalize(ctx context.Context, source *v1alpha
 	status := source.Status.DeepCopy()
 	status.Phase = v1alpha1.PhaseDeleting
 	recordPhase(source, status.Phase)
+	// Its tables' changes concern no consumer any more, however long it
+	// waits for its slot.
+	recordSchemaChanges(source, nil)
 	waiting := func(reason, message string, after time.Duration) (ctrl.Result, error) {
 		setSourceCondition(status, source.Generation, metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message})
 		return ctrl.Result{RequeueAfter: after}, r.updateStatus(ctx, source, status)

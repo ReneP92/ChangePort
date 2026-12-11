@@ -234,6 +234,10 @@ func (c CustomerReceivers) any() bool { return c.Slack != "" || c.PagerDuty != "
 // configuration.
 func customerReceiver(tenant string) string { return "customer-" + tenant }
 
+// customerGroupBy are the labels a customer's alerts are grouped by into
+// notifications, whose text comes from the annotations their alerts share.
+var customerGroupBy = []string{"alertname", "tenant", "consumer_group", "topic", "client_id", "source", "destination"}
+
 // AlertmanagerConfig returns the base configuration with, first among the
 // routes, a route for each customer's alerts and a receiver with the
 // customer's Slack, PagerDuty and webhook configurations. Tenants are
@@ -264,6 +268,10 @@ func AlertmanagerConfig(base []byte, customers []CustomerReceivers, docsURL stri
 	customers = slices.Clone(customers)
 	slices.SortFunc(customers, func(a, b CustomerReceivers) int { return strings.Compare(a.Tenant, b.Tenant) })
 	var customerRoutes []any
+	var groupBy []any
+	for _, label := range customerGroupBy {
+		groupBy = append(groupBy, label)
+	}
 	for _, c := range customers {
 		if err := provisioning.ValidateCustomerID(c.Tenant); err != nil {
 			return nil, fmt.Errorf("customer %q: %w", c.Tenant, err)
@@ -271,7 +279,7 @@ func AlertmanagerConfig(base []byte, customers []CustomerReceivers, docsURL stri
 		customerRoutes = append(customerRoutes, map[string]any{
 			"receiver": customerReceiver(c.Tenant),
 			"matchers": []any{`audience="customer"`, fmt.Sprintf(`tenant=%q`, c.Tenant)},
-			"group_by": []any{"alertname", "tenant", "consumer_group", "topic", "client_id", "source", "destination"},
+			"group_by": groupBy,
 		})
 		receiver := map[string]any{"name": customerReceiver(c.Tenant)}
 		if c.Slack != "" {

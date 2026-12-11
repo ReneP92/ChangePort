@@ -3130,7 +3130,7 @@ components:
             $ref: "#/components/schemas/Alert"
     AlertThresholds:
       type: object
-      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, destinationBehind, destinationStopped]
+      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, destinationBehind, destinationStopped]
       properties:
         consumerLag:
           $ref: "#/components/schemas/SecondsThreshold"
@@ -3146,6 +3146,8 @@ components:
           $ref: "#/components/schemas/GigabytesThreshold"
         sourceSlotFilling:
           $ref: "#/components/schemas/PercentThreshold"
+        sourceSchemaChange:
+          $ref: "#/components/schemas/SwitchThreshold"
         destinationBehind:
           $ref: "#/components/schemas/SecondsThreshold"
         destinationStopped:
