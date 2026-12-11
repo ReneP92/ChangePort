@@ -42,11 +42,11 @@ var (
 		Help: "1 for a source's phase, 0 for the other phases.",
 	}, []string{"tenant", "source", "phase"})
 	// schemaChangesUnacknowledged counts the schema changes each table
-	// keeps that can hurt its topic's consumers, by severity: Caution,
-	// Breaking or Dangerous.
+	// keeps that can hurt its topic's consumers and no admin acknowledged,
+	// by severity: Caution, Breaking or Dangerous.
 	schemaChangesUnacknowledged = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "changeport_source_schema_changes_unacknowledged",
-		Help: "The schema changes a Postgres source's table keeps that can hurt its topic's consumers, by severity.",
+		Help: "The schema changes a Postgres source's table keeps that can hurt its topic's consumers and are not acknowledged, by severity.",
 	}, []string{"tenant", "source", "table", "severity"})
 )
 
@@ -99,8 +99,8 @@ func recordPhase(source *v1alpha1.PostgresSource, phase string) {
 	}
 }
 
-// recordSchemaChanges counts the schema changes its tables keep, for each
-// table of its spec and severity that has any. A table removed from the
+// recordSchemaChanges counts the schema changes its tables keep and no admin
+// acknowledged, for each table of its spec and severity that has any. A table removed from the
 // spec stays in the status until the source streams again, without counting.
 // Each count is set once and only gone series are deleted, so a scrape never
 // sees a count missing or part done.
@@ -113,7 +113,9 @@ func recordSchemaChanges(source *v1alpha1.PostgresSource, tables []v1alpha1.Tabl
 		}
 		name := cdc.Table{Schema: table.Schema, Name: table.Name}.String()
 		for _, change := range table.SchemaChanges {
-			counts[[2]string{name, change.Severity}]++
+			if change.AcknowledgedBy == "" {
+				counts[[2]string{name, change.Severity}]++
+			}
 		}
 	}
 	for key, n := range counts {

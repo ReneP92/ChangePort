@@ -387,22 +387,39 @@ than blocking them (#262).
     the worst five consequences. The source's kept changes stay within 256
     KiB, so its status always fits in one Kubernetes object. Past either
     limit the oldest cautious change goes first, and only then the oldest
-    breaking or dangerous one, so those keep alerting.
+    breaking or dangerous one, so those keep alerting; acknowledged ones go
+    before either.
   - **Timeline:** every change, safe ones too, is a `schema.changed` event
     with the table and its topic ([timeline.md](timeline.md)), recorded once
     the status holds its version. Its ID names the version and the
     registry's ID of its schema, so a second recording doesn't repeat it,
     and a subject made anew doesn't take an old one's.
+  - **Acknowledging:** the console's source page shows each table's
+    unacknowledged changes with the consumer groups reading its topic, and
+    an org admin acknowledges the ones shown
+    (`POST /api/customer/sources/{source}/schema-changes/acknowledge`), which
+    sets their `acknowledgedBy` (the admin's Clerk user ID) and
+    `acknowledgedAt`. Only the changes the admin saw: one that arrived since
+    stays. The console never writes the status, which only the controller
+    does: it appends the acknowledgements to the annotation
+    `changeport.io/schema-changes-acknowledged`, versioned, so that two
+    admins at once don't lose either's (it tries three times), and shows
+    them acknowledged at once. The controller moves them into the status,
+    then removes the annotation, versioned too, so one added meanwhile waits
+    for its next reconcile. At most 200 wait at a time.
+  - **A subject made anew**, as with its topic, starts its versions again,
+    so the table's kept changes of that part go: they concern a topic that
+    is gone, and would share versions with the new one's.
   - **Alert:** `changeport_source_schema_changes_unacknowledged` counts the
-    kept changes of each table in the source's spec by severity
+    unacknowledged kept changes of each table in the source's spec by severity
     ([metrics-labels.md](metrics-labels.md)), none once the source is being
     deleted, and `PostgresSourceSchemaChangeBreaking`, a customer alert,
     fires for a source with tables that keep a breaking or dangerous one,
     counting them ([alerts.md](alerts.md)). One alert per source, not per
     table, as customers' notifications are grouped by source and worded
-    from what their alerts share. It fires at once, as the changes stay;
-    customers turn it off on the Alerts page (`sourceSchemaChange` of their
-    AlertSettings).
+    from what their alerts share. It fires at once, as the changes stay
+    until acknowledged; customers turn it off on the Alerts page
+    (`sourceSchemaChange` of their AlertSettings).
   - **Failures:** a look gives up after 30 seconds, or at the first error
     listing a subject's versions, as the registry is then likely down for
     every table; the source's phase is unaffected, and the tables' versions
@@ -646,6 +663,7 @@ in the audit log.
 | `PUT sources/{source}/password` | Uses a new password, once it logs in |
 | `POST sources/{source}/slot-dropped` | Records that the customer dropped a deleted source's slot themselves, when Changeport cannot reach the database |
 | `POST`, `GET sources/{source}/catalog` | Asks the source controller for the tables of an existing source's database, for adding tables, then reads them |
+| `POST sources/{source}/schema-changes/acknowledge` | Acknowledges the changes of a table's schema an admin saw, which then no longer alert |
 
 - **Passwords:** the console keeps no password. It returns a generated
   password once, writes a password the admin enters straight into its

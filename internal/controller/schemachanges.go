@@ -12,6 +12,7 @@ import (
 	"github.com/hamba/avro/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -106,8 +107,41 @@ func (r *PostgresSourceReconciler) checkSchemas(ctx context.Context, source *v1a
 	return found
 }
 
+// takeAcknowledgements moves the admins' acknowledgements from the source's
+// annotation into its tables' kept changes, and reports whether it holds
+// any, which forgetAcknowledgements removes once the status has them. Those
+// of changes no longer kept go; unreadable ones, which only a hand-written
+// annotation gives, are logged and go too.
+func takeAcknowledgements(ctx context.Context, source *v1alpha1.PostgresSource, status *v1alpha1.PostgresSourceStatus) bool {
+	if _, ok := source.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation]; !ok {
+		return false
+	}
+	acknowledgements, err := source.SchemaAcknowledgements()
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "dropping the acknowledgements of schema changes", "source", source.Name)
+	}
+	for _, a := range acknowledgements {
+		for i := range status.Tables {
+			status.Tables[i].Acknowledge(a)
+		}
+	}
+	return true
+}
+
+// forgetAcknowledgements removes the annotation of acknowledgements that
+// the status now holds, unless the console added one meanwhile, which the
+// next reconcile takes.
+func (r *PostgresSourceReconciler) forgetAcknowledgements(ctx context.Context, source *v1alpha1.PostgresSource) error {
+	patch := client.MergeFromWithOptions(source.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	delete(source.Annotations, v1alpha1.SchemaAcknowledgementsAnnotation)
+	if err := r.Client.Patch(ctx, source, patch); err != nil {
+		return fmt.Errorf("remove the acknowledgements of schema changes: %w", err)
+	}
+	return nil
+}
+
 // keepWithinBudget drops the source's kept schema changes until they fit
-// maxSchemaChangeBytes: the oldest cautious one first, then the oldest.
+// maxSchemaChangeBytes, in the order dropsBefore gives.
 func keepWithinBudget(status *v1alpha1.PostgresSourceStatus) {
 	size := 0
 	for _, table := range status.Tables {
@@ -132,23 +166,35 @@ func keepWithinBudget(status *v1alpha1.PostgresSourceStatus) {
 }
 
 // firstToDrop returns which of a table's kept changes, oldest first, goes
-// first: its oldest cautious one, as the others break consumers and alert,
-// or else its oldest.
+// first, in the order dropsBefore gives.
 func firstToDrop(changes []v1alpha1.SchemaChange) int {
-	return max(0, slices.IndexFunc(changes, cautious))
+	first := 0
+	for i, change := range changes[1:] {
+		if dropsBefore(change, changes[first]) {
+			first = i + 1
+		}
+	}
+	return first
 }
 
-// dropsBefore reports whether change a goes before change b: cautious ones
-// first, then older ones.
+// dropsBefore reports whether change a goes before change b: acknowledged
+// ones first, as someone has seen them, then cautious ones, as the others
+// alert, then older ones.
 func dropsBefore(a, b v1alpha1.SchemaChange) bool {
-	if cautious(a) != cautious(b) {
-		return cautious(a)
+	if dropRank(a) != dropRank(b) {
+		return dropRank(a) < dropRank(b)
 	}
 	return a.At.Before(&b.At)
 }
 
-func cautious(change v1alpha1.SchemaChange) bool {
-	return change.Severity == severityName(schemachange.Caution)
+func dropRank(change v1alpha1.SchemaChange) int {
+	switch {
+	case change.AcknowledgedBy != "":
+		return 0
+	case change.Severity == severityName(schemachange.Caution):
+		return 1
+	}
+	return 2
 }
 
 // changeSize is about how many bytes a change takes in the status.
@@ -184,6 +230,17 @@ func (r *PostgresSourceReconciler) checkTable(ctx context.Context, source *v1alp
 	if table.SchemaVersions == nil {
 		table.SchemaVersions = &v1alpha1.SchemaVersions{Value: latest(values), Key: latest(keys)}
 		return nil, nil
+	}
+	// A subject made anew, as with its topic, starts its versions again, so
+	// the old one's changes concern a topic that is gone, and would share
+	// their versions with the new one's.
+	for part, madeAnew := range map[string]bool{
+		v1alpha1.SchemaPartValue: latest(values) < table.SchemaVersions.Value,
+		v1alpha1.SchemaPartKey:   latest(keys) < table.SchemaVersions.Key,
+	} {
+		if madeAnew {
+			table.SchemaChanges = slices.DeleteFunc(table.SchemaChanges, func(c v1alpha1.SchemaChange) bool { return c.Part == part })
+		}
 	}
 	found, err := walk(ctx, &reader, valueSubject, values, &table.SchemaVersions.Value, v1alpha1.SchemaPartValue, func(before, after int) (schemachange.Result, error) {
 		// A version that only Debezium's own records changed refers to
@@ -268,13 +325,15 @@ func latest(versions []int) int {
 // newest maxSchemaChanges, and returns its event for the timeline.
 func (r *PostgresSourceReconciler) keep(source *v1alpha1.PostgresSource, table *v1alpha1.TableStatus, v newVersion) events.Event {
 	name := cdc.Table{Schema: table.Schema, Name: table.Name}.String()
-	message := fmt.Sprintf("Table %s of source %s changed: %s", name, source.Name, schemachange.Describe(v.result))
+	described := schemachange.Describe(v.result)
+	message := fmt.Sprintf("Table %s of source %s changed: %s", name, source.Name, described)
 	if v.part == v1alpha1.SchemaPartKey {
-		message = fmt.Sprintf("The key of table %s of source %s changed: %s", name, source.Name, schemachange.Describe(v.result))
+		message = fmt.Sprintf("The key of table %s of source %s changed: %s", name, source.Name, described)
 	}
 	if severity := v.result.Severity(); severity >= schemachange.Caution {
 		change := v1alpha1.SchemaChange{
-			At: metav1.NewTime(r.now()), Part: v.part, Version: v.version, Severity: severityName(severity), Message: message,
+			At: metav1.NewTime(r.now()), Part: v.part, Version: v.version, Severity: severityName(severity),
+			Message: capitalizeFirst(described),
 		}
 		for _, c := range v.result.Changes[:min(len(v.result.Changes), maxColumnChanges)] {
 			change.Columns = append(change.Columns, v1alpha1.ColumnChange{

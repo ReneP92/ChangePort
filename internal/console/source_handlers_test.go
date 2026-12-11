@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -32,6 +33,9 @@ type fakeSources struct {
 	// deleted and slotDropped record the sources deleted and the slots
 	// confirmed dropped, as customer/source.
 	deleted, slotDropped []string
+	// acknowledgeConflicts fail that many acknowledgements, as if the
+	// source controller changed the source meanwhile.
+	acknowledgeConflicts int
 }
 
 func newFakeSources() *fakeSources {
@@ -82,6 +86,32 @@ func (f *fakeSources) Update(_ context.Context, source *v1alpha1.PostgresSource)
 		return errors.New("no such source")
 	}
 	f.sources[customerID][i] = *source.DeepCopy()
+	return nil
+}
+
+func (f *fakeSources) AcknowledgeSchemaChanges(_ context.Context, source *v1alpha1.PostgresSource, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
+	if f.acknowledgeConflicts > 0 {
+		f.acknowledgeConflicts--
+		return ErrSourceChanged
+	}
+	customerID := strings.TrimPrefix(source.Namespace, "customer-")
+	i := f.index(customerID, source.Name)
+	if i < 0 {
+		return errors.New("no such source")
+	}
+	stored := &f.sources[customerID][i]
+	pending, err := stored.SchemaAcknowledgements()
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(append(pending, acknowledgements...))
+	if err != nil {
+		return err
+	}
+	if stored.Annotations == nil {
+		stored.Annotations = map[string]string{}
+	}
+	stored.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation] = string(value)
 	return nil
 }
 
@@ -767,5 +797,109 @@ func TestAddingTablesListsThemThroughTheController(t *testing.T) {
 	}
 	if status, body := send(t, f.handler, http.MethodPost, "/api/customer/sources/unknown/catalog", admin, ""); status != 404 {
 		t.Errorf("asking for an unknown source's tables = %d %s, want 404", status, body)
+	}
+}
+
+// Members see a table's schema changes that can hurt its consumers; admins
+// acknowledge the ones they saw, which the console leaves for the source
+// controller, and which no longer show.
+func TestAdminsAcknowledgeSchemaChanges(t *testing.T) {
+	f := newFixture(t)
+	source := f.sources.addApp("public.orders", "public.lines")
+	at := metav1.NewTime(time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC))
+	source.Status.Tables = []v1alpha1.TableStatus{
+		{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{
+			{At: at, Part: v1alpha1.SchemaPartValue, Version: 2, Severity: "Breaking", Message: "Column qty went from int to long."},
+			{At: at, Part: v1alpha1.SchemaPartKey, Version: 2, Severity: "Dangerous", Message: "Column code joined the key."},
+			{At: at, Part: v1alpha1.SchemaPartValue, Version: 3, Severity: "Caution", Message: "Column note now allows null."},
+		}},
+		{Schema: "public", Name: "lines"},
+	}
+	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
+	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
+	const path = "/api/customer/sources/app/schema-changes/acknowledge"
+	pending := func() []string {
+		t.Helper()
+		acknowledgements, err := f.sources.sources["acme"][0].SchemaAcknowledgements()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, a := range acknowledgements {
+			names = append(names, fmt.Sprintf("%s.%s %s %d by %s", a.Schema, a.Name, a.Part, a.Version, a.By))
+		}
+		return names
+	}
+
+	_, body, _ := get(t, f.handler, "/api/customer/sources/app", member)
+	tables := decode[api.Source](t, body).Tables
+	if len(tables) != 2 || len(*tables[0].SchemaChanges) != 3 || (*tables[0].SchemaChanges)[1].Severity != api.Dangerous ||
+		(*tables[0].SchemaChanges)[1].Part != api.SchemaChangeNoticePartKey || tables[1].SchemaChanges == nil || len(*tables[1].SchemaChanges) != 0 {
+		t.Fatalf("the source's tables = %s", body)
+	}
+
+	// Members can't; the version 3 that arrived after the admin looked
+	// stays.
+	acknowledge := `{"schema":"public","name":"orders","changes":[{"part":"Value","version":2},{"part":"Key","version":2}]}`
+	if status, body := send(t, f.handler, http.MethodPost, path, member, acknowledge); status != 403 {
+		t.Errorf("a member acknowledging = %d %s, want 403", status, body)
+	}
+	f.sources.acknowledgeConflicts = 1
+	status, body := send(t, f.handler, http.MethodPost, path, admin, acknowledge)
+	if status != 200 {
+		t.Fatalf("acknowledging = %d %s", status, body)
+	}
+	if left := *decode[api.Source](t, body).Tables[0].SchemaChanges; len(left) != 1 || left[0].Version != 3 {
+		t.Errorf("left to acknowledge: %+v, want only version 3", left)
+	}
+	if got, want := pending(), []string{"public.orders Value 2 by user_3", "public.orders Key 2 by user_3"}; !slices.Equal(got, want) {
+		t.Errorf("left for the source controller: %q, want %q", got, want)
+	}
+	if !strings.Contains(f.log.String(), `"msg":"source schema changes acknowledged","audit":true`) {
+		t.Errorf("no audit line in %s", f.log.String())
+	}
+	// Until the source controller takes them, the source shows them
+	// acknowledged.
+	if _, body, _ := get(t, f.handler, "/api/customer/sources/app", member); len(*decode[api.Source](t, body).Tables[0].SchemaChanges) != 1 {
+		t.Errorf("the source shows %s, want version 3 alone", body)
+	}
+
+	// Acknowledging again leaves nothing more, and so does acknowledging a
+	// change someone did once the source controller took it.
+	other := f.signer.token(t, session{user: "user_4", org: "org_acme", role: "admin"})
+	if status, body := send(t, f.handler, http.MethodPost, path, other, acknowledge); status != 200 || len(pending()) != 2 {
+		t.Errorf("acknowledging again = %d %s, left %q", status, body, pending())
+	}
+	stored := &f.sources.sources["acme"][0]
+	delete(stored.Annotations, v1alpha1.SchemaAcknowledgementsAnnotation)
+	stored.Status.Tables[0].SchemaChanges[0].AcknowledgedBy = "user_3"
+	if status, body := send(t, f.handler, http.MethodPost, path, other, `{"schema":"public","name":"orders","changes":[{"part":"Value","version":2}]}`); status != 200 || len(pending()) != 0 {
+		t.Errorf("acknowledging an acknowledged change = %d %s, left %q", status, body, pending())
+	}
+
+	// A source the source controller keeps changing ends in a conflict.
+	f.sources.acknowledgeConflicts = 3
+	if status, body := send(t, f.handler, http.MethodPost, path, admin, `{"schema":"public","name":"orders","changes":[{"part":"Value","version":3}]}`); status != 409 {
+		t.Errorf("acknowledging through three conflicts = %d %s, want 409", status, body)
+	}
+	f.sources.acknowledgeConflicts = 0
+
+	for payload, want := range map[string]int{
+		`{"schema":"public","name":"items","changes":[{"part":"Value","version":2}]}`:                                                             404,
+		`{"schema":"public","name":"orders","changes":[]}`:                                                                                        400,
+		`{"schema":"public","name":"orders","changes":[{"part":"Row","version":2}]}`:                                                              400,
+		`{"schema":"public","name":"orders","changes":[{"part":"Value","version":0}]}`:                                                            400,
+		`{"schema":"public","name":"orders","changes":[` + strings.Repeat(`{"part":"Value","version":2},`, 10) + `{"part":"Value","version":2}]}`: 400,
+	} {
+		if status, body := send(t, f.handler, http.MethodPost, path, admin, payload); status != want {
+			t.Errorf("acknowledging %s = %d %s, want %d", payload, status, body, want)
+		}
+	}
+	if status, body := send(t, f.handler, http.MethodPost, "/api/customer/sources/other/schema-changes/acknowledge", admin, acknowledge); status != 404 {
+		t.Errorf("acknowledging on another source = %d %s, want 404", status, body)
+	}
+	stored.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	if status, body := send(t, f.handler, http.MethodPost, path, admin, `{"schema":"public","name":"orders","changes":[{"part":"Value","version":3}]}`); status != 409 {
+		t.Errorf("acknowledging on a deleted source = %d %s, want 409", status, body)
 	}
 }

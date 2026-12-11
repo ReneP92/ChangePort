@@ -484,6 +484,63 @@ func (e ReceiverKind) Valid() bool {
 	}
 }
 
+// Defines values for SchemaChangeNoticePart.
+const (
+	SchemaChangeNoticePartKey   SchemaChangeNoticePart = "Key"
+	SchemaChangeNoticePartValue SchemaChangeNoticePart = "Value"
+)
+
+// Valid indicates whether the value is a known member of the SchemaChangeNoticePart enum.
+func (e SchemaChangeNoticePart) Valid() bool {
+	switch e {
+	case SchemaChangeNoticePartKey:
+		return true
+	case SchemaChangeNoticePartValue:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SchemaChangeNoticeSeverity.
+const (
+	Breaking  SchemaChangeNoticeSeverity = "Breaking"
+	Caution   SchemaChangeNoticeSeverity = "Caution"
+	Dangerous SchemaChangeNoticeSeverity = "Dangerous"
+)
+
+// Valid indicates whether the value is a known member of the SchemaChangeNoticeSeverity enum.
+func (e SchemaChangeNoticeSeverity) Valid() bool {
+	switch e {
+	case Breaking:
+		return true
+	case Caution:
+		return true
+	case Dangerous:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SchemaChangeRefPart.
+const (
+	SchemaChangeRefPartKey   SchemaChangeRefPart = "Key"
+	SchemaChangeRefPartValue SchemaChangeRefPart = "Value"
+)
+
+// Valid indicates whether the value is a known member of the SchemaChangeRefPart enum.
+func (e SchemaChangeRefPart) Valid() bool {
+	switch e {
+	case SchemaChangeRefPartKey:
+		return true
+	case SchemaChangeRefPartValue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SetupSQLRequestStep.
 const (
 	Role   SetupSQLRequestStep = "role"
@@ -1830,6 +1887,44 @@ type RoleChange struct {
 	Role TeamRole `json:"role"`
 }
 
+// SchemaChangeNotice defines model for SchemaChangeNotice.
+type SchemaChangeNotice struct {
+	At time.Time `json:"at"`
+
+	// Message What changed and what that does to consumers
+	Message string `json:"message"`
+
+	// Part Value, for the table's columns, or Key
+	Part     SchemaChangeNoticePart     `json:"part"`
+	Severity SchemaChangeNoticeSeverity `json:"severity"`
+
+	// Version The version of the topic's value or key schema
+	Version int `json:"version"`
+}
+
+// SchemaChangeNoticePart Value, for the table's columns, or Key
+type SchemaChangeNoticePart string
+
+// SchemaChangeNoticeSeverity defines model for SchemaChangeNotice.Severity.
+type SchemaChangeNoticeSeverity string
+
+// SchemaChangeRef defines model for SchemaChangeRef.
+type SchemaChangeRef struct {
+	Part    SchemaChangeRefPart `json:"part"`
+	Version int                 `json:"version"`
+}
+
+// SchemaChangeRefPart defines model for SchemaChangeRef.Part.
+type SchemaChangeRefPart string
+
+// SchemaChangesAcknowledgement defines model for SchemaChangesAcknowledgement.
+type SchemaChangesAcknowledgement struct {
+	// Changes The changes the admin saw, which the source may have more of since
+	Changes []SchemaChangeRef `json:"changes"`
+	Name    string            `json:"name"`
+	Schema  string            `json:"schema"`
+}
+
 // SecondsThreshold defines model for SecondsThreshold.
 type SecondsThreshold struct {
 	Enabled bool  `json:"enabled"`
@@ -2029,11 +2124,14 @@ type SourceTableList struct {
 
 // SourceTableStatus defines model for SourceTableStatus.
 type SourceTableStatus struct {
-	Message       *string                   `json:"message,omitempty"`
-	Name          string                    `json:"name"`
-	RowsCopied    *int64                    `json:"rowsCopied,omitempty"`
-	RowsEstimated *int64                    `json:"rowsEstimated,omitempty"`
-	Schema        string                    `json:"schema"`
+	Message       *string `json:"message,omitempty"`
+	Name          string  `json:"name"`
+	RowsCopied    *int64  `json:"rowsCopied,omitempty"`
+	RowsEstimated *int64  `json:"rowsEstimated,omitempty"`
+	Schema        string  `json:"schema"`
+
+	// SchemaChanges The changes of the table's schema that can hurt its topic's consumers and no admin acknowledged, oldest first
+	SchemaChanges *[]SchemaChangeNotice     `json:"schemaChanges,omitempty"`
 	Snapshot      SourceTableStatusSnapshot `json:"snapshot"`
 	Topic         string                    `json:"topic"`
 }
@@ -2726,6 +2824,9 @@ type ChangeSourceJSONRequestBody = SourceChange
 // SetSourcePasswordJSONRequestBody defines body for SetSourcePassword for application/json ContentType.
 type SetSourcePasswordJSONRequestBody = SourcePassword
 
+// AcknowledgeSchemaChangesJSONRequestBody defines body for AcknowledgeSchemaChanges for application/json ContentType.
+type AcknowledgeSchemaChangesJSONRequestBody = SchemaChangesAcknowledgement
+
 // GetSourceSQLJSONRequestBody defines body for GetSourceSQL for application/json ContentType.
 type GetSourceSQLJSONRequestBody = SourceSQLRequest
 
@@ -2893,6 +2994,9 @@ type ServerInterface interface {
 	// SetSourcePassword Gives a source the role's new password, once it logs in; for organization admins
 	// (PUT /api/customer/sources/{source}/password)
 	SetSourcePassword(w http.ResponseWriter, r *http.Request, source SourceName)
+	// AcknowledgeSchemaChanges Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
+	// (POST /api/customer/sources/{source}/schema-changes/acknowledge)
+	AcknowledgeSchemaChanges(w http.ResponseWriter, r *http.Request, source SourceName)
 	// ConfirmSlotDropped Confirms that the customer dropped a deleted source's slot themselves; for organization admins
 	// (POST /api/customer/sources/{source}/slot-dropped)
 	ConfirmSlotDropped(w http.ResponseWriter, r *http.Request, source SourceName)
@@ -3991,6 +4095,32 @@ func (siw *ServerInterfaceWrapper) SetSourcePassword(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// AcknowledgeSchemaChanges operation middleware
+func (siw *ServerInterfaceWrapper) AcknowledgeSchemaChanges(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "source" -------------
+	var source SourceName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "source", r.PathValue("source"), &source, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AcknowledgeSchemaChanges(w, r, source)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ConfirmSlotDropped operation middleware
 func (siw *ServerInterfaceWrapper) ConfirmSlotDropped(w http.ResponseWriter, r *http.Request) {
 
@@ -4852,6 +4982,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/sql", wrapper.GetSourceSQL)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/customer/sources/{source}/password", wrapper.SetSourcePassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/slot-dropped", wrapper.ConfirmSlotDropped)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/schema-changes/acknowledge", wrapper.AcknowledgeSchemaChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/sources/{source}/catalog", wrapper.GetSourceCatalog)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/catalog", wrapper.RequestSourceCatalog)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/destination-options", wrapper.GetDestinationOptions)
@@ -8884,6 +9015,113 @@ func (response SetSourcePassword503JSONResponse) VisitSetSourcePasswordResponse(
 	return err
 }
 
+type AcknowledgeSchemaChangesRequestObject struct {
+	Source SourceName `json:"source"`
+	Body   *AcknowledgeSchemaChangesJSONRequestBody
+}
+
+type AcknowledgeSchemaChangesResponseObject interface {
+	VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error
+}
+
+type AcknowledgeSchemaChanges200JSONResponse Source
+
+func (response AcknowledgeSchemaChanges200JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcknowledgeSchemaChanges400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response AcknowledgeSchemaChanges400JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcknowledgeSchemaChanges401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response AcknowledgeSchemaChanges401JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcknowledgeSchemaChanges403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response AcknowledgeSchemaChanges403JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcknowledgeSchemaChanges404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response AcknowledgeSchemaChanges404JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcknowledgeSchemaChanges409JSONResponse struct{ ConflictJSONResponse }
+
+func (response AcknowledgeSchemaChanges409JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcknowledgeSchemaChanges503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response AcknowledgeSchemaChanges503JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ConfirmSlotDroppedRequestObject struct {
 	Source SourceName `json:"source"`
 }
@@ -11907,6 +12145,9 @@ type StrictServerInterface interface {
 	// SetSourcePassword Gives a source the role's new password, once it logs in; for organization admins
 	// (PUT /api/customer/sources/{source}/password)
 	SetSourcePassword(ctx context.Context, request SetSourcePasswordRequestObject) (SetSourcePasswordResponseObject, error)
+	// AcknowledgeSchemaChanges Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
+	// (POST /api/customer/sources/{source}/schema-changes/acknowledge)
+	AcknowledgeSchemaChanges(ctx context.Context, request AcknowledgeSchemaChangesRequestObject) (AcknowledgeSchemaChangesResponseObject, error)
 	// ConfirmSlotDropped Confirms that the customer dropped a deleted source's slot themselves; for organization admins
 	// (POST /api/customer/sources/{source}/slot-dropped)
 	ConfirmSlotDropped(ctx context.Context, request ConfirmSlotDroppedRequestObject) (ConfirmSlotDroppedResponseObject, error)
@@ -13255,6 +13496,39 @@ func (sh *strictHandler) SetSourcePassword(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SetSourcePasswordResponseObject); ok {
 		if err := validResponse.VisitSetSourcePasswordResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AcknowledgeSchemaChanges operation middleware
+func (sh *strictHandler) AcknowledgeSchemaChanges(w http.ResponseWriter, r *http.Request, source SourceName) {
+	var request AcknowledgeSchemaChangesRequestObject
+
+	request.Source = source
+
+	var body AcknowledgeSchemaChangesJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AcknowledgeSchemaChanges(ctx, request.(AcknowledgeSchemaChangesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AcknowledgeSchemaChanges")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AcknowledgeSchemaChangesResponseObject); ok {
+		if err := validResponse.VisitAcknowledgeSchemaChangesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

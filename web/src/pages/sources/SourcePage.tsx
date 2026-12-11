@@ -1,7 +1,20 @@
 import type { ReactNode } from "react";
-import { useParams } from "react-router";
-import { errorText, ApiError, type Source, type SourceOptions } from "@/api/client";
-import { useChangeSource, useConfirmSlotDropped, useSource, useSourceOptions } from "@/api/queries";
+import { Link, useParams } from "react-router";
+import {
+  errorText,
+  ApiError,
+  type SchemaChangeRef,
+  type Source,
+  type SourceOptions,
+} from "@/api/client";
+import {
+  useAcknowledgeSchemaChanges,
+  useChangeSource,
+  useConfirmSlotDropped,
+  useConsumerGroups,
+  useSource,
+  useSourceOptions,
+} from "@/api/queries";
 import { Notice } from "@/components/Notice";
 import { Page } from "@/components/Page";
 import { Badge } from "@/components/ui/badge";
@@ -150,6 +163,18 @@ function TablesCard({
   options: SourceOptions;
   admin: boolean;
 }) {
+  const envPath = useEnvironmentPath();
+  // The groups that read the topics matter only next to changes to
+  // acknowledge.
+  const noticed = source.tables.some((table) => (table.schemaChanges ?? []).length > 0);
+  const groups = useConsumerGroups(30_000, noticed);
+  const readersOf = (topic: string) =>
+    groups.data
+      ?.filter((group) => group.topic === topic)
+      .map((group) => ({
+        group: group.group,
+        href: envPath(`/consumer-groups/${encodeURIComponent(group.group)}`),
+      }));
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
@@ -184,11 +209,165 @@ function TablesCard({
                 </span>
               </div>
               <SnapshotState table={table} />
+              <TableSchemaChanges
+                source={source.name}
+                table={table}
+                readers={readersOf(table.topic)}
+                readersError={groups.isError ? errorText(groups.error) : undefined}
+                admin={admin}
+              />
             </li>
           ))}
         </ul>
       </CardContent>
     </Card>
+  );
+}
+
+/** A table's schema changes to acknowledge, each table acknowledging its own. */
+function TableSchemaChanges({
+  source,
+  table,
+  readers,
+  readersError,
+  admin,
+}: {
+  source: string;
+  table: Source["tables"][number];
+  readers: { group: string; href: string }[] | undefined;
+  readersError: string | undefined;
+  admin: boolean;
+}) {
+  const acknowledge = useAcknowledgeSchemaChanges(source);
+  return (
+    <SchemaChangeNotices
+      table={table}
+      readers={readers}
+      readersError={readersError}
+      onAcknowledge={
+        admin
+          ? (changes) => {
+              acknowledge.mutate({ schema: table.schema, name: table.name, changes });
+            }
+          : undefined
+      }
+      acknowledging={acknowledge.isPending}
+      error={acknowledge.isError ? errorText(acknowledge.error) : undefined}
+    />
+  );
+}
+
+/**
+ * A table's schema changes that can hurt the consumers of its topic and no
+ * admin acknowledged, with the consumer groups that read the topic, which
+ * should decode each message with the schema it was written with. Admins
+ * acknowledge the changes shown, and only those.
+ */
+export function SchemaChangeNotices({
+  table,
+  readers,
+  readersError,
+  onAcknowledge,
+  acknowledging = false,
+  error,
+}: {
+  table: Source["tables"][number];
+  /** The groups that read the table's topic, or undefined while loading. */
+  readers: { group: string; href: string }[] | undefined;
+  /** Why the groups could not be listed. */
+  readersError?: string | undefined;
+  /** Acknowledges the changes, for admins. */
+  onAcknowledge?: ((changes: SchemaChangeRef[]) => void) | undefined;
+  acknowledging?: boolean;
+  error?: string | undefined;
+}) {
+  const changes = table.schemaChanges ?? [];
+  if (changes.length === 0) {
+    return null;
+  }
+  const harmful = changes.some((change) => change.severity !== "Caution");
+  return (
+    <section
+      aria-label={`Schema changes of ${table.schema}.${table.name}`}
+      className={cn(
+        "flex flex-col gap-3 rounded-lg border p-3 sm:col-span-2",
+        harmful ? "border-destructive/40 bg-destructive/5" : "bg-muted/40",
+      )}
+    >
+      <ul className="flex flex-col gap-2.5">
+        {changes.map((change) => (
+          <li
+            key={`${change.part}-${String(change.version)}`}
+            className="grid items-start gap-1 sm:grid-cols-[5.5rem_minmax(0,1fr)] sm:gap-3"
+          >
+            <Badge
+              variant={change.severity === "Caution" ? "outline" : "destructive"}
+              className="mt-0.5"
+            >
+              {change.severity}
+            </Badge>
+            <span className="leading-snug">
+              {change.message}{" "}
+              <time dateTime={change.at} className="whitespace-nowrap text-muted-foreground">
+                {formatAgo(change.at)}
+              </time>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="leading-snug text-muted-foreground">
+        {readersError !== undefined ? (
+          `Changeport cannot list the consumer groups that read its topic: ${readersError}`
+        ) : readers === undefined ? (
+          "Looking for the consumer groups that read its topic."
+        ) : readers.length === 0 ? (
+          "No consumer group reads its topic yet."
+        ) : (
+          <>
+            Read by{" "}
+            {readers.map((reader, i) => (
+              <span key={reader.group}>
+                {i > 0 && ", "}
+                <Link
+                  to={reader.href}
+                  className="font-medium text-foreground underline-offset-4 [overflow-wrap:anywhere] hover:underline"
+                >
+                  {reader.group}
+                </Link>
+              </span>
+            ))}
+            . Check that each decodes a message with the schema it was written with.
+          </>
+        )}
+      </p>
+      {onAcknowledge ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={acknowledging}
+            onClick={() => {
+              onAcknowledge(changes.map(({ part, version }) => ({ part, version })));
+            }}
+          >
+            {acknowledging ? "Acknowledging" : "Acknowledge"}
+          </Button>
+          {error ? (
+            <span role="alert" className="text-destructive">
+              {error}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">
+              Once the apps that read the topic handle these changes. They no longer alert then.
+            </span>
+          )}
+        </div>
+      ) : (
+        <p className="text-muted-foreground">
+          An admin acknowledges them once the apps that read the topic handle them.
+        </p>
+      )}
+    </section>
   );
 }
 

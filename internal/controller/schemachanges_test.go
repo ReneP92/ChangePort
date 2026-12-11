@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -185,7 +186,9 @@ func TestSchemaChangesAreRecorded(t *testing.T) {
 	}
 	orders := ordersTable(t, c)
 	wantChange := v1alpha1.SchemaChange{
-		At: metav1.NewTime(testNow.Add(time.Minute)), Part: v1alpha1.SchemaPartValue, Version: 2, Severity: "Breaking", Message: message,
+		// Under its table on the source's page, it needn't name the table.
+		At: metav1.NewTime(testNow.Add(time.Minute)), Part: v1alpha1.SchemaPartValue, Version: 2, Severity: "Breaking",
+		Message: "Column qty went from int to long. Consumers still on the previous schema fail on new messages.",
 		Columns: []v1alpha1.ColumnChange{{Column: "qty", Kind: "TypeChanged", From: "int", To: "long", Severity: "Breaking"}},
 	}
 	if len(orders.SchemaChanges) != 1 || !orders.SchemaChanges[0].At.Equal(&wantChange.At) {
@@ -451,6 +454,16 @@ func TestSchemaChangesOfASubjectMadeAnew(t *testing.T) {
 	registry.registerRow(`,{"name":"qty","type":"string"}`)
 	r, c, recorded, now := streamingWithSchemas(t, registry)
 	reconcileSource(t, r)
+	// The old subject's changes, which concern a topic that is gone, and a
+	// change of the key, which stays.
+	source := getSource(t, c)
+	source.Status.Tables[0].SchemaChanges = []v1alpha1.SchemaChange{
+		{At: metav1.NewTime(testNow), Part: v1alpha1.SchemaPartValue, Version: 2, Severity: "Breaking", Message: "old"},
+		{At: metav1.NewTime(testNow), Part: v1alpha1.SchemaPartKey, Version: 2, Severity: "Dangerous", Message: "key"},
+	}
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
 
 	delete(registry.subjects, "app.public.orders-value")
 	delete(registry.subjects, "app.public.orders.Value")
@@ -463,6 +476,13 @@ func TestSchemaChangesOfASubjectMadeAnew(t *testing.T) {
 	}
 	if id := recorded.events[0].ID; id == "schema-uid-1-app.public.orders-Value-2-4" {
 		t.Errorf("the new subject's event took the ID of the old subject's second version, %s", id)
+	}
+	var kept []string
+	for _, change := range ordersTable(t, c).SchemaChanges {
+		kept = append(kept, fmt.Sprintf("%s-%d-%s", change.Part, change.Version, change.Message[:3]))
+	}
+	if !slices.Equal(kept, []string{"Key-2-key", "Value-2-Col"}) {
+		t.Errorf("kept %q, want the key's change and the new subject's version 2, not the old one", kept)
 	}
 }
 
@@ -670,5 +690,136 @@ func TestSchemaChangesKeepTheOnesThatBreakConsumersWithinTheirBudget(t *testing.
 	}
 	if orders := status.Tables[0].SchemaChanges; len(orders) >= maxSchemaChanges {
 		t.Errorf("orders keeps all %d of its cautious changes past the budget", len(orders))
+	}
+}
+
+// An acknowledged change stays in the status, but no longer counts, so it
+// no longer alerts.
+func TestAcknowledgedSchemaChangesDoNotCount(t *testing.T) {
+	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
+	source := newSource()
+	source.Spec.Tables = []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}}
+	recordSchemaChanges(source, []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{
+		{Severity: "Breaking", AcknowledgedBy: "user_1", AcknowledgedAt: &metav1.Time{Time: testNow}},
+		{Severity: "Dangerous"},
+	}}})
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 1 {
+		t.Errorf("%d series, want only the dangerous change's", n)
+	}
+	if got := testutil.ToFloat64(schemaChangesUnacknowledged.WithLabelValues("acme", "app", "public.orders", "Dangerous")); got != 1 {
+		t.Errorf("dangerous count = %v, want 1", got)
+	}
+}
+
+// Acknowledged changes go first, before unacknowledged cautious ones, as
+// someone has seen them.
+func TestSchemaChangesDropAcknowledgedOnesFirst(t *testing.T) {
+	acknowledged := &metav1.Time{Time: testNow}
+	changes := []v1alpha1.SchemaChange{
+		{Version: 1, Severity: "Caution"},
+		{Version: 2, Severity: "Breaking", AcknowledgedBy: "user_1", AcknowledgedAt: acknowledged},
+		{Version: 3, Severity: "Breaking"},
+	}
+	if got := changes[firstToDrop(changes)].Version; got != 2 {
+		t.Errorf("drops version %d first, want the acknowledged 2", got)
+	}
+
+	big := strings.Repeat("m", 20<<10)
+	status := &v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{{Name: "orders"}, {Name: "lines"}}}
+	for i := range status.Tables {
+		for version := range maxSchemaChanges {
+			change := v1alpha1.SchemaChange{
+				At: metav1.NewTime(testNow.Add(time.Duration(version) * time.Second)), Version: version + 1, Severity: "Caution", Message: big,
+			}
+			// lines' newest changes are breaking, and acknowledged.
+			if i == 1 && version >= 7 {
+				change.Severity, change.AcknowledgedBy, change.AcknowledgedAt = "Breaking", "user_1", acknowledged
+			}
+			status.Tables[i].SchemaChanges = append(status.Tables[i].SchemaChanges, change)
+		}
+	}
+	keepWithinBudget(status)
+	for _, change := range status.Tables[1].SchemaChanges {
+		if change.AcknowledgedBy != "" {
+			t.Errorf("lines keeps acknowledged version %d while dropping unacknowledged ones", change.Version)
+		}
+	}
+	if lines := status.Tables[1].SchemaChanges; len(lines) == 0 || lines[len(lines)-1].Version != 7 {
+		t.Errorf("lines keeps %v, want its newest unacknowledged change, version 7, kept", lines)
+	}
+}
+
+// The console leaves admins' acknowledgements in an annotation, which the
+// source controller moves into the status, the status's only writer, and
+// then removes.
+func TestAcknowledgementsMoveIntoTheStatus(t *testing.T) {
+	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
+	registry := &fakeRegistry{}
+	registry.registerRow(`,{"name":"qty","type":"int"}`)
+	r, c, _, now := streamingWithSchemas(t, registry)
+	reconcileSource(t, r)
+	first := metav1.NewTime(testNow.Add(-time.Hour))
+	source := getSource(t, c)
+	source.Status.Tables[0].SchemaChanges = []v1alpha1.SchemaChange{
+		{At: metav1.NewTime(testNow), Part: v1alpha1.SchemaPartValue, Version: 2, Severity: "Breaking", Message: "m"},
+		{At: metav1.NewTime(testNow), Part: v1alpha1.SchemaPartValue, Version: 3, Severity: "Dangerous", Message: "m"},
+		{At: metav1.NewTime(testNow), Part: v1alpha1.SchemaPartKey, Version: 2, Severity: "Dangerous", Message: "m", AcknowledgedBy: "user_1", AcknowledgedAt: &first},
+	}
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	source = getSource(t, c)
+	at := metav1.NewTime(testNow.Truncate(time.Second))
+	acknowledgements, err := json.Marshal([]v1alpha1.SchemaChangeAcknowledgement{
+		{Schema: "public", Name: "orders", Part: v1alpha1.SchemaPartValue, Version: 2, By: "user_3", At: at},
+		{Schema: "public", Name: "orders", Part: v1alpha1.SchemaPartKey, Version: 2, By: "user_3", At: at},
+		{Schema: "public", Name: "orders", Part: v1alpha1.SchemaPartValue, Version: 9, By: "user_3", At: at},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Annotations = map[string]string{v1alpha1.SchemaAcknowledgementsAnnotation: string(acknowledgements)}
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+
+	lookAgain(t, r, now)
+	got := getSource(t, c)
+	if _, ok := got.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation]; ok {
+		t.Error("the acknowledgements stay in the annotation once in the status")
+	}
+	for _, change := range ordersTable(t, c).SchemaChanges {
+		switch {
+		case change.Part == v1alpha1.SchemaPartValue && change.Version == 2:
+			if change.AcknowledgedBy != "user_3" || change.AcknowledgedAt == nil || !change.AcknowledgedAt.Equal(&at) {
+				t.Errorf("value version 2 acknowledged by %q at %v, want user_3 at %v", change.AcknowledgedBy, change.AcknowledgedAt, at)
+			}
+		case change.Part == v1alpha1.SchemaPartKey:
+			if change.AcknowledgedBy != "user_1" {
+				t.Errorf("the key's change acknowledged by %q, want user_1, who did first", change.AcknowledgedBy)
+			}
+		case change.AcknowledgedBy != "":
+			t.Errorf("%s version %d acknowledged by %q, which no admin did", change.Part, change.Version, change.AcknowledgedBy)
+		}
+	}
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 1 {
+		t.Errorf("%d series, want only the unacknowledged dangerous change's", n)
+	}
+}
+
+// An annotation that doesn't read, which only a hand-written one gives,
+// goes rather than wedge the source.
+func TestUnreadableAcknowledgementsGo(t *testing.T) {
+	registry := &fakeRegistry{}
+	registry.registerRow(`,{"name":"qty","type":"int"}`)
+	r, c, _, _ := streamingWithSchemas(t, registry)
+	source := getSource(t, c)
+	source.Annotations = map[string]string{v1alpha1.SchemaAcknowledgementsAnnotation: "not json"}
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSource(t, r)
+	if value, ok := getSource(t, c).Annotations[v1alpha1.SchemaAcknowledgementsAnnotation]; ok {
+		t.Errorf("the unreadable annotation %q stays", value)
 	}
 }

@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import type { Source, SourceTable, TableRef } from "@/api/client";
 import { CheckList } from "@/pages/sources/CheckList";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
-import { SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
+import { SchemaChangeNotices, SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
 import { TablePicker } from "@/pages/sources/TablePicker";
 
 afterEach(cleanup);
@@ -228,5 +229,132 @@ describe("SnapshotState", () => {
     );
     expect(screen.getByText("Waiting")).toBeDefined();
     expect(screen.getByText("The publication does not publish public.items.")).toBeDefined();
+  });
+});
+
+describe("SchemaChangeNotices", () => {
+  const orders: Source["tables"][number] = {
+    schema: "public",
+    name: "orders",
+    topic: "shop.public.orders",
+    snapshot: "Done",
+    schemaChanges: [
+      {
+        part: "Value",
+        version: 2,
+        severity: "Breaking",
+        message:
+          "Column qty went from int to long. Consumers still on the previous schema fail on new messages.",
+        at: "2026-12-11T09:00:00Z",
+      },
+      {
+        part: "Key",
+        version: 2,
+        severity: "Caution",
+        message: "Column code no longer allows null.",
+        at: "2026-12-11T09:01:00Z",
+      },
+    ],
+  };
+  const readers = [
+    { group: "billing", href: "/e/production/consumer-groups/billing" },
+    { group: "search-indexer", href: "/e/production/consumer-groups/search-indexer" },
+  ];
+
+  test("shows members each change, how bad, and who reads the topic, without acknowledging", () => {
+    render(
+      <MemoryRouter>
+        <SchemaChangeNotices table={orders} readers={readers} />
+      </MemoryRouter>,
+    );
+    const notices = screen.getByRole("region", { name: "Schema changes of public.orders" });
+    const [breaking, caution, ...rest] = within(notices).getAllByRole("listitem");
+    expect(rest).toHaveLength(0);
+    expect(breaking?.textContent).toStartWith("BreakingColumn qty went from int to long.");
+    expect(caution?.textContent).toStartWith("CautionColumn code no longer allows null.");
+    expect(within(notices).getByRole("link", { name: "billing" }).getAttribute("href")).toBe(
+      "/e/production/consumer-groups/billing",
+    );
+    expect(within(notices).getByRole("link", { name: "search-indexer" })).toBeDefined();
+    expect(within(notices).queryByRole("button")).toBeNull();
+    expect(notices.textContent).toContain("An admin acknowledges them");
+  });
+
+  test("lets admins acknowledge exactly the changes shown", () => {
+    const acknowledge = mock((changes: { part: string; version: number }[]) => changes.length);
+    render(
+      <MemoryRouter>
+        <SchemaChangeNotices table={orders} readers={[]} onAcknowledge={acknowledge} />
+      </MemoryRouter>,
+    );
+    const notices = screen.getByRole("region", { name: "Schema changes of public.orders" });
+    expect(notices.textContent).toContain("No consumer group reads its topic yet.");
+    fireEvent.click(within(notices).getByRole("button", { name: "Acknowledge" }));
+    expect(acknowledge).toHaveBeenCalledWith([
+      { part: "Value", version: 2 },
+      { part: "Key", version: 2 },
+    ]);
+  });
+
+  test("says while it looks for the readers, and when it cannot list them", () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <SchemaChangeNotices table={orders} readers={undefined} />
+      </MemoryRouter>,
+    );
+    const notices = screen.getByRole("region", { name: "Schema changes of public.orders" });
+    expect(notices.textContent).toContain("Looking for the consumer groups that read its topic.");
+    rerender(
+      <MemoryRouter>
+        <SchemaChangeNotices
+          table={orders}
+          readers={undefined}
+          readersError="The cluster is not ready."
+        />
+      </MemoryRouter>,
+    );
+    expect(notices.textContent).toContain(
+      "Changeport cannot list the consumer groups that read its topic: The cluster is not ready.",
+    );
+  });
+
+  test("shows an acknowledgement under way, and why one failed", () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <SchemaChangeNotices
+          table={orders}
+          readers={[]}
+          onAcknowledge={() => undefined}
+          acknowledging
+        />
+      </MemoryRouter>,
+    );
+    const button = screen.getByRole("button", { name: "Acknowledging" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    rerender(
+      <MemoryRouter>
+        <SchemaChangeNotices
+          table={orders}
+          readers={[]}
+          onAcknowledge={() => undefined}
+          error="Look at its tables again, and acknowledge them then."
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Look at its tables again, and acknowledge them then.",
+    );
+    expect(screen.getByRole("button", { name: "Acknowledge" }).hasAttribute("disabled")).toBe(
+      false,
+    );
+  });
+
+  test("shows nothing for a table without changes to acknowledge", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <SchemaChangeNotices table={{ ...orders, schemaChanges: [] }} readers={readers} />
+      </MemoryRouter>,
+    );
+    expect(container.textContent).toBe("");
   });
 });

@@ -473,6 +473,17 @@ spec:
                           SchemaChange is a version of a table's schema that can hurt its topic's
                           consumers.
                         properties:
+                          acknowledgedAt:
+                            description: AcknowledgedAt is when they did.
+                            format: date-time
+                            type: string
+                          acknowledgedBy:
+                            description: |-
+                              AcknowledgedBy is the Clerk user ID of the customer's admin who
+                              acknowledged it in the console, which then no longer alerts
+                              (SchemaAcknowledgementsAnnotation).
+                            maxLength: 63
+                            type: string
                           at:
                             description: At is when the source controller found it.
                             format: date-time
@@ -527,8 +538,9 @@ spec:
                             maxItems: 20
                             type: array
                           message:
-                            description: Message says what changed and what that does
-                              to consumers.
+                            description: |-
+                              Message says what changed and what that does to consumers, without
+                              naming the table, which the timeline's event of it does.
                             type: string
                           part:
                             description: Part is Value, for the table's columns, or
