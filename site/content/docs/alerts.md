@@ -182,10 +182,11 @@ change yet. Changes that only some messages can trip, such as a column that
 now allows null, show on the source's page too, but raise no alert.
 
 - **Fail:** a column changed type, such as `integer` to `bigint`, or a column
-  that doesn't allow null was dropped. Apps still decoding with the previous
-  schema can't read the new messages.
-- **Read wrong values:** a `numeric` column's scale changed, so the same
-  bytes read with the previous scale are off by a factor of 10 or more; a
+  that doesn't allow null and has no default was dropped. Apps still
+  decoding with the previous schema can't read the new messages.
+- **Read wrong values:** a `numeric` column's scale changed, so apps that
+  read with a fixed schema can read values off by a factor of 10 or more,
+  on either schema; a
   `timestamp` or `time` column's precision changed between milliseconds and
   microseconds; or a column was renamed, which reads as dropped and added,
   so its values go missing.
@@ -196,7 +197,10 @@ The source's page in the console shows each table's changes, with the
 consumer groups that read its topic. Check that those apps decode each
 message with the schema it was written with, as Confluent's deserializers
 do, then acknowledge the changes there; an admin of your organization can.
-The alert resolves within two minutes, and each topic's page keeps every
+[Changing a table's columns](postgres.md#changing-a-tables-columns) says
+how to make such changes safely.
+The alert resolves within two minutes of the last of the source's breaking
+and dangerous changes being acknowledged, and each topic's page keeps every
 change under Changes.
 
 ### A source has been paused for a day
