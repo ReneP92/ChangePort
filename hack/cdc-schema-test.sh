@@ -99,6 +99,7 @@ cleanup() {
   elif [[ -n ${SCHEMA_CHANGE_ALERT:-} ]]; then
     set_alerts "{\"sourceSchemaChange\":$SCHEMA_CHANGE_ALERT}" 2>/dev/null || true
   fi
+  delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "public.$table" | pg >/dev/null 2>&1 || true
   pg -c "DROP TABLE IF EXISTS $table" >/dev/null 2>&1 || true
@@ -108,11 +109,6 @@ cleanup() {
       sleep 3
     done
   fi
-  local subject
-  for subject in $(registry /subjects | tr -d '[]"' | tr ',' '\n' | grep -E "(^|[.])(${source_name}|${source_name//-/_})[.-]"); do
-    registry "/subjects/$subject" -X DELETE >/dev/null || true
-    registry "/subjects/$subject?permanent=true" -X DELETE >/dev/null || true
-  done
   rm -rf "$work"
 }
 trap cleanup EXIT

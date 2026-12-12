@@ -33,12 +33,15 @@
 # The alerts suite sets the demo customer's source thresholds
 # and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh), then
 # changes a source's table until its schema change alert fires, and
-# acknowledges the changes (hack/cdc-schema-test.sh). The chaos suite crashes a three-broker customer's active
+# acknowledges the changes (hack/cdc-schema-test.sh). The debezium suite
+# checks that the Connect image's Debezium writes schemas consumers of the
+# image at DEBEZIUM_BASE (default origin/main) read, and the other way round
+# (hack/debezium-upgrade-test.sh). The chaos suite crashes a three-broker customer's active
 # controller, cuts one broker off the others, and takes down the Kafka agent,
 # the provisioning controller, the Strimzi operator and tiered storage's
 # object store, each at the worst moment, under load (hack/chaos-test.sh).
-# SUITE=core, failover, cdc, destinations, chaos or alerts runs one
-# (default: all six, one after the other). Set KEEP=1 to keep the customers. Run just dev-up first.
+# SUITE=core, failover, cdc, destinations, chaos, alerts or debezium runs one
+# (default: all seven, one after the other). Set KEEP=1 to keep the customers. Run just dev-up first.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -55,8 +58,8 @@ stay_awake
 
 SUITE=${SUITE:-all}
 case $SUITE in
-core | failover | cdc | destinations | chaos | alerts | all) ;;
-*) die "SUITE must be core, failover, cdc, destinations, chaos, alerts or all, not $SUITE" ;;
+core | failover | cdc | destinations | chaos | alerts | debezium | all) ;;
+*) die "SUITE must be core, failover, cdc, destinations, chaos, alerts, debezium or all, not $SUITE" ;;
 esac
 
 core_suite() {
@@ -125,5 +128,8 @@ fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-schema-test.sh" "$DEMO_CUSTOMER"
+fi
+if [[ $SUITE == debezium || $SUITE == all ]]; then
+  "$ROOT/hack/debezium-upgrade-test.sh" "$DEMO_CUSTOMER" "${DEBEZIUM_BASE:-origin/main}"
 fi
 log "End-to-end test passed ($SUITE)"

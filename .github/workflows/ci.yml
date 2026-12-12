@@ -277,6 +277,9 @@ jobs:
       BUILD_CACHE: gha
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # With the commit before, the debezium suite's base.
+        with:
+          fetch-depth: 2
       # Room for the images and a kind cluster, which some runners lack.
       - run: hack/ci-free-disk.sh
       - uses: ./.github/actions/setup-just
@@ -304,7 +307,7 @@ jobs:
       - run: just dev-up
         env:
           # (An empty string is false in expressions, so the demo is the true branch.)
-          DEMO_CUSTOMER: ${{ (matrix.suite == 'core' || matrix.suite == 'cdc' || matrix.suite == 'destinations' || matrix.suite == 'alerts') && 'demo' || '' }}
+          DEMO_CUSTOMER: ${{ (matrix.suite == 'core' || matrix.suite == 'cdc' || matrix.suite == 'destinations' || matrix.suite == 'alerts' || matrix.suite == 'debezium') && 'demo' || '' }}
       # The destinations suite lands sources in the Snowflake test account,
       # as the Go tests do, and skips from forks, which have no secrets.
       - id: snowflake
@@ -326,6 +329,10 @@ jobs:
           fi
       - run: just e2e ${{ matrix.suite }}
         env:
+          # The debezium suite's base: the base branch of a pull request, the
+          # first parent of the merge commit checked out, or on main the
+          # commit before, as pull requests are squash merged.
+          DEBEZIUM_BASE: HEAD^1
           SNOWFLAKE_ACCOUNT: ${{ steps.snowflake.outputs.available == 'true' && vars.SNOWFLAKE_ACCOUNT || '' }}
           SNOWFLAKE_TEST_USER: ${{ steps.snowflake.outputs.available == 'true' && vars.SNOWFLAKE_TEST_USER || '' }}
           SNOWFLAKE_TEST_PRIVATE_KEY: ${{ steps.snowflake.outputs.available == 'true' && secrets.SNOWFLAKE_TEST_PRIVATE_KEY || '' }}

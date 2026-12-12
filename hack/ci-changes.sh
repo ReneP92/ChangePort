@@ -7,8 +7,10 @@
 # of its own: a change to one suite's scripts runs that suite alone. Pushes
 # to main and runs started by hand run every job (--all), whatever changed,
 # but the jobs that use the Snowflake test account's credits, of which it
-# has 20 a month (README.md, Snowflake): on a push, those run for the
-# changes since the commit before it that need them, as on a pull request.
+# has 20 a month (README.md, Snowflake), and the debezium suite, which
+# compares the Connect image with the one before: on a push, those run for
+# the changes since the commit before it that need them, as on a pull
+# request.
 #
 # Usage: hack/ci-changes.sh [base]       the files changed since base
 #                                        (default HEAD^1: the merge commit
@@ -32,10 +34,17 @@ suites=(e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts)
 # e2e_destinations the suite that lands sources' tables in it, and
 # console_destinations the console's tests that land one from its pages.
 credits=(snowflake e2e_destinations console_destinations)
-jobs=(go snowflake terraform web site "${suites[@]}" e2e_destinations console console_destinations kafka_image connect_image images)
+jobs=(go snowflake terraform web site "${suites[@]}" e2e_destinations e2e_debezium console console_destinations kafka_image connect_image images)
 free=()
 for job in "${jobs[@]}"; do
   [[ " ${credits[*]} " == *" $job "* ]] || free+=("$job")
+done
+# e2e_debezium checks the Connect image's schemas against those of the one
+# at the base (hack/debezium-upgrade-test.sh), so a push runs it only for
+# what can change its result, as a pull request does.
+pushed=()
+for job in "${free[@]}"; do
+  [[ $job == e2e_debezium ]] || pushed+=("$job")
 done
 declare -A need why
 for job in "${jobs[@]}"; do need[$job]=false; done
@@ -95,6 +104,9 @@ while IFS= read -r file; do
   # The Snowflake destination's code and its sink's, the driver it is built
   # on, and the scripts that run its tests.
   internal/snowflake/* | internal/sink/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" e2e_destinations console images ;;
+  # The comparison the debezium suite runs, and the classifier it builds on.
+  internal/cdc/schemachange/debezium* | internal/cdc/schemachange/testdata/debezium/* | cmd/debeziumschemas/*) mark "$file" go e2e_debezium ;;
+  internal/cdc/schemachange/*.go) mark "$file" go "${suites[@]}" e2e_destinations e2e_debezium console images ;;
   # The rest of what lands a source's tables in Snowflake: the sink's
   # command and image, the sources and the resources of both, the
   # controllers that run them, the template that renders their runtimes,
@@ -109,7 +121,7 @@ while IFS= read -r file; do
   # The Kafka and Connect images run in every cluster on kind, and carry
   # the sources' changes to the sink.
   images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" e2e_destinations console ;;
-  images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" e2e_destinations console ;;
+  images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" e2e_destinations e2e_debezium console ;;
   # What only the destinations suite's tests source.
   hack/snowflake-lib.sh) mark "$file" e2e_destinations ;;
   # The scripts of one suite or two (hack/e2e.sh), and what only they use.
@@ -123,6 +135,7 @@ while IFS= read -r file; do
     cdc-test.sh | cdc-recovery-test.sh) mark "$file" e2e_cdc ;;
     snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh) mark "$file" e2e_alerts ;;
+    debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;
     # The core suite's lag test and the console's signed-in tests run
     # Kafka's tools with these.
     kafka-with.sh | Transaction.java) mark "$file" e2e_core console ;;
@@ -151,13 +164,14 @@ done <<<"$files"
 # suite runs, as what changes its results can change theirs.
 [[ ${need[e2e_destinations]} == false ]] || mark "${why[e2e_destinations]}" console_destinations
 
-# A push runs every job, those using credits as its files need them.
+# A push runs every job, those using credits and the debezium suite as its
+# files need them.
 if [[ $all_but_credits == true ]]; then
-  mark --all "${free[@]}"
+  mark --all "${pushed[@]}"
 fi
 
 run=()
-for suite in "${suites[@]}" e2e_destinations; do
+for suite in "${suites[@]}" e2e_destinations e2e_debezium; do
   [[ ${need[$suite]} == false ]] || run+=("\"${suite#e2e_}\"")
 done
 

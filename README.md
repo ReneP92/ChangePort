@@ -151,7 +151,10 @@ exactly once while the sink, the Connect worker and a broker are killed
 (it needs the Snowflake test account, see Snowflake below); its chaos suite
 disrupts a three-broker customer at the worst moments; and its alerts suite
 tunes a source's alerts and stalls it until they fire, and changes a
-source's table until its schema change alert fires. CI runs them on
+source's table until its schema change alert fires; and its debezium suite,
+for changes to the Connect image, checks that the new image's Debezium
+writes schemas the previous one's consumers read, and the other way round.
+CI runs them on
 separate clusters at once; locally `just e2e` runs them one after the other:
 
 ```bash

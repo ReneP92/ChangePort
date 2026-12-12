@@ -1,0 +1,3 @@
+event.block
+upgrade_5517.public.upgrade_1wy19s.Value
+io.debezium.connector.postgresql.Source
