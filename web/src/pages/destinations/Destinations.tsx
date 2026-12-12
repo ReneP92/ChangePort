@@ -1,9 +1,11 @@
 import { Link } from "react-router";
 import { errorText, type Destination } from "@/api/client";
 import { useAlerts, useDestinations, useSources } from "@/api/queries";
+import { NameCell } from "@/components/NameCell";
 import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { breakable, nameBreaks } from "@/lib/breakable";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { useNow } from "@/lib/useNow";
 import { CustomerArea } from "@/pages/CustomerArea";
@@ -76,14 +78,15 @@ function DestinationList({ admin }: { admin: boolean }) {
                     const furthest = furthestBehind(destination, now);
                     return (
                       <tr key={destination.name} className="border-b last:border-0">
-                        <td className="py-2 font-medium">
+                        <NameCell className="font-medium">
                           <Link
                             to={envPath(`/destinations/${destination.name}`)}
                             className="underline-offset-4 hover:underline"
+                            aria-label={destination.name}
                           >
-                            {destination.name}
+                            {breakable(destination.name, nameBreaks)}
                           </Link>
-                        </td>
+                        </NameCell>
                         <td className="py-2">
                           <div className="flex items-center gap-1.5">
                             <DestinationBadge destination={destination} />
@@ -94,12 +97,18 @@ function DestinationList({ admin }: { admin: boolean }) {
                             />
                           </div>
                         </td>
-                        <td className="py-2 text-muted-foreground max-sm:hidden">
-                          {destination.source}
-                        </td>
-                        <td className="py-2 text-muted-foreground max-sm:hidden">
-                          {destination.database}.{destination.schema}
-                        </td>
+                        <NameCell
+                          className="text-muted-foreground max-sm:hidden"
+                          label={destination.source}
+                        >
+                          {breakable(destination.source, nameBreaks)}
+                        </NameCell>
+                        <NameCell
+                          className="text-muted-foreground max-sm:hidden"
+                          label={`${destination.database}.${destination.schema}`}
+                        >
+                          {breakable(`${destination.database}.${destination.schema}`, nameBreaks)}
+                        </NameCell>
                         <td className="py-2">
                           <TableCount destination={destination} />
                         </td>

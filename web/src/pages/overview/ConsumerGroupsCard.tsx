@@ -3,8 +3,10 @@ import { Link } from "react-router";
 import type { Alert, ConsumerGroupLag } from "@/api/client";
 import { useAlerts, useConsumerGroups } from "@/api/queries";
 import { HealthBadge, HealthHeader } from "@/components/HealthBadge";
+import { NameCell } from "@/components/NameCell";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Sparkline } from "@/components/Sparkline";
+import { breakable, nameBreaks } from "@/lib/breakable";
 import { formatDuration, formatLag } from "@/lib/format";
 import { worstFirst } from "@/lib/health";
 import { cn } from "@/lib/utils";
@@ -109,28 +111,30 @@ function GroupRow({
   const highest = Math.max(...points.map((point) => point.value), 0);
   return (
     <tr className="border-b last:border-0">
-      <td className="py-2 font-medium">
-        <span className="flex items-center gap-2">
+      <NameCell className="font-medium">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Link
             to={envPath(`/consumer-groups/${encodeURIComponent(group.group)}`)}
             className="underline-offset-4 hover:underline"
+            aria-label={group.group}
           >
-            {group.group}
+            {breakable(group.group, nameBreaks)}
           </Link>
           <AlertBadge alerts={alerts} />
         </span>
-      </td>
+      </NameCell>
       <td className="py-2">
         <HealthBadge health={group.health} />
       </td>
-      <td className="py-2">
+      <NameCell>
         <Link
           to={envPath(`/topics/${encodeURIComponent(group.topic)}`)}
           className="underline-offset-4 hover:underline"
+          aria-label={group.topic}
         >
-          {group.topic}
+          {breakable(group.topic, nameBreaks)}
         </Link>
-      </td>
+      </NameCell>
       <td className={cn("py-2", caughtUp ? "text-muted-foreground" : "font-medium")}>
         {formatLag(group.lagSeconds, group.lagMessages, group.capped)}
       </td>

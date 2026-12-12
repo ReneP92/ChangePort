@@ -1,8 +1,9 @@
-import { Fragment, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { useConnection, useDownloadClientProperties } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { breakable } from "@/lib/breakable";
 import { useEnvironmentPath } from "@/lib/useEnvironment";
 
 /** How clients connect, and for admins the credentials to do so. */
@@ -91,15 +92,5 @@ export function ConnectionCard({ admin }: { admin: boolean }) {
  * the port, never inside a name or the port.
  */
 function Address({ address }: { address: string }) {
-  const parts = address.split(/(?<=\.)|(?=:)/);
-  return (
-    <code>
-      {parts.map((part, i) => (
-        <Fragment key={i}>
-          {i > 0 && <wbr />}
-          {part}
-        </Fragment>
-      ))}
-    </code>
-  );
+  return <code>{breakable(address, /(?<=\.)|(?=:)/)}</code>;
 }

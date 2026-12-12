@@ -2,10 +2,12 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useAlerts, useTopics } from "@/api/queries";
 import { HealthBadge, HealthHeader } from "@/components/HealthBadge";
+import { NameCell } from "@/components/NameCell";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatBytes, formatRate, formatRetention } from "@/lib/format";
 import { alertsAbout } from "@/lib/alerts";
+import { breakable, nameBreaks } from "@/lib/breakable";
 import { AlertBadge } from "@/pages/alerts/ActiveAlerts";
 import { CreateTopicDialog } from "@/pages/overview/CreateTopicDialog";
 import { DeleteTopicDialog } from "@/pages/overview/DeleteTopicDialog";
@@ -45,7 +47,7 @@ export function TopicsCard({ admin }: { admin: boolean }) {
           // keeps what is positioned absolutely, such as screen-reader-only
           // headers, inside the scroll area too.
           <div className="relative -mx-1 overflow-x-auto px-1">
-            <table className="w-full text-left whitespace-nowrap [&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-3 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
+            <table className="w-full text-left whitespace-nowrap [&_td]:px-2 xl:[&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-2 xl:[&_th]:px-3 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
               <thead className="border-b text-muted-foreground">
                 <tr>
                   <th className="py-2 font-medium">Topic</th>
@@ -71,27 +73,29 @@ export function TopicsCard({ admin }: { admin: boolean }) {
               <tbody>
                 {rows.map((topic) => (
                   <tr key={topic.name} className="border-b last:border-0">
-                    <td className="py-2 font-medium">
-                      <span className="flex items-center gap-2">
+                    <NameCell className="font-medium">
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <Link
                           to={envPath(`/topics/${encodeURIComponent(topic.name)}`)}
                           className="underline-offset-4 hover:underline"
+                          aria-label={topic.name}
                         >
-                          {topic.name}
+                          {breakable(topic.name, nameBreaks)}
                         </Link>
                         <AlertBadge alerts={alertsAbout(alerts.data, { topic: topic.name })} />
                         {topic.source && (
-                          <Badge variant="outline" asChild>
+                          // No wider than the name's column, which it would widen.
+                          <Badge variant="outline" className="max-w-40" asChild>
                             <Link
                               to={envPath(`/sources/${topic.source}`)}
                               title={`Postgres source ${topic.source} writes this topic`}
                             >
-                              Source {topic.source}
+                              <span className="truncate">Source {topic.source}</span>
                             </Link>
                           </Badge>
                         )}
                       </span>
-                    </td>
+                    </NameCell>
                     <td className="py-2">
                       <HealthBadge health={topic.health} />
                     </td>

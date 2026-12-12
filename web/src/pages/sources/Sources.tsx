@@ -1,9 +1,11 @@
 import { errorText } from "@/api/client";
 import { Link } from "react-router";
 import { useSources } from "@/api/queries";
+import { NameCell } from "@/components/NameCell";
 import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { breakable, nameBreaks } from "@/lib/breakable";
 import { formatBytes } from "@/lib/format";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
@@ -67,20 +69,25 @@ function SourceList({ admin }: { admin: boolean }) {
                 <tbody>
                   {sources.data.map((source) => (
                     <tr key={source.name} className="border-b last:border-0">
-                      <td className="py-2 font-medium">
+                      <NameCell className="font-medium">
                         <Link
                           to={envPath(`/sources/${source.name}`)}
                           className="underline-offset-4 hover:underline"
+                          aria-label={source.name}
                         >
-                          {source.name}
+                          {breakable(source.name, nameBreaks)}
                         </Link>
-                      </td>
+                      </NameCell>
                       <td className="py-2">
                         <PhaseBadge source={source} />
                       </td>
-                      <td className="py-2 text-muted-foreground">
-                        {source.database} on {source.host}
-                      </td>
+                      <NameCell
+                        className="text-muted-foreground"
+                        label={`${source.database} on ${source.host}`}
+                      >
+                        {breakable(source.database, nameBreaks)} on{" "}
+                        {breakable(source.host, nameBreaks)}
+                      </NameCell>
                       <td className="py-2 text-right tabular-nums">{source.tables.length}</td>
                       <td className="py-2 text-right tabular-nums">
                         {source.slot ? formatBytes(source.slot.retainedWALBytes) : "–"}
