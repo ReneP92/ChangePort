@@ -4,6 +4,7 @@ import {
   card,
   connect,
   downloadClientProperties,
+  expectFits,
   expectNoSidewaysScroll,
   kafka,
   openOverview,
@@ -21,7 +22,8 @@ test.beforeAll(() => {
 test("usage shows the data a topic processed, once", async ({ page }, testInfo) => {
   test.setTimeout(6 * 60_000);
   const a = fixtures.customers.a;
-  const topic = `usage-${fixtures.run}`;
+  // As long as a source's topics' names run, which the table wraps.
+  const topic = `usage-${fixtures.run}.public.customer_order_line_items_with_their_addresses`;
   await openOverview(page, fixtures.users.adminA);
   const properties = testInfo.outputPath("client.properties");
   await downloadClientProperties(page, properties);
@@ -73,6 +75,7 @@ test("usage shows the data a topic processed, once", async ({ page }, testInfo) 
   // Today's bars and the totals count it too.
   await expect(card(page, "Per day").locator(".recharts-bar-rectangle").first()).toBeVisible();
   await expect(page.getByRole("main").getByText("Data in")).toBeVisible();
+  await expectFits(card(page, "Topics").locator("table"));
   await expectNoSidewaysScroll(page);
 
   // The organization's environments show what each processed.

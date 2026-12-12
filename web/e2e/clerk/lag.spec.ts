@@ -3,6 +3,7 @@ import { readFixtures } from "./fixtures";
 import {
   connect,
   downloadClientProperties,
+  expectFits,
   expectNoSidewaysScroll,
   kafka,
   openOverview,
@@ -19,9 +20,10 @@ test.beforeAll(() => {
 test("the overview says how far behind a lagging consumer group is", async ({ page }, testInfo) => {
   test.setTimeout(6 * 60_000);
   const a = fixtures.customers.a;
-  const topic = `lag-${fixtures.run}`;
-  const lagging = `lagging-${fixtures.run}`;
-  const current = `current-${fixtures.run}`;
+  // Names as long as real ones run, which the table wraps.
+  const topic = `lag-${fixtures.run}.public.customer_order_line_items`;
+  const lagging = `lagging-${fixtures.run}.billing-service.order-line-items.production`;
+  const current = `current-${fixtures.run}.billing-service.order-line-items.production`;
   await openOverview(page, fixtures.users.adminA);
   const properties = testInfo.outputPath("client.properties");
   await downloadClientProperties(page, properties);
@@ -87,6 +89,7 @@ test("the overview says how far behind a lagging consumer group is", async ({ pa
   const order = await card.getByRole("row").allTextContents();
   const at = (group: string) => order.findIndex((text) => text.includes(group));
   expect(at(lagging)).toBeLessThan(at(current));
+  await expectFits(card.locator("table"));
   await expectNoSidewaysScroll(page);
 
   // The last hour shows the lag growing.

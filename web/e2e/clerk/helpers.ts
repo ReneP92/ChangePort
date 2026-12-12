@@ -258,6 +258,24 @@ export function kafkaInBackground(
   });
 }
 
+/**
+ * Checks that a table fits its card at the page's width, without scrolling
+ * sideways: long names wrap rather than push its numbers out of view.
+ */
+export async function expectFits(table: Locator): Promise<void> {
+  // Until the numbers the page loads after its rows have settled.
+  await expect
+    .poll(
+      () =>
+        table.locator("xpath=..").evaluate((e) => {
+          const box = e as unknown as { scrollWidth: number; clientWidth: number };
+          return box.scrollWidth - box.clientWidth;
+        }),
+      { message: "the table scrolls sideways" },
+    )
+    .toBe(0);
+}
+
 /** Checks that the page fits a phone's width, without scrolling sideways. */
 export async function expectNoSidewaysScroll(page: Page): Promise<void> {
   const size = page.viewportSize();

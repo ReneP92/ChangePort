@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { readFixtures } from "./fixtures";
-import { card, connect, kafka, openEnvironment, openOverview, openWorkspaceMenu } from "./helpers";
+import {
+  card,
+  connect,
+  expectFits,
+  kafka,
+  openEnvironment,
+  openOverview,
+  openWorkspaceMenu,
+} from "./helpers";
 
 // The overview of customer A's cluster, which the setup waits to be ready.
 
@@ -31,7 +39,9 @@ test("an admin downloads client.properties and produces with it", async ({ page 
   await download.saveAs(properties);
 
   // A client outside the cluster connects with nothing but the file.
-  const topic = `overview-${fixtures.run}`;
+  // Longer than any column could hold, which the table must not push its
+  // numbers out of view for.
+  const topic = `overview-${fixtures.run}.public.customer_order_line_items_with_their_shipping_and_billing_addresses`;
   const config = connect(a.id);
   kafka(a.id, properties, "kafka-topics.sh", [
     ...config,
@@ -67,6 +77,7 @@ test("an admin downloads client.properties and produces with it", async ({ page 
   }).toPass({ timeout: 150_000, intervals: [10_000] });
   await expect(row.getByRole("cell").nth(2)).toHaveText("3");
   await expect(row.getByText("Tiered")).toBeVisible();
+  await expectFits(main.locator("#topics table"));
 });
 
 // A user belongs to one organization, their company's: the sidebar's

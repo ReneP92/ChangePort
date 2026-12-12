@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { errorText, type Usage } from "@/api/client";
 import { useDestinations, useTopics, useUsage } from "@/api/queries";
+import { NameCell } from "@/components/NameCell";
 import { Notice } from "@/components/Notice";
 import { Page } from "@/components/Page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,6 +14,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
+import { breakable, nameBreaks } from "@/lib/breakable";
 import { formatBytes } from "@/lib/format";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { CustomerArea } from "@/pages/CustomerArea";
@@ -226,18 +228,19 @@ function TopicsCard({ usage }: { usage: Usage }) {
               <tbody className="divide-y">
                 {usage.topics.map((topic) => (
                   <tr key={topic.topic}>
-                    <td className="py-2">
+                    <NameCell label={existing.has(topic.topic) ? undefined : topic.topic}>
                       {existing.has(topic.topic) ? (
                         <Link
                           to={envPath(`/topics/${encodeURIComponent(topic.topic)}`)}
                           className="font-medium underline-offset-4 hover:underline"
+                          aria-label={topic.topic}
                         >
-                          {topic.topic}
+                          {breakable(topic.topic, nameBreaks)}
                         </Link>
                       ) : (
-                        <span className="font-medium">{topic.topic}</span>
+                        <span className="font-medium">{breakable(topic.topic, nameBreaks)}</span>
                       )}
-                    </td>
+                    </NameCell>
                     {[topic.bytesIn, topic.bytesOut, topic.localBytes, topic.remoteBytes].map(
                       (bytes, i) => (
                         <td key={i} className="py-2 text-right tabular-nums">
@@ -334,18 +337,25 @@ function DeliveredCard({ usage }: { usage: Usage }) {
             <tbody className="divide-y">
               {usage.destinations.map((destination) => (
                 <tr key={destination.destination}>
-                  <td className="py-2">
+                  <NameCell
+                    label={
+                      existing.has(destination.destination) ? undefined : destination.destination
+                    }
+                  >
                     {existing.has(destination.destination) ? (
                       <Link
                         to={envPath(`/destinations/${destination.destination}`)}
                         className="font-medium underline-offset-4 hover:underline"
+                        aria-label={destination.destination}
                       >
-                        {destination.destination}
+                        {breakable(destination.destination, nameBreaks)}
                       </Link>
                     ) : (
-                      <span className="font-medium">{destination.destination}</span>
+                      <span className="font-medium">
+                        {breakable(destination.destination, nameBreaks)}
+                      </span>
                     )}
-                  </td>
+                  </NameCell>
                   <td className="py-2 text-right tabular-nums">
                     {destination.rows.toLocaleString()}
                   </td>
