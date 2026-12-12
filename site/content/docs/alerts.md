@@ -51,7 +51,7 @@ and can turn each one off. Changes take effect within two minutes.
 | A source is behind its database      | The changes a source writes happened longer ago in the database than the threshold, for 5 minutes                                    | 15 minutes |
 | A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                    | 20 GB      |
 | A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes | 50%        |
-| A table's change can break consumers | A source's tables changed in a way that breaks their topics' consumers; this one is only on or off                                   | On         |
+| A table's change can break consumers | A source's tables changed in a way that breaks their topics' consumers, until an admin acknowledges it; this one is only on or off   | On         |
 | A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                   | 30 minutes |
 | A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                        | On         |
 
@@ -177,9 +177,9 @@ whether the history it holds back grows.
 
 Tables of the source changed their columns or key in a way that makes the
 apps reading their topics fail, or read wrong values
-(`PostgresSourceSchemaChangeBreaking`). Changes that only some messages
-can trip, such as a column that now allows null, show on the topic's page
-but raise no alert.
+(`PostgresSourceSchemaChangeBreaking`), and no admin has acknowledged the
+change yet. Changes that only some messages can trip, such as a column that
+now allows null, show on the source's page too, but raise no alert.
 
 - **Fail:** a column changed type, such as `integer` to `bigint`, or a column
   that doesn't allow null was dropped. Apps still decoding with the previous
@@ -192,10 +192,12 @@ but raise no alert.
 - **The key changed:** the primary key's columns changed, so a row's changes
   now go under a new key.
 
-Each topic's page in the console says what changed, under Changes, and
-lists the consumer groups that read it. Check that those apps decode each
+The source's page in the console shows each table's changes, with the
+consumer groups that read its topic. Check that those apps decode each
 message with the schema it was written with, as Confluent's deserializers
-do.
+do, then acknowledge the changes there; an admin of your organization can.
+The alert resolves within two minutes, and each topic's page keeps every
+change under Changes.
 
 ### A source has been paused for a day
 

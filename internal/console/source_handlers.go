@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -876,6 +877,108 @@ func (s *Server) ConfirmSlotDropped(ctx context.Context, request api.ConfirmSlot
 	return api.ConfirmSlotDropped204Response{}, nil
 }
 
+// maxPendingAcknowledgements caps the acknowledgements a source's annotation
+// holds before the source controller takes them, within seconds, so that
+// the annotation stays small.
+const maxPendingAcknowledgements = 200
+
+// AcknowledgeSchemaChanges implements api.StrictServerInterface.
+func (s *Server) AcknowledgeSchemaChanges(ctx context.Context, request api.AcknowledgeSchemaChangesRequestObject) (api.AcknowledgeSchemaChangesResponseObject, error) {
+	caller, refused, err := s.sourceCaller(ctx, true)
+	switch {
+	case err != nil:
+		return nil, err
+	case refused != nil && forbidden(refused):
+		return api.AcknowledgeSchemaChanges403JSONResponse{ForbiddenJSONResponse: api.ForbiddenJSONResponse(*refused)}, nil
+	case refused != nil:
+		return api.AcknowledgeSchemaChanges404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*refused)}, nil
+	}
+	body := request.Body
+	if len(body.Changes) == 0 || len(body.Changes) > 10 || slices.ContainsFunc(body.Changes, func(c api.SchemaChangeRef) bool { return !c.Part.Valid() || c.Version < 1 }) {
+		return api.AcknowledgeSchemaChanges400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(problem(http.StatusBadRequest,
+			"Invalid changes", "Name from 1 to 10 changes, each a part, Value or Key, and a version from 1."))}, nil
+	}
+	conflict := func(title, detail string) (api.AcknowledgeSchemaChangesResponseObject, error) {
+		return api.AcknowledgeSchemaChanges409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(problem(http.StatusConflict, title, detail))}, nil
+	}
+	for range 3 {
+		source, p, err := s.existingSource(ctx, caller, request.Source)
+		switch {
+		case err != nil:
+			return nil, err
+		case p != nil:
+			return api.AcknowledgeSchemaChanges404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
+		case source.DeletionTimestamp != nil:
+			return conflict("The source is being deleted", "Its tables' changes no longer alert.")
+		}
+		synced := slices.ContainsFunc(source.Spec.Tables, func(t v1alpha1.PostgresTable) bool { return t.Schema == body.Schema && t.Name == body.Name })
+		i := slices.IndexFunc(source.Status.Tables, func(t v1alpha1.TableStatus) bool { return t.Schema == body.Schema && t.Name == body.Name })
+		if !synced || i < 0 {
+			return api.AcknowledgeSchemaChanges404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(problem(http.StatusNotFound,
+				"No such table", fmt.Sprintf("Source %s does not sync table %s.%s.", source.Name, body.Schema, body.Name)))}, nil
+		}
+		pending, err := source.SchemaAcknowledgements()
+		if err != nil {
+			return nil, err
+		}
+		// Only the changes kept and not acknowledged yet, as the source
+		// controller will take them.
+		table := *source.Status.Tables[i].DeepCopy()
+		for _, a := range pending {
+			table.Acknowledge(a)
+		}
+		var acknowledgements []v1alpha1.SchemaChangeAcknowledgement
+		now := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+		for _, c := range body.Changes {
+			a := v1alpha1.SchemaChangeAcknowledgement{Schema: body.Schema, Name: body.Name, Part: string(c.Part), Version: c.Version, By: caller.principal.UserID, At: now}
+			if table.Acknowledge(a) {
+				acknowledgements = append(acknowledgements, a)
+			}
+		}
+		if len(acknowledgements) == 0 {
+			return api.AcknowledgeSchemaChanges200JSONResponse(toAPISource(source)), nil
+		}
+		if len(pending)+len(acknowledgements) > maxPendingAcknowledgements {
+			return conflict("Changeport is still taking earlier acknowledgements", "Try again in a minute.")
+		}
+		if err := s.sources.AcknowledgeSchemaChanges(ctx, source, acknowledgements); errors.Is(err, ErrSourceChanged) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		var changes []string
+		for _, a := range acknowledgements {
+			changes = append(changes, fmt.Sprintf("%s %d", a.Part, a.Version))
+		}
+		s.audit(ctx, caller.principal, caller.id(), "source schema changes acknowledged",
+			"source", source.Name, "table", body.Schema+"."+body.Name, "changes", changes)
+		for _, a := range acknowledgements {
+			source.Status.Tables[i].Acknowledge(a)
+		}
+		return api.AcknowledgeSchemaChanges200JSONResponse(toAPISource(source)), nil
+	}
+	return conflict("The source changed meanwhile", "Look at its tables again, and acknowledge them then.")
+}
+
+// schemaChangeNotices are a table's changes that no admin acknowledged, nor
+// has an acknowledgement pending for.
+func schemaChangeNotices(table v1alpha1.TableStatus, pending []v1alpha1.SchemaChangeAcknowledgement) []api.SchemaChangeNotice {
+	table = *table.DeepCopy()
+	for _, a := range pending {
+		table.Acknowledge(a)
+	}
+	notices := []api.SchemaChangeNotice{}
+	for _, change := range table.SchemaChanges {
+		if change.AcknowledgedBy == "" {
+			notices = append(notices, api.SchemaChangeNotice{
+				Part: api.SchemaChangeNoticePart(change.Part), Version: change.Version,
+				Severity: api.SchemaChangeNoticeSeverity(change.Severity), Message: change.Message, At: change.At.UTC(),
+			})
+		}
+	}
+	return notices
+}
+
 // toAPISource describes a source for the API.
 func toAPISource(source *v1alpha1.PostgresSource) api.Source {
 	names, _ := cdc.NamesFor(source.Name, source.Spec.ID)
@@ -899,11 +1002,15 @@ func toAPISource(source *v1alpha1.PostgresSource) api.Source {
 		out.Deleting = ptr.To(true)
 		out.Ready = false
 	}
+	// An unreadable annotation, which only a hand-written one gives, the
+	// source controller drops.
+	pending, _ := source.SchemaAcknowledgements()
 	// The spec's tables, with the status's progress where it has them.
 	for _, t := range source.Spec.Tables {
 		table := api.SourceTableStatus{
 			Schema: t.Schema, Name: t.Name, Snapshot: api.SourceTableStatusSnapshot(v1alpha1.SnapshotPending),
-			Topic: cdc.TopicName(source.Name, cdc.Table{Schema: t.Schema, Name: t.Name}),
+			Topic:         cdc.TopicName(source.Name, cdc.Table{Schema: t.Schema, Name: t.Name}),
+			SchemaChanges: &[]api.SchemaChangeNotice{},
 		}
 		if i := slices.IndexFunc(source.Status.Tables, func(s v1alpha1.TableStatus) bool { return s.Schema == t.Schema && s.Name == t.Name }); i >= 0 {
 			status := source.Status.Tables[i]
@@ -912,6 +1019,7 @@ func toAPISource(source *v1alpha1.PostgresSource) api.Source {
 			if status.Message != "" {
 				table.Message = ptr.To(status.Message)
 			}
+			table.SchemaChanges = ptr.To(schemaChangeNotices(status, pending))
 		}
 		out.Tables = append(out.Tables, table)
 	}

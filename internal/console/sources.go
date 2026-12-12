@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,6 +32,10 @@ type Sources interface {
 	Create(ctx context.Context, customerID string, source *v1alpha1.PostgresSource, password string) error
 	// Update writes a source's spec, refusing a source changed meanwhile.
 	Update(ctx context.Context, source *v1alpha1.PostgresSource) error
+	// AcknowledgeSchemaChanges leaves admins' acknowledgements of schema
+	// changes for the source controller, after those it has yet to take,
+	// refusing a source changed meanwhile.
+	AcknowledgeSchemaChanges(ctx context.Context, source *v1alpha1.PostgresSource, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error
 	// SetPassword writes a new password Secret and names it in the source.
 	SetPassword(ctx context.Context, source *v1alpha1.PostgresSource, password string) error
 	// Delete deletes a source; its finalizer drops its slot first.
@@ -144,6 +149,31 @@ func (k KubeSources) Update(ctx context.Context, source *v1alpha1.PostgresSource
 	}
 	if err != nil {
 		return fmt.Errorf("update source %s: %w", source.Name, err)
+	}
+	return nil
+}
+
+// AcknowledgeSchemaChanges implements Sources.
+func (k KubeSources) AcknowledgeSchemaChanges(ctx context.Context, source *v1alpha1.PostgresSource, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
+	pending, err := source.SchemaAcknowledgements()
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(append(pending, acknowledgements...))
+	if err != nil {
+		return fmt.Errorf("write the acknowledgements of source %s: %w", source.Name, err)
+	}
+	patch := client.MergeFromWithOptions(source.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	if source.Annotations == nil {
+		source.Annotations = map[string]string{}
+	}
+	source.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation] = string(value)
+	err = k.Client.Patch(ctx, source, patch)
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("source %s: %w", source.Name, ErrSourceChanged)
+	}
+	if err != nil {
+		return fmt.Errorf("acknowledge schema changes of source %s: %w", source.Name, err)
 	}
 	return nil
 }

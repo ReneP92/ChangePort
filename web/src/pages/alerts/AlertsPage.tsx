@@ -224,7 +224,7 @@ const thresholds: Threshold[] = [
     group: "sources",
     title: "A table's change can break consumers",
     description:
-      "When a source's tables change in a way that makes their topics' consumers fail or read wrong values.",
+      "When a source's tables change in a way that makes their topics' consumers fail or read wrong values, until an admin acknowledges the changes.",
   },
   {
     key: "destinationBehind",

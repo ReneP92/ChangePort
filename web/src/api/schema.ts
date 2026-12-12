@@ -383,6 +383,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customer/sources/{source}/schema-changes/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins */
+        post: operations["acknowledgeSchemaChanges"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customer/sources/{source}/catalog": {
         parameters: {
             query?: never;
@@ -1529,6 +1549,34 @@ export interface components {
             /** Format: int64 */
             rowsEstimated?: number;
             message?: string;
+            /** @description The changes of the table's schema that can hurt its topic's consumers and no admin acknowledged, oldest first */
+            schemaChanges?: components["schemas"]["SchemaChangeNotice"][];
+        };
+        SchemaChangeNotice: {
+            /**
+             * @description Value, for the table's columns, or Key
+             * @enum {string}
+             */
+            part: "Value" | "Key";
+            /** @description The version of the topic's value or key schema */
+            version: number;
+            /** @enum {string} */
+            severity: "Caution" | "Breaking" | "Dangerous";
+            /** @description What changed and what that does to consumers */
+            message: string;
+            /** Format: date-time */
+            at: string;
+        };
+        SchemaChangesAcknowledgement: {
+            schema: string;
+            name: string;
+            /** @description The changes the admin saw, which the source may have more of since */
+            changes: components["schemas"]["SchemaChangeRef"][];
+        };
+        SchemaChangeRef: {
+            /** @enum {string} */
+            part: "Value" | "Key";
+            version: number;
         };
         SlotHealth: {
             name: string;
@@ -3225,6 +3273,39 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    acknowledgeSchemaChanges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SchemaChangesAcknowledgement"];
+            };
+        };
+        responses: {
+            /** @description The source, without the acknowledged changes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Source"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

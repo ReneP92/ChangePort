@@ -181,6 +181,23 @@ func TestKubeSourcesAsTheConsole(t *testing.T) {
 		t.Fatalf("RequestCatalog() = %q, %v; annotations %v", requested, err, got.Annotations)
 	}
 
+	// Admins' acknowledgements of schema changes go after those the source
+	// controller has yet to take, and a stale source is refused.
+	at := metav1.NewTime(time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC))
+	stale := got.DeepCopy()
+	for version := range 2 {
+		acknowledgement := v1alpha1.SchemaChangeAcknowledgement{Schema: "public", Name: "orders", Part: v1alpha1.SchemaPartValue, Version: version + 2, By: "user_3", At: at}
+		if err := sources.AcknowledgeSchemaChanges(ctx, got, []v1alpha1.SchemaChangeAcknowledgement{acknowledgement}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if acknowledgements, err := got.SchemaAcknowledgements(); err != nil || len(acknowledgements) != 2 || acknowledgements[1].Version != 3 {
+		t.Errorf("acknowledgements %+v, %v; want versions 2 and 3", acknowledgements, err)
+	}
+	if err := sources.AcknowledgeSchemaChanges(ctx, stale, nil); !errors.Is(err, ErrSourceChanged) {
+		t.Errorf("acknowledging on a stale source = %v, want ErrSourceChanged", err)
+	}
+
 	// A new password is a new Secret, which the source then names.
 	if err := sources.SetPassword(ctx, got, "New-p4ssword"); err != nil {
 		t.Fatal(err)

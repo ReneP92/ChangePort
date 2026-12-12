@@ -634,6 +634,37 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/NotConfigured"
+  /api/customer/sources/{source}/schema-changes/acknowledge:
+    parameters:
+      - $ref: "#/components/parameters/SourceName"
+    post:
+      operationId: acknowledgeSchemaChanges
+      summary: Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SchemaChangesAcknowledgement"
+      responses:
+        "200":
+          description: The source, without the acknowledged changes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Source"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
   /api/customer/sources/{source}/catalog:
     parameters:
       - $ref: "#/components/parameters/SourceName"
@@ -2744,6 +2775,58 @@ components:
           format: int64
         message:
           type: string
+        schemaChanges:
+          type: array
+          description: The changes of the table's schema that can hurt its topic's consumers and no admin acknowledged, oldest first
+          items:
+            $ref: "#/components/schemas/SchemaChangeNotice"
+    SchemaChangeNotice:
+      type: object
+      required: [part, version, severity, message, at]
+      properties:
+        part:
+          type: string
+          enum: [Value, Key]
+          description: Value, for the table's columns, or Key
+        version:
+          type: integer
+          description: The version of the topic's value or key schema
+        severity:
+          type: string
+          enum: [Caution, Breaking, Dangerous]
+        message:
+          type: string
+          description: What changed and what that does to consumers
+        at:
+          type: string
+          format: date-time
+    SchemaChangesAcknowledgement:
+      type: object
+      required: [schema, name, changes]
+      properties:
+        schema:
+          type: string
+          maxLength: 63
+        name:
+          type: string
+          maxLength: 63
+        changes:
+          type: array
+          description: The changes the admin saw, which the source may have more of since
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/SchemaChangeRef"
+    SchemaChangeRef:
+      type: object
+      required: [part, version]
+      properties:
+        part:
+          type: string
+          enum: [Value, Key]
+        version:
+          type: integer
+          minimum: 1
     SlotHealth:
       type: object
       required: [name, active, retainedWALBytes, checkedAt]

@@ -174,10 +174,16 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.listCatalog(ctx, &source, names, status); err != nil {
 		return ctrl.Result{}, err
 	}
+	acknowledged := takeAcknowledgements(ctx, &source, status)
 	setSourceCondition(status, source.Generation, ready)
 	recordPhase(&source, status.Phase)
 	if err := r.updateStatus(ctx, &source, status); err != nil {
 		return ctrl.Result{}, err
+	}
+	if acknowledged {
+		if err := r.forgetAcknowledgements(ctx, &source); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	// Only once the status holds their versions, so that none is lost
 	// for good and the next look finds no other.

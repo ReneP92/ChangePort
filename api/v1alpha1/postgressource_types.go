@@ -81,6 +81,13 @@ const SlotDroppedAnnotation = "changeport.io/slot-dropped"
 // time, which the catalog then answers.
 const CatalogRequestAnnotation = "changeport.io/catalog-requested"
 
+// SchemaAcknowledgementsAnnotation holds the acknowledgements of tables'
+// schema changes that the customer's admins made in the console, a JSON
+// array of SchemaChangeAcknowledgement, which the source controller moves
+// into the tables' schemaChanges and then removes: the status has no other
+// writer.
+const SchemaAcknowledgementsAnnotation = "changeport.io/schema-changes-acknowledged"
+
 // ResnapshotAnnotation asks the source controller to copy every table's
 // existing rows again, such as after the database lost the source's slot
 // (docs/runbook.md). Each new value asks once; status.resnapshot holds the
@@ -355,12 +362,24 @@ type SchemaChange struct {
 	// +kubebuilder:validation:Enum=Caution;Breaking;Dangerous
 	Severity string `json:"severity"`
 
-	// Message says what changed and what that does to consumers.
+	// Message says what changed and what that does to consumers, without
+	// naming the table, which the timeline's event of it does.
 	Message string `json:"message"`
 
 	// Columns are its changes, column by column, the first 20.
 	// +kubebuilder:validation:MaxItems=20
 	Columns []ColumnChange `json:"columns"`
+
+	// AcknowledgedBy is the Clerk user ID of the customer's admin who
+	// acknowledged it in the console, which then no longer alerts
+	// (SchemaAcknowledgementsAnnotation).
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	AcknowledgedBy string `json:"acknowledgedBy,omitempty"`
+
+	// AcknowledgedAt is when they did.
+	// +optional
+	AcknowledgedAt *metav1.Time `json:"acknowledgedAt,omitempty"`
 }
 
 // ColumnChange is one column's change in a SchemaChange.

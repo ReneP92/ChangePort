@@ -21,6 +21,7 @@ import {
   type NewTrialRequest,
   type PositionChange,
   type ReceiverKind,
+  type SchemaChangesAcknowledgement,
   type SetupSQLRequest,
   type SourceChange,
   type SourceCheckRequest,
@@ -461,13 +462,14 @@ export function useConsumerGroupLag(group: string, range: ThroughputRange) {
  * of it. The agent measures it every 30 seconds; a page waiting for a new
  * group asks more often.
  */
-export function useConsumerGroups(refetchInterval = 30_000) {
+export function useConsumerGroups(refetchInterval = 30_000, enabled = true) {
   const api = useApi();
   const organization = useOrganizationKey();
   return useQuery({
     queryKey: ["customer", "consumer-groups", organization],
     queryFn: async () => unwrap(await api.GET("/api/customer/consumer-groups")).groups,
     refetchInterval,
+    enabled,
   });
 }
 
@@ -972,6 +974,30 @@ export function useConfirmSlotDropped(name: string) {
       }
     },
     onSuccess: () => queries.invalidateQueries({ queryKey: ["customer", "sources"] }),
+  });
+}
+
+/** Acknowledges the changes of a table's schema that an admin saw. */
+export function useAcknowledgeSchemaChanges(name: string) {
+  const api = useApi();
+  const queries = useQueryClient();
+  const organization = useOrganizationKey();
+  return useMutation({
+    mutationFn: async (body: SchemaChangesAcknowledgement) => {
+      const { data, error, response } = await api.POST(
+        "/api/customer/sources/{source}/schema-changes/acknowledge",
+        { params: { path: { source: name } }, body },
+      );
+      if (!response.ok || !data) {
+        throw new ApiError(response.status, error);
+      }
+      return data;
+    },
+    onSuccess: (source) => {
+      // The source as acknowledged, so that the changes go at once.
+      queries.setQueryData(["customer", "sources", organization, name], source);
+      return queries.invalidateQueries({ queryKey: ["customer", "sources"] });
+    },
   });
 }
 
