@@ -849,7 +849,11 @@ check_alerts() {
 # environment (README.md, Snowflake).
 check_snowflake_quota() {
   local output
-  output=$(go -C "$ROOT" run ./cmd/snowflakesql -step quota 2>&1) || die "$output"
+  if ! output=$(go -C "$ROOT" run ./cmd/snowflakesql -step quota 2>&1); then
+    # go run adds a line with the exit status.
+    output=${output%$'\n'exit status *}
+    die "${output#error: }"
+  fi
   log "$output"
 }
 
