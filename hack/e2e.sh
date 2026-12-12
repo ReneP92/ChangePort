@@ -31,7 +31,9 @@
 # worker and a broker are killed and Snowflake refuses for a minute
 # (hack/snowflake-exactly-once-test.sh); without the test account it skips.
 # The alerts suite sets the demo customer's source thresholds
-# and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh). The chaos suite crashes a three-broker customer's active
+# and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh), then
+# changes a source's table until its schema change alert fires, and
+# acknowledges the changes (hack/cdc-schema-test.sh). The chaos suite crashes a three-broker customer's active
 # controller, cuts one broker off the others, and takes down the Kafka agent,
 # the provisioning controller, the Strimzi operator and tiered storage's
 # object store, each at the worst moment, under load (hack/chaos-test.sh).
@@ -122,5 +124,6 @@ if [[ $SUITE == destinations || $SUITE == all ]]; then
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/cdc-schema-test.sh" "$DEMO_CUSTOMER"
 fi
 log "End-to-end test passed ($SUITE)"

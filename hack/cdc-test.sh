@@ -276,26 +276,7 @@ kafka kafka-topics.sh --command-config /config/client.properties --create --topi
 kafka kafka-topics.sh --command-config /config/client.properties --delete --topic "$own" >/dev/null
 
 log "A client decodes the messages through the registry gateway, with the customer's credentials"
-registry_host="registry.$customer.kafka.changeport.test"
-for _ in $(seq 60); do
-  gateway_address=$(kubectl -n "$namespace" get service changeport-registry-gateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
-  [[ -n $gateway_address ]] && break
-  sleep 2
-done
-[[ -n $gateway_address ]] || die "the registry gateway's load balancer has no address"
-# The local CA, from the truststore lines of client.properties.
-sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$work/client.properties" |
-  sed -E 's/^ssl\.truststore\.certificates=//; s/^ +//; s/ \\$//' >"$work/ca.crt"
-# A new load balancer takes a moment to pass connections on; until then they
-# may hang. The gateway answers 401 without credentials once it does.
-gateway_status=""
-for _ in $(seq 30); do
-  gateway_status=$(docker run "${KAFKA_CLIENT[@]}" --add-host "$registry_host:$gateway_address" --entrypoint curl "$KAFKA_IMAGE" \
-    -s -m 5 --cacert /config/ca.crt -o /dev/null -w '%{http_code}' "https://$registry_host/subjects" 2>/dev/null || true)
-  [[ $gateway_status == 401 ]] && break
-  sleep 4
-done
-[[ $gateway_status == 401 ]] || die "the registry gateway at $gateway_address does not answer: $gateway_status"
+prepare_registry_client "$customer" "$work"
 cat >"$work/decode.py" <<'PYTHON'
 # Reads a topic as a customer's consumer would, decoding its Avro through the
 # registry gateway, then checks what the gateway refuses.
@@ -361,8 +342,8 @@ print("GATEWAY CHECKS PASSED")
 PYTHON
 username=$(sed -nE 's/.*username="([^"]+)".*/\1/p' "$work/client.properties")
 kafka_password=$(sed -nE 's/.*password="([^"]+)".*/\1/p' "$work/client.properties")
-decoded=$(docker run "${KAFKA_CLIENT[@]}" --add-host "$registry_host:$gateway_address" \
-  -e "REGISTRY=https://$registry_host" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=$username" -e "KAFKA_PASSWORD=$kafka_password" \
+decoded=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" \
+  -e "REGISTRY=https://$REGISTRY_HOST" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=$username" -e "KAFKA_PASSWORD=$kafka_password" \
   -e "TOPIC=$customers_topic" "$PYTHON_IMAGE" sh -c \
   "pip install -q --root-user-action=ignore --disable-pip-version-check 'confluent-kafka[avro]==$CONFLUENT_KAFKA_PYTHON' && python /config/decode.py" 2>&1) ||
   die "decoding through the registry gateway failed:"$'\n'"$decoded"

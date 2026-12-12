@@ -641,6 +641,36 @@ kafka_client_container() {
   [[ $hosts -gt 0 ]] || die "customer $customer has no load balancers"
 }
 
+# Prepares a client of a customer's schema registry gateway on kind, as a
+# client outside the cluster reaches it, once its load balancer passes
+# connections on: it writes the local CA, from the truststore lines of
+# client.properties in dir, to dir/ca.crt, and sets REGISTRY_HOST, the
+# gateway's public name, and REGISTRY_CLIENT, the docker run arguments that
+# resolve it. A new load balancer takes a moment to pass connections on;
+# until then they may hang. The gateway answers 401 without credentials once
+# it does.
+# Usage: prepare_registry_client <customer> <dir> (after prepare_kafka_client)
+prepare_registry_client() {
+  local customer=$1 dir=$2 address="" status=""
+  REGISTRY_HOST="registry.$customer.kafka.changeport.test"
+  for _ in $(seq 60); do
+    address=$(kubectl -n "customer-$customer" get service changeport-registry-gateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+    [[ -n $address ]] && break
+    sleep 2
+  done
+  [[ -n $address ]] || die "the registry gateway's load balancer has no address"
+  REGISTRY_CLIENT=(--add-host "$REGISTRY_HOST:$address")
+  sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$dir/client.properties" |
+    sed -E 's/^ssl\.truststore\.certificates=//; s/^ +//; s/ \\$//' >"$dir/ca.crt"
+  for _ in $(seq 30); do
+    status=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint curl "$KAFKA_IMAGE" \
+      -s -m 5 --cacert /config/ca.crt -o /dev/null -w '%{http_code}' "https://$REGISTRY_HOST/subjects" 2>/dev/null || true)
+    [[ $status == 401 ]] && return
+    sleep 4
+  done
+  die "the registry gateway at $address does not answer: $status"
+}
+
 # Lists a directory of the local object store, such as
 # /buckets/changeport-tiered-storage/customer-demo/, one entry per line.
 # Usage: object_store_ls <path>

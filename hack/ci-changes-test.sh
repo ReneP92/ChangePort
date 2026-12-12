@@ -65,6 +65,7 @@ expect "api/v1alpha1/customer_types.go" go e2e_core e2e_cdc e2e_failover e2e_cha
 expect "hack/e2e.sh" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/snowflake-lib.sh" e2e_destinations console_destinations
 expect "hack/cdc-alerts-test.sh" e2e_alerts
+expect "hack/cdc-schema-test.sh" e2e_alerts
 expect "hack/lag-test.sh" e2e_core
 expect "hack/smoke-test.sh" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/ui-e2e.sh" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images

@@ -361,7 +361,7 @@ than blocking them (#262).
   | Safe | A column added that has a default (a nullable one has null); a nullable column dropped; a decimal's precision grown; `smallint` to `integer`, which Avro writes as an int either way; `text` to `uuid` or `json`, which Debezium writes as the same text; a default changed |
   | Caution | `DROP NOT NULL` and `SET NOT NULL`, which fail a consumer only once a null, or an old null, reaches it; a decimal's precision shrunk |
   | Breaking | Consumers on one of the two versions fail, such as after `integer` to `bigint`, a `NOT NULL` column dropped, or a column added without a default, which older messages lack |
-  | Dangerous | Consumers on both versions fail, such as after `bigint` to `text`; what Avro reads without an error now means something else, as its rules ignore what Debezium and logical types say the bytes mean (a decimal's scale changed, so 6.50 read with the old scale is 650.00; `timestamp(3)` to `timestamp(6)`, or `time(3)` to `time(6)`, which Debezium writes in milliseconds and then microseconds; `date` to `timestamp`); a probable rename, which is one column dropped and one of the same type added in one version, and reads as null both ways, or fails both ways for a `NOT NULL` column; any change to the key, which moves a row's changes to another partition |
+  | Dangerous | Consumers on both versions fail, such as after `bigint` to `text`; what Avro reads without an error now means something else, as its rules ignore what Debezium and logical types say the bytes mean (a decimal's scale changed, so 6.50 read with the old scale is 650.00, and 0.0650 read with the new one, as Java (`hack/cdc-schema-test.sh`) and hamba/avro in Go (`TestDecimalScaleMisreadsBothWays`) read them; `timestamp(3)` to `timestamp(6)`, or `time(3)` to `time(6)`, which Debezium writes in milliseconds and then microseconds; `date` to `timestamp`); a probable rename, which is one column dropped and one of the same type added in one version, and reads as null both ways, or fails both ways for a `NOT NULL` column; any change to the key, which moves a row's changes to another partition |
 
   Its tests replay a probe on kind (`testdata/probe.json`): thirteen
   `ALTER TABLE`s, each awaited in the topic, with the schemas Debezium
@@ -807,9 +807,23 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
   written to, the stall alerts fire, and the slot's share of a 64 MB
   `max_slot_wal_keep_size` passes the customer's 10%, until the customer
   turns that alert off. With `REPLICATION` back, the source reads again,
-  and its alerts are quiet. The three tests evaluate the alerting rules
-  against VictoriaMetrics for their source (`internal/alerts`), whose unit
-  tests also check every rule's runbook section and metrics.
+  and its alerts are quiet.
+- **`hack/cdc-schema-test.sh`** (`just cdc-schema-test`), in the `alerts`
+  suite too, as it takes about 15 minutes, changes a source's table one
+  `ALTER TABLE` and row at a time: a column added, `integer` to `bigint`,
+  then a decimal's scale and a `DROP NOT NULL` between two looks, then the
+  primary key. The baseline records nothing; each later version is on the
+  timeline within two minutes, in order; the status keeps the breaking,
+  dangerous and cautious ones; the breaking one fires
+  `PostgresSourceSchemaChangeBreaking`, which the customer turns off and on
+  again; acknowledged as the console does, the changes stay in the status
+  and no longer alert; and a provisioner restart repeats no event and
+  changes no status. Java consumers with classes generated from the table's
+  schemas before and after the scale change, read through Confluent's
+  deserializer, each misread the other's decimals, as the customer docs say.
+- The four tests evaluate the alerting rules against VictoriaMetrics for
+  their source (`internal/alerts`), whose unit tests also check every
+  rule's runbook section and metrics.
 - **The console's tests** (`internal/console`) cover each route of the API
   and the guardrails, and run the console's Kubernetes calls against a real
   API server (envtest) as its service account, with its ClusterRole and its

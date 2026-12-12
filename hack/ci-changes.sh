@@ -122,7 +122,7 @@ while IFS= read -r file; do
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
     cdc-test.sh | cdc-recovery-test.sh) mark "$file" e2e_cdc ;;
     snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
-    cdc-alerts-test.sh) mark "$file" e2e_alerts ;;
+    cdc-alerts-test.sh | cdc-schema-test.sh) mark "$file" e2e_alerts ;;
     # The core suite's lag test and the console's signed-in tests run
     # Kafka's tools with these.
     kafka-with.sh | Transaction.java) mark "$file" e2e_core console ;;

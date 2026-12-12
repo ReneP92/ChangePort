@@ -1,8 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { kubectl, readFixtures } from "./fixtures";
 import {
+  connect,
+  downloadClientProperties,
   expectNoSidewaysScroll,
   expectStreaming,
+  kafka,
   openOverview,
   postgresCA,
   psql,
@@ -13,8 +16,9 @@ import {
 // A Postgres source of customer A, added through the wizard against the
 // Postgres on kind that stands in for a customer's database
 // (deploy/base/source-postgres), then changed, looked at by a member, and
-// deleted, as its admin would. The SQL the console shows runs as the
-// database's owner, as the customer runs it.
+// deleted, as its admin would, with a breaking change of a table it reads in
+// between. The SQL the console shows runs as the database's owner, as the
+// customer runs it.
 
 let fixtures: ReturnType<typeof readFixtures>;
 // The source, and a table of the test's own that it adds later.
@@ -55,7 +59,10 @@ function phase(page: Page, text: string): Locator {
     .filter({ hasText: new RegExp(`^${text}$`) });
 }
 
-test("an admin adds a Postgres source, changes it and deletes it", async ({ page, browser }) => {
+test("an admin adds a Postgres source, changes it and deletes it", async ({
+  page,
+  browser,
+}, testInfo) => {
   test.setTimeout(20 * 60_000);
   const a = fixtures.customers.a;
   await openOverview(page, fixtures.users.adminA);
@@ -198,6 +205,96 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({ page
     { timeout: 5 * 60_000 },
   );
 
+  // The table drops a column that doesn't allow null, which breaks the apps
+  // still on its previous schema. The source's page shows the change with
+  // the consumer group that reads the table's topic, which has the change on
+  // its timeline too.
+  const properties = testInfo.outputPath("client.properties");
+  await downloadClientProperties(page, properties);
+  const reader = `reader-${fixtures.run}`;
+  kafka(a.id, properties, "kafka-consumer-groups.sh", [
+    ...connect(a.id),
+    "--group",
+    reader,
+    "--topic",
+    `${name}.public.${items}`,
+    "--reset-offsets",
+    "--to-earliest",
+    "--execute",
+  ]);
+  // The controller takes the table's first schemas as its baseline, at
+  // most a minute after they are registered; a change before then would
+  // be part of it.
+  await expect
+    .poll(
+      () =>
+        kubectl([
+          "-n",
+          `customer-${a.id}`,
+          "get",
+          "postgressource",
+          name,
+          "-o",
+          `jsonpath={.status.tables[?(@.name=="${items}")].schemaVersions.value}`,
+        ]),
+      { timeout: 2 * 60_000 },
+    )
+    .toBe("1");
+  psql(`ALTER TABLE public.${items} DROP COLUMN label; INSERT INTO public.${items} VALUES (51);`);
+  const notices = main.getByRole("region", { name: `Schema changes of public.${items}` });
+  await expect(notices.getByRole("listitem")).toHaveCount(1, { timeout: 3 * 60_000 });
+  const notice = notices.getByRole("listitem");
+  await expect(notice.getByText("Breaking", { exact: true })).toBeVisible();
+  await expect(notice).toContainText(
+    "Column label was dropped. Consumers still on the previous schema fail on new messages.",
+  );
+  const readBy = notices.getByRole("link", { name: reader, exact: true });
+  await expect(readBy).toBeVisible({ timeout: 2 * 60_000 });
+  await expectNoSidewaysScroll(page);
+  await readBy.click();
+  await expect(main.getByRole("heading", { name: reader })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Changes" })).toContainText(
+    `Table public.${items} of source ${name} changed: column label was dropped.`,
+  );
+  await page.goBack();
+
+  // A member sees the change, and can't acknowledge it.
+  const memberContext = await browser.newContext();
+  const memberPage = await memberContext.newPage();
+  await openOverview(memberPage, fixtures.users.memberA);
+  await memberPage.goto(`/sources/${name}`);
+  const memberNotices = memberPage
+    .getByRole("main")
+    .getByRole("region", { name: `Schema changes of public.${items}` });
+  await expect(memberNotices).toContainText("Column label was dropped.");
+  await expect(memberNotices).toContainText(
+    "An admin acknowledges them once the apps that read the topic handle them.",
+  );
+  await expect(memberNotices.getByRole("button", { name: "Acknowledge" })).toHaveCount(0);
+  await memberContext.close();
+
+  // The admin acknowledges it once those apps handle it, and it stays so.
+  await notices.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(notices).toHaveCount(0);
+  await expect
+    .poll(
+      () =>
+        kubectl([
+          "-n",
+          `customer-${a.id}`,
+          "get",
+          "postgressource",
+          name,
+          "-o",
+          `jsonpath={.status.tables[?(@.name=="${items}")].schemaChanges[0].acknowledgedBy}`,
+        ]),
+      { timeout: 2 * 60_000 },
+    )
+    .toBe(fixtures.users.adminA.id);
+  await page.reload();
+  await expect(tables.getByRole("listitem").filter({ hasText: `public.${items}` })).toBeVisible();
+  await expect(notices).toHaveCount(0);
+
   // And removed again; its topic stays.
   await main.getByRole("button", { name: "Remove tables" }).click();
   const remove = page.getByRole("dialog");
@@ -281,6 +378,7 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({ page
   for (const change of [
     "source created",
     "source changed",
+    "source schema changes acknowledged",
     "source password changed",
     "source deleted",
   ]) {

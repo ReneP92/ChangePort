@@ -260,14 +260,15 @@ jobs:
   # The end-to-end suites on kind, each on a cluster of its own: the failover
   # and chaos suites disrupt clusters, which would disturb the others' tests.
   # The chaos suite's six disruptions take about 25 minutes of their own,
-  # and the destinations suite's tests wait on their destinations' pace.
+  # the destinations suite's tests wait on their destinations' pace, and the
+  # alerts suite's two tests wait about 15 minutes each for alerts.
   # A pull request runs the suites its files can affect (hack/ci-changes.sh).
   e2e:
     name: End to end on kind
     needs: changes
     if: needs.changes.outputs.e2e_suites != '[]'
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (matrix.suite == 'chaos' || matrix.suite == 'destinations') && 75 || 45 }}
+    timeout-minutes: ${{ (matrix.suite == 'chaos' || matrix.suite == 'destinations' || matrix.suite == 'alerts') && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:

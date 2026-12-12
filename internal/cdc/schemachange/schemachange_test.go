@@ -2,6 +2,7 @@ package schemachange
 
 import (
 	"encoding/json"
+	"math/big"
 	"os"
 	"slices"
 	"strings"
@@ -424,5 +425,39 @@ func TestDescribeOtherChanges(t *testing.T) {
 				t.Errorf("Describe = %q\nwant       %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// What Describe says of a scale change: hamba/avro, as Java's Avro
+// (hack/cdc-schema-test.sh), applies the reader's scale to the integer the
+// writer wrote, so a consumer on either schema misreads the other's values.
+func TestDecimalScaleMisreadsBothWays(t *testing.T) {
+	decimal := func(scale string) avro.Schema {
+		return avro.MustParse(`{"type":"record","name":"Value","fields":[{"name":"price","type":` +
+			`{"type":"bytes","logicalType":"decimal","precision":12,"scale":` + scale + `}}]}`)
+	}
+	type row struct {
+		Price *big.Rat `avro:"price"`
+	}
+	for _, c := range []struct{ writer, reader, want string }{
+		{writer: "4", reader: "2", want: "650.0000"},
+		{writer: "2", reader: "4", want: "0.0650"},
+	} {
+		writer, reader := decimal(c.writer), decimal(c.reader)
+		data, err := avro.Marshal(writer, row{Price: big.NewRat(13, 2)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := avro.NewSchemaCompatibility().Resolve(reader, writer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got row
+		if err := avro.Unmarshal(resolved, data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got := got.Price.FloatString(4); got != c.want {
+			t.Errorf("6.5 written at scale %s and read at scale %s is %s, want %s", c.writer, c.reader, got, c.want)
+		}
 	}
 }

@@ -274,6 +274,11 @@ snowflake-exactly-once-test customer="demo":
 cdc-alerts-test customer="demo":
     hack/cdc-alerts-test.sh {{customer}}
 
+# Change a Postgres CDC source's table until its schema change alert fires, then acknowledge the changes as the console does
+[group('Local development (kind + Strimzi)')]
+cdc-schema-test customer="demo":
+    hack/cdc-schema-test.sh {{customer}}
+
 # Freeze a broker of a three-broker customer until alerting pages, and see the page resolve
 [group('Local development (kind + Strimzi)')]
 alerting-test customer="ha":

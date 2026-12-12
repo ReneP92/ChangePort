@@ -149,11 +149,12 @@ decode, or decode to wrong values, only in the second:
 | Add a column to the primary key                  | Reads them                                          | Fails on the key                             | As dangerous         |
 | Change the scale of a `numeric`, such as 2 to 4  | Can read 6.50 as 650.00, without an error           | Can read 6.50 as 0.0650, without an error    | As dangerous         |
 
-We measured most of these rows with a source and an app reading its topic,
-but not the last, which depends on the Avro library: some, such as hamba/avro
-in Go, read with the fixed schema's scale and get those values, while
-fastavro in Python reads with the message's own and gets them right.
-Assume yours misreads. Some more changes are dangerous:
+We measured these rows with a source and an app reading its topic. The last
+depends on the Avro library: Java, with classes generated from the table's
+schema and Confluent's deserializer, and hamba/avro in Go read with the
+fixed schema's scale and get those values, while fastavro in Python reads
+with the message's own and gets them right. Assume yours misreads. Some
+more changes are dangerous:
 
 - **Other changes of a column's type,** such as `numeric` to `text`, fail,
   or decode to wrong values without an error.
@@ -180,8 +181,9 @@ Assume yours misreads. Some more changes are dangerous:
   dangerous change left to acknowledge.
 
 A change shows within about two minutes of the first row change after it.
-Changes with no row change between them show as one, as the source reads
-the table's columns when it handles a row change.
+The source reads the table's columns when it handles a row change, so
+changes show as one when no row change comes between them, or when the
+source handles that row only after the later change, as when it is behind.
 
 ### Making a change safely
 
@@ -205,9 +207,9 @@ region)`: between two, your database refuses the table's updates and
   unless you set its replica identity to `FULL` or another unique index, your database
   then refuses the table's updates and deletes.
 - **Decode with each message's own schema,** as Confluent's deserializers
-  do, so that a message always decodes. A table's schema refers to the
-  schema of its rows by a registry reference, which those deserializers
-  follow; other Avro libraries need it given.
+  do, so that a message always decodes. A table's schema refers to others,
+  such as its rows', by registry references, which those deserializers
+  follow; other Avro libraries need them given.
 
 Your [Snowflake destinations](snowflake.md#what-lands-in-snowflake) add new
 columns, widen a `numeric` given more digits, and keep a dropped column with
