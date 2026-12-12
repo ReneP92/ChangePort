@@ -565,6 +565,13 @@ account admin runs in a Snowsight worksheet:
 
 - **A cap:** the resource monitor `CHANGEPORT_MONTHLY` stops the account at 20
   credits a month (about $40 to $60), warning the account admins at 75%.
+  During its trial, until 27 December 2026, it stops it at 130 instead, as
+  the trial's free usage pays for them. The test role may see the monitor,
+  and the tests that use the account check it first (`go run
+  ./cmd/snowflakesql -step quota`): they fail when the monitor doesn't cap
+  the account, or allows more than it should, so run the script again
+  once the trial ends. Tests run through `just` and CI do; `go test` and
+  Playwright run on their own do not.
 - **A warehouse:** `CHANGEPORT_TEST_WH`, extra small, suspended after a minute
   without queries.
 - **A role and a user:** the role `CHANGEPORT_TEST` owns the database
@@ -582,10 +589,16 @@ changes that can change their results, on pushes to main too, and every
 job runs once a week, with the variables `SNOWFLAKE_ACCOUNT` and
 `SNOWFLAKE_TEST_USER` and the secret `SNOWFLAKE_TEST_PRIVATE_KEY`. To rotate
 the key, make a new pair, put the private key in `.env` and the secret, and
-run the script again with the public key: it changes nothing else.
+run the script again with the public key: it changes nothing else, except
+the cap once the trial ends.
 
-The account began as a 30-day trial on 27 November 2026: it needs a card by
-about 27 December 2026, or it suspends and the tests fail.
+The account began as a 30-day trial on 27 November 2026: by 27 December 2026
+it needs a card and Upgrade in Snowsight, as a card alone does not end the
+trial, or it suspends and the tests fail. Upgrading ends the trial, and the
+credits beyond its free usage are paid for, but neither the script nor the
+check can tell, as they go by the date: when you upgrade, run `ALTER
+RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 20;` as ACCOUNTADMIN
+too. From 27 December, the tests refuse to run with more.
 
 ### Local addresses
 

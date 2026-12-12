@@ -8,12 +8,15 @@
 //	go run ./cmd/snowflakesql -step setup|cleanup -destination warehouse -id x1y2z3 -schema RUN_X \
 //	    [-public-key <the destination's status.publicKey>] [-address 203.0.113.7]
 //	go run ./cmd/snowflakesql -step run < statements.sql
+//	go run ./cmd/snowflakesql -step quota
 //
 // The run step signs in with SNOWFLAKE_ACCOUNT, SNOWFLAKE_TEST_USER and
 // SNOWFLAKE_TEST_PRIVATE_KEY (README.md, Snowflake), runs each statement of
 // its input in turn, a statement ending with a semicolon at the end of a
 // line, and prints the last one's rows, a line each, their columns
-// separated by tabs.
+// separated by tabs. The quota step, which the tests that use the account
+// run first, fails unless its resource monitor caps its credits as its
+// trial, or the end of it, allows (quota.go).
 package main
 
 import (
@@ -52,7 +55,7 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("snowflakesql", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	step := fs.String("step", "", "the step: setup or cleanup, which print the SQL, or run")
+	step := fs.String("step", "", "the step: setup or cleanup, which print the SQL, run, or quota")
 	destination := fs.String("destination", "", "the destination's name")
 	id := fs.String("id", "", "the destination's ID")
 	schema := fs.String("schema", "", "the destination's schema in the test account's database")
@@ -61,8 +64,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *step == "run" {
+	switch *step {
+	case "run":
 		return runSQL(ctx, stdin, stdout)
+	case "quota":
+		return checkQuotaStep(ctx, stdout)
 	}
 	names, err := snowflake.NamesFor(*destination, *id)
 	if err != nil {
@@ -87,7 +93,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "cleanup":
 		script, err = snowflake.CleanupSQL(names, place)
 	default:
-		return fmt.Errorf("unknown step %q; use setup, cleanup or run", *step)
+		return fmt.Errorf("unknown step %q; use setup, cleanup, run or quota", *step)
 	}
 	if err != nil {
 		return err
@@ -96,24 +102,33 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return err
 }
 
-// runSQL runs each statement of in as the test user and prints the last
-// one's rows.
-func runSQL(ctx context.Context, in io.Reader, out io.Writer) error {
+// openTestAccount signs in to the test account as its test user, from the
+// environment.
+func openTestAccount() (*sql.DB, error) {
 	identifier, user, encoded := os.Getenv("SNOWFLAKE_ACCOUNT"), os.Getenv("SNOWFLAKE_TEST_USER"), os.Getenv("SNOWFLAKE_TEST_PRIVATE_KEY")
 	if identifier == "" || user == "" || encoded == "" {
-		return errors.New("set SNOWFLAKE_ACCOUNT, SNOWFLAKE_TEST_USER and SNOWFLAKE_TEST_PRIVATE_KEY (README.md, Snowflake)")
+		return nil, errors.New("set SNOWFLAKE_ACCOUNT, SNOWFLAKE_TEST_USER and SNOWFLAKE_TEST_PRIVATE_KEY (README.md, Snowflake)")
 	}
 	pemKey, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return errors.New("SNOWFLAKE_TEST_PRIVATE_KEY is not base64")
+		return nil, errors.New("SNOWFLAKE_TEST_PRIVATE_KEY is not base64")
 	}
 	key, err := snowflake.ParsePrivateKey(pemKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The errors it returns say it all; the driver would log each again.
 	_ = sf.GetLogger().SetLogLevel("fatal")
-	db := snowflake.Open(snowflake.Account{Identifier: identifier, User: user, Key: key, Database: testDatabase})
+	return snowflake.Open(snowflake.Account{Identifier: identifier, User: user, Key: key, Database: testDatabase}), nil
+}
+
+// runSQL runs each statement of in as the test user and prints the last
+// one's rows.
+func runSQL(ctx context.Context, in io.Reader, out io.Writer) error {
+	db, err := openTestAccount()
+	if err != nil {
+		return err
+	}
 	defer func() { _ = db.Close() }()
 
 	statements, err := splitStatements(in)

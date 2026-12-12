@@ -843,6 +843,16 @@ check_alerts() {
   log "The alerts of ${source:+source $source of }$tenant: ${firing:-none} firing"
 }
 
+# Fails unless the Snowflake test account's resource monitor caps its
+# credits as its trial, or the end of it, allows (cmd/snowflakesql -step
+# quota), before tests that use them, with the account's variables in the
+# environment (README.md, Snowflake).
+check_snowflake_quota() {
+  local output
+  output=$(go -C "$ROOT" run ./cmd/snowflakesql -step quota 2>&1) || die "$output"
+  log "$output"
+}
+
 # Prints a variable of the git-ignored .env at the repository root, without
 # running .env as a script, or nothing.
 dotenv_value() {
