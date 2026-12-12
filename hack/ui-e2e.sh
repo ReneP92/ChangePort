@@ -41,6 +41,9 @@ for name in SNOWFLAKE_ACCOUNT SNOWFLAKE_TEST_USER SNOWFLAKE_TEST_PRIVATE_KEY; do
   value=${!name:-$(dotenv_value "$name")}
   [[ -z $value ]] || export "$name=$value"
 done
+if [[ -n ${SNOWFLAKE_ACCOUNT:-} && -n ${SNOWFLAKE_TEST_USER:-} && -n ${SNOWFLAKE_TEST_PRIVATE_KEY:-} ]]; then
+  check_snowflake_quota
+fi
 # The tests create and delete customers with the pinned kubectl.
 export KUBECTL=$KUBECTL_BIN KUBE_CONTEXT
 export PLAYWRIGHT_BASE_URL="http://localhost:$CONSOLE_PORT"

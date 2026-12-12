@@ -13,4 +13,5 @@ for variable in SNOWFLAKE_ACCOUNT SNOWFLAKE_TEST_USER SNOWFLAKE_TEST_PRIVATE_KEY
   [[ -n ${!variable:-} ]] || export "$variable=$(dotenv_value "$variable")"
   [[ -n ${!variable} ]] || die "no $variable in the environment or .env (README.md, Snowflake)"
 done
+check_snowflake_quota
 go test -race -count=1 "$@" ./internal/snowflake ./internal/sink

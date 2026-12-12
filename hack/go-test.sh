@@ -16,4 +16,9 @@ docker info >/dev/null 2>&1 || die "Docker is not running; the Postgres CDC sour
 export CHANGEPORT_POSTGRES_TESTS=1
 # amtool checks the Alertmanager configuration the provisioner writes.
 export CHANGEPORT_DOCKER_TESTS=1
+# The Snowflake destination's tests use the test account where its
+# variables are set (hack/snowflake-test.sh).
+if [[ -n ${SNOWFLAKE_ACCOUNT:-} && -n ${SNOWFLAKE_TEST_USER:-} && -n ${SNOWFLAKE_TEST_PRIVATE_KEY:-} ]]; then
+  check_snowflake_quota
+fi
 go test -race "$@" ./...

@@ -6,7 +6,8 @@
 
 # Puts the Snowflake test account's variables (README.md, Snowflake) from
 # .env into the environment, unless they are there, and fails, naming the
-# first missing in SNOWFLAKE_MISSING, if one is in neither.
+# first missing in SNOWFLAKE_MISSING, if one is in neither. With them, it
+# checks the account's credits are capped as they should be, or dies.
 snowflake_test_account() {
   local variable
   for variable in SNOWFLAKE_ACCOUNT SNOWFLAKE_TEST_USER SNOWFLAKE_TEST_PRIVATE_KEY; do
@@ -17,6 +18,7 @@ snowflake_test_account() {
       return 1
     }
   done
+  check_snowflake_quota
 }
 
 # Prints a field of a SnowflakeDestination, by JSONPath without its braces.
