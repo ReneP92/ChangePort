@@ -427,8 +427,12 @@ than blocking them (#262).
     that can never be classified, such as one that doesn't parse, is
     skipped and logged. A subject whose versions went, or start again
     lower, as after its topic was deleted, compares from its first version.
-  - **Not seen:** a table whose primary key is dropped after it was added
-    gets null keys, for which Debezium registers no new key version.
+  - **Not seen:** a table whose primary key is dropped after it was added.
+    Postgres then refuses its updates and deletes, as the publication
+    publishes them and the table has no replica identity, unless it is
+    `FULL` or another unique index (`FULL` measured on kind). Its inserts go on, which Debezium, by its docs, writes without a
+    key and so registers no new key version (not measured). The customer
+    docs say not to.
 
 ### The database password
 

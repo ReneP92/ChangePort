@@ -112,6 +112,108 @@ and publishes them, and copies their rows once it has run, as
 [above](#how-a-table-is-copied). A removed table
 stops streaming, and its topic stays, as an ordinary topic.
 
+## Changing a table's columns
+
+When you change a table with `ALTER TABLE`, the source follows: the first
+row change after it carries a new version of the table's schema, in your
+schema registry. Changeport never blocks a change, as that would stop the
+whole source. It tells you instead what the change does to the apps that
+read the table's topic.
+
+### What a change does to the apps that read it
+
+Apps read Avro in one of two ways, and a change makes messages fail to
+decode, or decode to wrong values, only in the second:
+
+- **With each message's own schema,** which the deserializer fetches from
+  the registry by the ID in the message, as Confluent's deserializers do
+  by default. Every message decodes, but your code sees the new shape: a
+  column's new type, or a renamed column under its new name.
+- **With a fixed schema,** such as classes generated from the table's
+  schema, or a reader schema you set. Avro fits each message into that
+  schema, and that is where the changes below fail or, worse, read wrong
+  values without an error.
+
+| `ALTER TABLE`                                    | An app on the previous schema, reading new messages | An app on the new schema, reading older ones | The console shows it |
+| ------------------------------------------------ | --------------------------------------------------- | -------------------------------------------- | -------------------- |
+| Add a column that allows null, or has a default  | Reads them                                          | Reads them                                   | Under Changes        |
+| Drop a column that allows null, or has a default | Reads them                                          | Reads them                                   | Under Changes        |
+| Give a `numeric` more digits, at the same scale  | Reads them                                          | Reads them                                   | Under Changes        |
+| Make a `varchar` longer                          | No new schema                                       | No new schema                                | Not at all           |
+| `DROP NOT NULL`                                  | Fails on the first null                             | Reads them                                   | As caution           |
+| `SET NOT NULL`                                   | Reads them                                          | Fails on an older null                       | As caution           |
+| `integer` to `bigint`                            | Fails                                               | Reads them                                   | As breaking          |
+| Drop a `NOT NULL` column without a default       | Fails                                               | Reads them                                   | As breaking          |
+| `bigint` to `text`                               | Fails                                               | Fails                                        | As dangerous         |
+| Rename a column                                  | Reads the column as null                            | Reads the column as null                     | As dangerous         |
+| Add a column to the primary key                  | Reads them                                          | Fails on the key                             | As dangerous         |
+| Change the scale of a `numeric`, such as 2 to 4  | Can read 6.50 as 650.00, without an error           | Can read 6.50 as 0.0650, without an error    | As dangerous         |
+
+We measured most of these rows with a source and an app reading its topic,
+but not the last, which depends on the Avro library: some, such as hamba/avro
+in Go, read with the fixed schema's scale and get those values, while
+fastavro in Python reads with the message's own and gets them right.
+Assume yours misreads. Some more changes are dangerous:
+
+- **Other changes of a column's type,** such as `numeric` to `text`, fail,
+  or decode to wrong values without an error.
+- **A `timestamp` or `time` column's precision** changed between
+  milliseconds and microseconds: an app on the other schema reads another
+  time without an error, or fails.
+- **A primary key whose columns are replaced** fails on the key both ways.
+  Any new primary key moves each row's changes to a new key, so apps that
+  follow rows by key see a row under both, and a compacted topic keeps
+  both.
+
+### How Changeport tells you
+
+- **Every change** shows under Changes on the topic's page, and on the page
+  of each consumer group that reads it.
+- **Changes that can hurt your apps,** caution and worse, show on the
+  source's page under their table, with the consumer groups that read its
+  topic.
+- **Breaking and dangerous changes** raise an alert, which admins can turn
+  off. See [A table's change can break
+  consumers](alerts.md#a-tables-change-can-break-consumers).
+- **Once the apps handle a change,** an admin acknowledges it on the
+  source's page. The alert resolves once the source has no breaking or
+  dangerous change left to acknowledge.
+
+A change shows within about two minutes of the first row change after it.
+Changes with no row change between them show as one, as the source reads
+the table's columns when it handles a row change.
+
+### Making a change safely
+
+- **Add, don't change.** To change a column's type or scale, or rename it,
+  add a new column that allows null, fill it, and keep it filled as rows
+  change, by writing both columns or with a trigger. Move your apps to it,
+  then drop the old column. If it doesn't allow null and has no default,
+  run `DROP NOT NULL` on it first, and drop it once your apps read with
+  that schema or a later one.
+- **Never change the scale of a `numeric` in place.** Apps on either schema
+  can read the other's values wrong, without an error.
+- **Before `DROP NOT NULL`,** make sure your apps handle a null in the
+  column.
+- **Change a primary key only with your apps' owners,** as each row's
+  changes go under a new key from then on, and in one `ALTER TABLE`, such
+  as `ALTER TABLE orders DROP CONSTRAINT orders_pkey, ADD PRIMARY KEY (id,
+region)`: between two, your database refuses the table's updates and
+  deletes.
+- **Don't drop a table's primary key.** The source's publication publishes
+  updates and deletes, which a table needs a replica identity for, so,
+  unless you set its replica identity to `FULL` or another unique index, your database
+  then refuses the table's updates and deletes.
+- **Decode with each message's own schema,** as Confluent's deserializers
+  do, so that a message always decodes. A table's schema refers to the
+  schema of its rows by a registry reference, which those deserializers
+  follow; other Avro libraries need it given.
+
+Your [Snowflake destinations](snowflake.md#what-lands-in-snowflake) add new
+columns, widen a `numeric` given more digits, and keep a dropped column with
+the values it had. A change they can't make in place, such as another type
+or a new primary key, stops the table, with what changed.
+
 ## Keeping your database safe
 
 Your database keeps the change history (write-ahead log, WAL) that a source

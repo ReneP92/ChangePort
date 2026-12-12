@@ -353,7 +353,7 @@ func TestDescribe(t *testing.T) {
 	want := map[string]string{
 		"01-add-nullable-column":        "column extra was added. Consumers on either schema read every message.",
 		"03-widen-integer-to-bigint":    "column qty went from int to long. Consumers still on the previous schema fail on new messages.",
-		"05-numeric-other-scale":        "column price went from decimal(12,2) to decimal(12,4). A consumer still on the previous schema reads column price's values 100 times too large, such as 6.5000 as 650.00.",
+		"05-numeric-other-scale":        "column price went from decimal(12,2) to decimal(12,4). A consumer on a fixed schema, as with classes generated from it, can read column price's values without an error, but 100 times too large on the previous schema, such as 6.5000 as 650.00, and 100 times too small on the new one, such as 6.50 as 0.0650.",
 		"07-drop-not-null":              "column name now allows null. Consumers still on the previous schema fail on the first null in column name.",
 		"08-set-not-null":               "column note no longer allows null. Consumers on the new schema fail on an older message with a null in column note.",
 		"09-rename-column":              "column status looks renamed to state. Consumers read column status as null in new messages, and column state as null in older ones.",
@@ -402,7 +402,7 @@ func TestDescribeOtherChanges(t *testing.T) {
 		"a decimal's scale gone": {
 			before: rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12,"scale":2}}`),
 			after:  rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12}}`),
-			want:   "column p went from decimal(12,2) to decimal(12,0). A consumer still on the previous schema reads column p's values 100 times too small, such as 7 as 0.07.",
+			want:   "column p went from decimal(12,2) to decimal(12,0). A consumer on a fixed schema, as with classes generated from it, can read column p's values without an error, but 100 times too small on the previous schema, such as 7 as 0.07, and 100 times too large on the new one, such as 6.50 as 650.",
 		},
 		"more changes than a message names": {
 			before: rowRecord(`{"name":"q","type":"int"}`),
@@ -416,7 +416,7 @@ func TestDescribeOtherChanges(t *testing.T) {
 		"a decimal's scale shrunk": {
 			before: rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12,"scale":4}}`),
 			after:  rowRecord(`{"name":"p","type":{"type":"bytes","logicalType":"decimal","precision":12,"scale":2}}`),
-			want:   "column p went from decimal(12,4) to decimal(12,2). A consumer still on the previous schema reads column p's values 100 times too small, such as 6.50 as 0.0650.",
+			want:   "column p went from decimal(12,4) to decimal(12,2). A consumer on a fixed schema, as with classes generated from it, can read column p's values without an error, but 100 times too small on the previous schema, such as 6.50 as 0.0650, and 100 times too large on the new one, such as 6.5000 as 650.00.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

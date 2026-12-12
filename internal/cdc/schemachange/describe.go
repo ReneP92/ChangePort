@@ -108,14 +108,21 @@ func consequences(r Result) []string {
 		switch {
 		case r.Key:
 		case c.Kind == ScaleChanged:
-			// Both from the integer Avro writes, as the reader sees it.
-			unscaled := math.Round(6.5 * math.Pow10(c.ToScale))
-			wrong := fmt.Sprintf("%.0f times too large", math.Pow10(c.ToScale-c.FromScale))
+			// Libraries that apply the reader's scale to the integer Avro
+			// writes, as hamba/avro does, misread both ways; fastavro
+			// applies the writer's, and reads every value right.
+			factor := math.Pow10(abs(c.ToScale - c.FromScale))
+			larger, smaller := "too large", "too small"
 			if c.ToScale < c.FromScale {
-				wrong = fmt.Sprintf("%.0f times too small", math.Pow10(c.FromScale-c.ToScale))
+				larger, smaller = smaller, larger
 			}
-			add(Dangerous, "A consumer still on the previous schema reads column %s's values %s, such as %.*f as %.*f.",
-				c.Column, wrong, c.ToScale, unscaled/math.Pow10(c.ToScale), c.FromScale, unscaled/math.Pow10(c.FromScale))
+			// Each from the integer its writer's scale gives 6.5.
+			newUnscaled, oldUnscaled := math.Round(6.5*math.Pow10(c.ToScale)), math.Round(6.5*math.Pow10(c.FromScale))
+			add(Dangerous, "A consumer on a fixed schema, as with classes generated from it, can read column %s's values without an error, "+
+				"but %.0f times %s on the previous schema, such as %.*f as %.*f, and %.0f times %s on the new one, such as %.*f as %.*f.",
+				c.Column,
+				factor, larger, c.ToScale, newUnscaled/math.Pow10(c.ToScale), c.FromScale, newUnscaled/math.Pow10(c.FromScale),
+				factor, smaller, c.FromScale, oldUnscaled/math.Pow10(c.FromScale), c.ToScale, oldUnscaled/math.Pow10(c.ToScale))
 		case c.Kind == ColumnRenamed && c.OldReadsNew && c.NewReadsOld:
 			add(Dangerous, "Consumers read column %s as null in new messages, and column %s as null in older ones.", c.Column, c.NewColumn)
 		case c.Kind == TypeChanged && c.Severity == Dangerous && (c.OldReadsNew || c.NewReadsOld):
@@ -165,4 +172,11 @@ func list(words []string) string {
 		return words[0] + " and " + words[1]
 	}
 	return strings.Join(words[:len(words)-1], ", ") + ", and " + words[len(words)-1]
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
