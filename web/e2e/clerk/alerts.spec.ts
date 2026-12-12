@@ -56,7 +56,8 @@ test("a stalled consumer group raises an alert in the console and at a webhook, 
   await openAlerts(page);
   const lag = page.getByRole("spinbutton", { name: "A consumer group falls behind, in minutes" });
   await expect(lag).toHaveValue("10");
-  // The Postgres sources' thresholds, which the cdc suite tunes.
+  // The Postgres sources' thresholds, which the cdc suite tunes, and the
+  // switch of the alert on a table's change.
   const sources = page.getByRole("region", { name: "Postgres sources" });
   await expect(
     sources.getByRole("spinbutton", { name: "A source is behind its database, in minutes" }),
@@ -67,6 +68,10 @@ test("a stalled consumer group raises an alert in the console and at a webhook, 
   await expect(
     sources.getByRole("spinbutton", { name: "A source's slot is filling up, in %" }),
   ).toHaveValue("50");
+  await expect(
+    sources.getByRole("checkbox", { name: "A table's change can break consumers" }),
+  ).toBeChecked();
+  await expect(sources.getByRole("spinbutton")).toHaveCount(3);
   // The Snowflake destinations': one in minutes, one only on or off.
   const destinations = page.getByRole("region", { name: "Snowflake destinations" });
   await expect(

@@ -120,7 +120,7 @@ func TestMembersReadAlertsAndOnlyAdminsChangeThem(t *testing.T) {
 const defaultThresholds = `{"consumerLag":{"enabled":true,"seconds":600},"consumerStuck":{"enabled":true,"seconds":900},` +
 	`"throttling":{"enabled":true,"milliseconds":100},"errors":{"enabled":true,"percent":5},` +
 	`"sourceBehind":{"enabled":true,"seconds":901},"sourceRetainedWAL":{"enabled":true,"gigabytes":20},` +
-	`"sourceSlotFilling":{"enabled":true,"percent":50},` +
+	`"sourceSlotFilling":{"enabled":true,"percent":50},"sourceSchemaChange":{"enabled":true},` +
 	`"destinationBehind":{"enabled":true,"seconds":1801},"destinationStopped":{"enabled":true}}`
 
 func TestAdminsChangeThresholds(t *testing.T) {
@@ -128,7 +128,8 @@ func TestAdminsChangeThresholds(t *testing.T) {
 	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
 	changed := strings.NewReplacer(`"seconds":600`, `"seconds":60`, `"throttling":{"enabled":true`, `"throttling":{"enabled":false`,
 		`"gigabytes":20`, `"gigabytes":2`, `"sourceSlotFilling":{"enabled":true`, `"sourceSlotFilling":{"enabled":false`,
-		`"destinationStopped":{"enabled":true`, `"destinationStopped":{"enabled":false`).Replace(defaultThresholds)
+		`"destinationStopped":{"enabled":true`, `"destinationStopped":{"enabled":false`,
+		`"sourceSchemaChange":{"enabled":true`, `"sourceSchemaChange":{"enabled":false`).Replace(defaultThresholds)
 	status, body := send(t, f.handler, http.MethodPut, "/api/customer/alert-settings", admin, changed)
 	settings := decode[api.AlertSettings](t, body)
 	if status != 200 || settings.Thresholds.ConsumerLag.Seconds != 60 || settings.Thresholds.Throttling.Enabled ||
@@ -149,6 +150,12 @@ func TestAdminsChangeThresholds(t *testing.T) {
 	if settings.Thresholds.DestinationStopped.Enabled || !settings.Defaults.DestinationStopped.Enabled || settings.Defaults.DestinationBehind.Seconds != 1800 {
 		t.Errorf("the destinations' thresholds read back as %+v %+v, defaults %+v %+v", settings.Thresholds.DestinationBehind,
 			settings.Thresholds.DestinationStopped, settings.Defaults.DestinationBehind, settings.Defaults.DestinationStopped)
+	}
+	if stored != nil && stored.Spec.SourceSchemaChange.Enabled {
+		t.Errorf("stored the schema change alert on: %+v", stored.Spec.SourceSchemaChange)
+	}
+	if settings.Thresholds.SourceSchemaChange.Enabled || !settings.Defaults.SourceSchemaChange.Enabled {
+		t.Errorf("the schema change alert reads back as %+v, default %+v", settings.Thresholds.SourceSchemaChange, settings.Defaults.SourceSchemaChange)
 	}
 	if settings.Defaults.SourceRetainedWAL.Gigabytes != 20 || settings.Thresholds.SourceRetainedWAL.Gigabytes != 2 {
 		t.Errorf("the sources' thresholds read back as %+v, defaults %+v", settings.Thresholds.SourceRetainedWAL, settings.Defaults.SourceRetainedWAL)

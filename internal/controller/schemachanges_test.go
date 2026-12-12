@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -523,5 +524,151 @@ func TestSchemaChangesKeepWithinTheirBudget(t *testing.T) {
 	if size > maxSchemaChangeBytes || orders.SchemaChanges[len(orders.SchemaChanges)-1].Version != 2 || got.Status.Tables[1].SchemaChanges[0].Version == 1 {
 		t.Errorf("the kept changes' messages take %d bytes, budget %d; orders' newest is version %d, Order Lines' oldest %d",
 			size, maxSchemaChangeBytes, orders.SchemaChanges[len(orders.SchemaChanges)-1].Version, got.Status.Tables[1].SchemaChanges[0].Version)
+	}
+}
+
+// The schema changes that can break consumers are counted per table and
+// severity, for the customer's alert; a table's go with its changes, and a
+// deleted source's with it.
+func TestSchemaChangesAreCountedForTheAlert(t *testing.T) {
+	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
+	count := func(table, severity string) float64 {
+		t.Helper()
+		gauge, err := schemaChangesUnacknowledged.GetMetricWithLabelValues("acme", "app", table, severity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer schemaChangesUnacknowledged.DeleteLabelValues("acme", "app", table, severity)
+		return testutil.ToFloat64(gauge)
+	}
+	registry := &fakeRegistry{}
+	registry.registerRow(`,{"name":"qty","type":"int"},{"name":"note","type":"string"}`)
+	registry.registerKey("")
+	r, c, _, now := streamingWithSchemas(t, registry)
+	reconcileSource(t, r)
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 0 {
+		t.Errorf("%d series before any change, want none", n)
+	}
+
+	registry.registerRow(`,{"name":"qty","type":"long"},{"name":"note","type":"string"}`)
+	registry.registerRow(`,{"name":"qty","type":"long"},{"name":"note","type":["null","string"],"default":null}`)
+	registry.registerKey(`,{"name":"code","type":"string"}`)
+	lookAgain(t, r, now)
+	if breaking, dangerous, caution := count("public.orders", "Breaking"), count("public.orders", "Dangerous"), count("public.orders", "Caution"); breaking != 1 || dangerous != 1 || caution != 1 {
+		t.Errorf("counts = breaking %v, dangerous %v, caution %v; want 1 each", breaking, dangerous, caution)
+	}
+
+	// The table leaves the source, and its count with it.
+	registry.registerRow(`,{"name":"qty","type":"string"},{"name":"note","type":["null","string"],"default":null}`)
+	lookAgain(t, r, now)
+	source := getSource(t, c)
+	source.Spec.Tables = source.Spec.Tables[1:]
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSource(t, r)
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 0 {
+		t.Errorf("%d series once the table left, want none", n)
+	}
+
+	recordSchemaChanges(source, []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{{Severity: "Breaking"}}}})
+	forgetSourceMetrics(source)
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 0 {
+		t.Errorf("%d series of a deleted source are left", n)
+	}
+}
+
+// A deleted source's tables stop alerting at once, though the source waits
+// for its slot to be dropped, as when its database is gone.
+func TestDeletedSourceStopsCountingItsSchemaChanges(t *testing.T) {
+	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
+	source := deletedSource(handedOver())
+	source.Status.Tables = []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{{Severity: "Breaking"}}}}
+	recordSchemaChanges(source, source.Status.Tables)
+	slots := &fakeSlots{dropErr: errors.New("Changeport cannot reach db:5432: i/o timeout.")}
+	r, _ := newSourceReconciler(t, slots, source, sourcesSecret())
+	reconcileSource(t, r)
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 0 {
+		t.Errorf("%d series of a source being deleted, want none", n)
+	}
+}
+
+// A table removed from a source that isn't streaming stays in its status
+// until it streams again, but no longer alerts.
+func TestSchemaChangesCountOnlyTheSourcesTables(t *testing.T) {
+	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
+	source := newSource()
+	source.Spec.Tables = []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}}
+	breaking := []v1alpha1.SchemaChange{{Severity: "Breaking"}}
+	recordSchemaChanges(source, []v1alpha1.TableStatus{
+		{Schema: "public", Name: "orders", SchemaChanges: breaking},
+		{Schema: "public", Name: "lines", SchemaChanges: breaking},
+	})
+	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 1 {
+		t.Errorf("%d series, want only orders'", n)
+	}
+	if got := testutil.ToFloat64(schemaChangesUnacknowledged.WithLabelValues("acme", "app", "public.orders", "Breaking")); got != 1 {
+		t.Errorf("orders' count = %v, want 1", got)
+	}
+}
+
+// A table keeps its changes that break consumers over newer cautious ones,
+// so that they keep alerting.
+func TestSchemaChangesKeepTheOnesThatBreakConsumers(t *testing.T) {
+	registry := &fakeRegistry{}
+	for range 10 {
+		registry.registerRow(`,{"name":"qty","type":"int"}`)
+	}
+	r, c, _, now := streamingWithSchemas(t, registry)
+	reconcileSource(t, r)
+	source := getSource(t, c)
+	for version := range 10 {
+		severity := "Caution"
+		if version == 0 {
+			severity = "Breaking"
+		}
+		source.Status.Tables[0].SchemaChanges = append(source.Status.Tables[0].SchemaChanges, v1alpha1.SchemaChange{
+			At: metav1.NewTime(testNow.Add(time.Duration(version) * time.Second)), Part: v1alpha1.SchemaPartValue, Version: version + 1,
+			Severity: severity, Message: "m", Columns: []v1alpha1.ColumnChange{{Column: "c", Kind: "TypeChanged", Severity: severity}},
+		})
+	}
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+
+	registry.registerRow(`,{"name":"qty","type":"long"}`)
+	lookAgain(t, r, now)
+	var versions []int
+	for _, change := range ordersTable(t, c).SchemaChanges {
+		versions = append(versions, change.Version)
+	}
+	if want := []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11}; !slices.Equal(versions, want) {
+		t.Errorf("kept versions %v, want %v: the breaking first one, not the oldest cautious one", versions, want)
+	}
+}
+
+// Past the budget, a source drops its cautious changes before older ones
+// that break consumers.
+func TestSchemaChangesKeepTheOnesThatBreakConsumersWithinTheirBudget(t *testing.T) {
+	big := strings.Repeat("m", 20<<10)
+	status := &v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{{Name: "orders"}, {Name: "lines"}}}
+	for i := range status.Tables {
+		for version := range maxSchemaChanges {
+			severity := "Caution"
+			if i == 1 && version < 2 {
+				severity = "Dangerous"
+			}
+			status.Tables[i].SchemaChanges = append(status.Tables[i].SchemaChanges, v1alpha1.SchemaChange{
+				At: metav1.NewTime(testNow.Add(time.Duration(version) * time.Second)), Version: version + 1, Severity: severity, Message: big,
+			})
+		}
+	}
+	keepWithinBudget(status)
+	lines := status.Tables[1].SchemaChanges
+	if len(lines) < 2 || lines[0].Version != 1 || lines[1].Version != 2 {
+		t.Errorf("lines keeps %d changes from version %d; want its two dangerous ones, versions 1 and 2, kept", len(lines), lines[0].Version)
+	}
+	if orders := status.Tables[0].SchemaChanges; len(orders) >= maxSchemaChanges {
+		t.Errorf("orders keeps all %d of its cautious changes past the budget", len(orders))
 	}
 }

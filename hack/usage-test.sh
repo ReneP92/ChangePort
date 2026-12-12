@@ -77,8 +77,8 @@ metrics_port_forward
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
   -run 'TestUsageAgainstVictoriaMetrics|TestControllerCountsAgainstVictoriaMetrics|TestFleetAgainstVictoriaMetrics|TestDeliveredAgainstVictoriaMetrics' ./internal/metrics/ ||
   die "the console's queries got the imported series wrong"
-log "The Snowflake destinations' alerting rules on series imported into the metrics store"
+log "The Snowflake destinations' and the schema change alerting rules on series imported into the metrics store"
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
-  -run 'TestSnowflakeRulesAgainstVictoriaMetrics' ./internal/alerts/ ||
-  die "the Snowflake destinations' rules got the imported series wrong"
+  -run 'TestSnowflakeRulesAgainstVictoriaMetrics|TestSourceSchemaChangeRuleAgainstVictoriaMetrics' ./internal/alerts/ ||
+  die "the Snowflake destinations' or the schema change rules got the imported series wrong"
 log "Usage test passed for customer $customer: each byte counted once, of $replicas copies"

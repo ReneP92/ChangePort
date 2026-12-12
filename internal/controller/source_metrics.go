@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
@@ -39,6 +41,13 @@ var (
 		Name: "changeport_source_phase",
 		Help: "1 for a source's phase, 0 for the other phases.",
 	}, []string{"tenant", "source", "phase"})
+	// schemaChangesUnacknowledged counts the schema changes each table
+	// keeps that can hurt its topic's consumers, by severity: Caution,
+	// Breaking or Dangerous.
+	schemaChangesUnacknowledged = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "changeport_source_schema_changes_unacknowledged",
+		Help: "The schema changes a Postgres source's table keeps that can hurt its topic's consumers, by severity.",
+	}, []string{"tenant", "source", "table", "severity"})
 )
 
 // phases are the phases changeport_source_phase reports.
@@ -48,7 +57,7 @@ var phases = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(retainedWAL, safeWAL, slotLost, slotChecked, sourcePhase)
+	metrics.Registry.MustRegister(retainedWAL, safeWAL, slotLost, slotChecked, sourcePhase, schemaChangesUnacknowledged)
 }
 
 func tenantOf(source *v1alpha1.PostgresSource) string {
@@ -90,6 +99,57 @@ func recordPhase(source *v1alpha1.PostgresSource, phase string) {
 	}
 }
 
+// recordSchemaChanges counts the schema changes its tables keep, for each
+// table of its spec and severity that has any. A table removed from the
+// spec stays in the status until the source streams again, without counting.
+// Each count is set once and only gone series are deleted, so a scrape never
+// sees a count missing or part done.
+func recordSchemaChanges(source *v1alpha1.PostgresSource, tables []v1alpha1.TableStatus) {
+	tenant := tenantOf(source)
+	counts := map[[2]string]float64{}
+	for _, table := range tables {
+		if !slices.ContainsFunc(source.Spec.Tables, func(t v1alpha1.PostgresTable) bool { return t.Schema == table.Schema && t.Name == table.Name }) {
+			continue
+		}
+		name := cdc.Table{Schema: table.Schema, Name: table.Name}.String()
+		for _, change := range table.SchemaChanges {
+			counts[[2]string{name, change.Severity}]++
+		}
+	}
+	for key, n := range counts {
+		schemaChangesUnacknowledged.WithLabelValues(tenant, source.Name, key[0], key[1]).Set(n)
+	}
+	for _, labels := range seriesOf(schemaChangesUnacknowledged, tenant, source.Name) {
+		if _, ok := counts[[2]string{labels["table"], labels["severity"]}]; !ok {
+			schemaChangesUnacknowledged.Delete(labels)
+		}
+	}
+}
+
+// seriesOf returns the labels of a source's series of a gauge.
+func seriesOf(gauge *prometheus.GaugeVec, tenant, source string) []prometheus.Labels {
+	metrics := make(chan prometheus.Metric)
+	go func() {
+		gauge.Collect(metrics)
+		close(metrics)
+	}()
+	var series []prometheus.Labels
+	for metric := range metrics {
+		var m dto.Metric
+		if err := metric.Write(&m); err != nil {
+			continue
+		}
+		labels := prometheus.Labels{}
+		for _, pair := range m.GetLabel() {
+			labels[pair.GetName()] = pair.GetValue()
+		}
+		if labels["tenant"] == tenant && labels["source"] == source {
+			series = append(series, labels)
+		}
+	}
+	return series
+}
+
 // forgetSourceMetrics removes a deleted source's series.
 func forgetSourceMetrics(source *v1alpha1.PostgresSource) {
 	tenant := tenantOf(source)
@@ -97,4 +157,5 @@ func forgetSourceMetrics(source *v1alpha1.PostgresSource) {
 		gauge.DeleteLabelValues(tenant, source.Name)
 	}
 	sourcePhase.DeletePartialMatch(prometheus.Labels{"tenant": tenant, "source": source.Name})
+	schemaChangesUnacknowledged.DeletePartialMatch(prometheus.Labels{"tenant": tenant, "source": source.Name})
 }

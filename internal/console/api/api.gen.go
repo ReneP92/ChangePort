@@ -1027,10 +1027,13 @@ type AlertThresholds struct {
 	DestinationBehind SecondsThreshold `json:"destinationBehind"`
 
 	// DestinationStopped An alert that is only on or off
-	DestinationStopped SwitchThreshold       `json:"destinationStopped"`
-	Errors             PercentThreshold      `json:"errors"`
-	SourceBehind       SecondsThreshold      `json:"sourceBehind"`
-	SourceRetainedWAL  GigabytesThreshold    `json:"sourceRetainedWAL"`
+	DestinationStopped SwitchThreshold    `json:"destinationStopped"`
+	Errors             PercentThreshold   `json:"errors"`
+	SourceBehind       SecondsThreshold   `json:"sourceBehind"`
+	SourceRetainedWAL  GigabytesThreshold `json:"sourceRetainedWAL"`
+
+	// SourceSchemaChange An alert that is only on or off
+	SourceSchemaChange SwitchThreshold       `json:"sourceSchemaChange"`
 	SourceSlotFilling  PercentThreshold      `json:"sourceSlotFilling"`
 	Throttling         MillisecondsThreshold `json:"throttling"`
 }

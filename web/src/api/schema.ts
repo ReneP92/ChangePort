@@ -1765,6 +1765,7 @@ export interface components {
             sourceBehind: components["schemas"]["SecondsThreshold"];
             sourceRetainedWAL: components["schemas"]["GigabytesThreshold"];
             sourceSlotFilling: components["schemas"]["PercentThreshold"];
+            sourceSchemaChange: components["schemas"]["SwitchThreshold"];
             destinationBehind: components["schemas"]["SecondsThreshold"];
             destinationStopped: components["schemas"]["SwitchThreshold"];
         };

@@ -186,6 +186,26 @@ groups:
           summary: "The replication slot of deleted Postgres source {{ $labels.source }} of {{ $labels.tenant }} is not dropped"
           description: "The source was deleted 30 minutes ago or more, and its slot still keeps WAL in the customer's database."
           runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-replication-slot-left-behind
+      # Tables of the source changed in a way that makes consumers of their
+      # topics fail or read wrong values (docs/cdc.md, Schema changes). One
+      # alert per source, counting its tables, as customers' notifications
+      # are grouped by source and worded from what their alerts share. Only
+      # on or off.
+      - alert: PostgresSourceSchemaChangeBreaking
+        expr: >-
+          count by (tenant, cluster, env, source) (
+            sum by (tenant, cluster, env, source, table) (
+              changeport_source_schema_changes_unacknowledged{severity=~"Breaking|Dangerous"}
+            ) > 0
+          )
+          and on (tenant) (max by (tenant) (changeport_alert_threshold{alert="PostgresSourceSchemaChangeBreaking"}))
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: "{{ if eq $value 1.0 }}A table{{ else }}{{ $value }} tables{{ end }} of Postgres source {{ $labels.source }} changed in a way that breaks consumers"
+          description: "A change to the columns or key of the source's tables can make consumers of their topics fail, or read wrong values. Each topic's page in the console says what changed, under Changes."
+          docs: alerts.html#a-tables-change-can-break-consumers
       # A source paused for a day keeps a day of WAL.
       - alert: PostgresSourcePausedLong
         expr: changeport_source_phase{phase="Stopped"} == 1
