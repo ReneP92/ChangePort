@@ -1,0 +1,1 @@
+{"type":"record","name":"Key","namespace":"upgrade_5517.public.upgrade_1wy19s","fields":[{"name":"bigint","type":"long"},{"name":"uuid","type":{"type":"string","connect.version":1,"connect.name":"io.debezium.data.Uuid"}},{"name":"text","type":"string"}],"connect.name":"upgrade_5517.public.upgrade_1wy19s.Key"}

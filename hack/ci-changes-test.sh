@@ -34,7 +34,7 @@ expect "docs/PROJECT_PLAN.md" ""
 expect "docs/runbook.md" go
 expect "docs/metrics-labels.md" go
 expect "images/kafka/Dockerfile" kafka_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
-expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
+expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations
 expect "internal/console/messages.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "deploy/base/alerting/rules/postgres-sources.yaml" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/cdc-test.sh" e2e_cdc
@@ -72,10 +72,15 @@ expect "hack/ui-e2e.sh" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts co
 expect "hack/ci-changes-test.sh" ""
 # The infrastructure of CI runs every job but those using credits, which
 # the weekly run covers (ci.yml).
-expect "hack/ci-changes.sh" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console kafka_image connect_image images
-expect ".github/workflows/ci.yml" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console kafka_image connect_image images
-expect "justfile" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console kafka_image connect_image images
-expect "hack/lib.sh" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console kafka_image connect_image images
+expect "hack/ci-changes.sh" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_debezium console kafka_image connect_image images
+expect ".github/workflows/ci.yml" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_debezium console kafka_image connect_image images
+expect "justfile" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_debezium console kafka_image connect_image images
+expect "hack/lib.sh" go terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_debezium console kafka_image connect_image images
+expect "hack/debezium-upgrade-test.sh" e2e_debezium
+expect "cmd/debeziumschemas/main.go" go e2e_debezium
+expect "internal/cdc/schemachange/debezium.go" go e2e_debezium
+expect "internal/cdc/schemachange/testdata/debezium/key.avsc" go e2e_debezium
+expect "internal/cdc/schemachange/schemachange.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console images console_destinations
 
 # Every script a suite of hack/e2e.sh runs marks that suite, so that a
 # script one more suite comes to run is not left to the suites it ran in.
@@ -86,7 +91,7 @@ scripts() {
   awk -v start="$1" -v end="$2" '$0 ~ start { on = 1 } on { print } on && $0 ~ end { exit }' "$e2e" |
     { grep -o 'hack/[a-z-]*\.sh' || true; } | sort -u
 }
-for suite in core cdc failover destinations chaos alerts; do
+for suite in core cdc failover destinations chaos alerts debezium; do
   if [[ $suite == core ]]; then
     ran=$(scripts '^core_suite' '^}')
   else
@@ -117,9 +122,10 @@ suites() {
 suites "hack/load.sh" '["failover","chaos"]'
 suites "internal/agent/markers.go" '["core","cdc","failover","chaos","alerts"]'
 suites "site/index.html" '[]'
+suites "images/connect/Dockerfile" '["core","cdc","failover","chaos","alerts","destinations","debezium"]'
 suites "internal/sink/engine.go" '["core","cdc","failover","chaos","alerts","destinations"]'
 
-every=$(printf '%s\n' go snowflake terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations kafka_image connect_image images | sort | xargs)
+every=$(printf '%s\n' go snowflake terraform web site e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations kafka_image connect_image images | sort | xargs)
 all=$("$changes" --all 2>/dev/null | awk -F= '$2 == "true" { print $1 }' | sort | xargs)
 [[ $all == "$every" ]] || {
   printf -- '--all runs [%s], not every job [%s]\n' "$all" "$every" >&2
@@ -150,8 +156,16 @@ got=$(pushed hack/ci-changes-test.sh "$base")
 }
 base=$(git -C "$scratch" rev-parse HEAD)
 got=$(pushed internal/sink/engine.go "$base")
-[[ $got == "$every" ]] || {
-  printf -- '--all after a push of internal/sink/engine.go runs [%s], not every job [%s]\n' "$got" "$every" >&2
+want=$(tr ' ' '\n' <<<"$every" | grep -vx e2e_debezium | xargs)
+[[ $got == "$want" ]] || {
+  printf -- '--all after a push of internal/sink/engine.go runs [%s], not [%s]\n' "$got" "$want" >&2
+  failed=1
+}
+base=$(git -C "$scratch" rev-parse HEAD)
+got=$(pushed images/connect/Dockerfile "$base")
+want=$(tr ' ' '\n' <<<"$every" | grep -vx snowflake | xargs)
+[[ $got == "$want" ]] || {
+  printf -- '--all after a push of images/connect/Dockerfile runs [%s], not [%s]\n' "$got" "$want" >&2
   failed=1
 }
 got=$(pushed site/index.html 0000000000000000000000000000000000000000)

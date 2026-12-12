@@ -344,7 +344,9 @@ than blocking them (#262).
     prefix's dashes as underscores), and to Debezium's own
     `io.debezium.connector.postgresql.Source` and `event.block`, which every
     table shares. Each reference pins a version, so a new version of the row
-    record makes a new envelope version too.
+    record makes a new envelope version too. Only a new Connect image
+    changes Debezium's records, for every source at once; the runbook's
+    [Upgrading Debezium](runbook.md#upgrading-debezium) checks it first.
   - `<topic>-key` holds the key's record inline.
 - **Catalog timing:** Debezium reads a table's columns from the catalog when
   it handles a change, not when the change was made. When `ALTER`s follow
@@ -824,6 +826,18 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
 - The four tests evaluate the alerting rules against VictoriaMetrics for
   their source (`internal/alerts`), whose unit tests also check every
   rule's runbook section and metrics.
+- **`hack/debezium-upgrade-test.sh`** (`just debezium-upgrade-test`), in a
+  suite of its own (`debezium`), which CI runs for changes to the Connect
+  image or the check, builds the image at a base commit (`origin/main`, or
+  the commit before in CI) on the working tree's Strimzi Kafka image,
+  streams a source of the demo customer on it, and rolls the Connect workers
+  onto the working tree's image. Its table has a column of each common
+  Postgres type and a key of three. The schemas each image wrote a row with,
+  read by the ids in the row's own bytes, must stay compatible both ways and
+  mean the same: the envelope, Debezium's `Source` and `event.block`
+  records, the row's columns as the source controller rates them, and the
+  key, which must not change at all (`schemachange.CompareUpgrade`). What
+  changed is printed in plain words for customers.
 - **The console's tests** (`internal/console`) cover each route of the API
   and the guardrails, and run the console's Kubernetes calls against a real
   API server (envtest) as its service account, with its ClusterRole and its

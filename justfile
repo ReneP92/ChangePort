@@ -274,6 +274,11 @@ snowflake-exactly-once-test customer="demo":
 cdc-alerts-test customer="demo":
     hack/cdc-alerts-test.sh {{customer}}
 
+# Check that this Connect image's Debezium writes schemas consumers of the one at base read, and the other way round (docs/runbook.md, Upgrading Debezium)
+[group('Local development (kind + Strimzi)')]
+debezium-upgrade-test customer="demo" base="origin/main":
+    hack/debezium-upgrade-test.sh {{customer}} {{base}}
+
 # Change a Postgres CDC source's table until its schema change alert fires, then acknowledge the changes as the console does
 [group('Local development (kind + Strimzi)')]
 cdc-schema-test customer="demo":

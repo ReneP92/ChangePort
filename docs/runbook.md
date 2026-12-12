@@ -24,6 +24,7 @@ it and runs in the namespace `customer-c-7f3k2q`, with brokers
 - [Rotating a customer's password](#rotating-a-customers-password)
 - [Upgrading Strimzi](#upgrading-strimzi)
 - [Upgrading Kafka](#upgrading-kafka)
+- [Upgrading Debezium](#upgrading-debezium)
 - [Email](#email)
 - [Alerting](#alerting)
 - [Partitions are not in sync](#partitions-are-not-in-sync)
@@ -904,6 +905,51 @@ The metadata version can never go back down, so upgrade in two steps:
 2. **The metadata version**, once the new version has run for a while:
    change `MetadataVersion`, test, merge and deploy the same way. From now
    on the clusters cannot go back to the earlier version.
+
+## Upgrading Debezium
+
+`images/connect/Dockerfile` pins Debezium's Postgres connector
+(`DEBEZIUM_VERSION`) and Apicurio's converter (`APICURIO_VERSION`), each
+archive by its SHA-256. Every source topic's envelope refers to Debezium's
+own records, `io.debezium.connector.postgresql.Source` and `event.block`,
+one registry subject each per customer ([cdc.md](cdc.md#schema-changes)).
+Only a new Connect image changes them, and then for every source of every
+customer at once. The registry's compatibility stays `NONE`, so nothing
+stops a change customers' consumers can't read but the check below.
+
+1. **Read the release notes** of each Debezium version since the current
+   one: changes to the `source` block, to the connector options the
+   template sets (`internal/provisioning/templates`), and the Kafka version
+   the release is built against, which must be the one Strimzi runs here
+   (the Dockerfile's comment says which; see
+   [Upgrading Kafka](#upgrading-kafka)).
+2. **Change the pins:** the version, and the SHA-256 of the archive. Maven
+   Central publishes its SHA-1 only: download the archive, check its SHA-1,
+   and take its SHA-256 with `shasum -a 256`. Then `just connect-image
+   connect-image-test`.
+3. **Run the check:** `just dev-up debezium-upgrade-test`. It builds the
+   Connect image of `origin/main` on the new Strimzi Kafka image, so that
+   only Debezium and Apicurio differ, streams a source of the demo customer
+   on it, rolls the Connect workers onto the new image, and streams on. The
+   source's table has a column of each common Postgres type. It fails
+   unless the schemas each image wrote a row with stay compatible both ways
+   and mean the same: the envelope and Debezium's records, each column's
+   type as Debezium maps it, and the key, which must not change at all, as
+   a new key moves every row to another partition. It prints what changed
+   in plain words, such as a field the `source` block gains. CI runs it for
+   every change to `images/connect`.
+   If it fails, don't upgrade: find what changed in the release notes, and
+   wait for a release that keeps it compatible, or ask Debezium.
+4. **Tell customers** what it printed, before the rollout: email it to the
+   admins of every customer with a Postgres source. A field added to the
+   `source` block needs nothing from them, but apps that check fields
+   strictly see it.
+5. **Merge and deploy.** The image workflow publishes the new Connect image
+   and proposes it for EKS; merge that too, then apply to dev, then prod.
+   The provisioner gives every customer the new image, and Strimzi restarts
+   each customer's one Connect worker, pausing its sources for a minute or
+   two; they resume from their offsets, missing and repeating nothing. Watch
+   each source return to Streaming.
 
 ## A Postgres source fails
 

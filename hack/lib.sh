@@ -322,6 +322,28 @@ keep_source_diagnostics() {
   log "Kept source $source and its Connect worker's logs in diagnostics/$source"
 }
 
+# Deletes the registry's subjects of a Postgres source's topics, which the
+# registry keeps after the source goes. Only the Connect worker reaches the
+# registry, and deleting a customer's last source removes both, so this
+# comes first; the source is paused, or its heartbeats would register their
+# subjects again. A topic's subjects refer to its row records' and go first.
+# Usage: delete_source_subjects <namespace> <source>
+delete_source_subjects() {
+  local namespace=$1 source=$2 subjects subject left
+  kubectl -n "$namespace" patch postgressource "$source" --type merge -p '{"spec":{"state":"Stopped"}}' >/dev/null 2>&1 &&
+    kubectl -n "$namespace" wait "postgressource/$source" --for=jsonpath='{.status.phase}'=Stopped --timeout=3m >/dev/null 2>&1
+  registry_of() {
+    kubectl -n "$namespace" exec changeport-connect-connect-0 -- curl -sf "http://changeport-registry:8080/apis/ccompat/v7$1" "${@:2}" 2>/dev/null
+  }
+  subjects=$(registry_of /subjects | jq -r '.[]' 2>/dev/null | grep -E "(^|[.])(${source}|${source//-/_})[.-]") || return 0
+  for subject in $(grep -E -- '-(key|value)$' <<<"$subjects") $(grep -v -E -- '-(key|value)$' <<<"$subjects"); do
+    registry_of "/subjects/$subject" -X DELETE >/dev/null || true
+    registry_of "/subjects/$subject?permanent=true" -X DELETE >/dev/null || true
+  done
+  left=$(registry_of /subjects | jq -r '.[]' 2>/dev/null | grep -E "(^|[.])(${source}|${source//-/_})[.-]") || return 0
+  log "The registry keeps source $source's subjects:"$'\n'"$left"
+}
+
 # Downloads every upstream file pinned in deploy/upstream-files.txt.
 fetch_upstream_files() {
   local sha path url

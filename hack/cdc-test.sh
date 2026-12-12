@@ -88,6 +88,7 @@ cleanup() {
   # A failure keeps what the source said before it goes.
   # shellcheck disable=SC2181 # the exit status of the script, on EXIT
   (($? == 0)) || keep_source_diagnostics "$namespace" "$source_name"
+  delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "$all_tables" | pg >/dev/null 2>&1 || true
   pg -c "DROP TABLE IF EXISTS $invoices" >/dev/null 2>&1 || true
@@ -97,13 +98,6 @@ cleanup() {
   # customer's user may delete them as soon as Strimzi lifts the source's
   # deny rule. Its signals, notifications and heartbeats go with it.
   delete_source_topics "$source_name.public.customers" "$source_name.public.orders" "$source_name.public.$invoices"
-  # The schemas of the source's topics, which the registry keeps. Only the
-  # Connect worker reaches the registry.
-  local subject
-  for subject in $(registry /subjects | tr -d '[]"' | tr ',' '\n' | grep -E "(^|[.])(${source_name}|${source_name//-/_})[.-]"); do
-    registry "/subjects/$subject" -X DELETE >/dev/null || true
-    registry "/subjects/$subject?permanent=true" -X DELETE >/dev/null || true
-  done
   rm -rf "$work"
 }
 trap cleanup EXIT
