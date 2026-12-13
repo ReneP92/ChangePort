@@ -616,6 +616,42 @@ types alone are the same. Where Snowflake cannot hold a value exactly:
   source's topics for the customers who read them; a customer who needs
   exact months asks.
 
+### Plain Avro
+
+Producers of the customer's own write Avro's own types, without Debezium's
+semantic types (custom sources, designed in #286). A schema of Debezium's
+(`io.debezium.*`) keeps the mapping above, and one it does not know stops
+the table; any other lands by its Avro type and logical type (#282),
+Kafka Connect's (`org.apache.kafka.connect.data.*`) included, as a producer
+the customer runs on Kafka Connect writes them. `TestPlainAvroTypesMapExactly` and
+`TestPlainAvroTypesLandExactly` write each type as the sink reads it, the
+second into the test account, and read it back:
+
+| Avro | Snowflake |
+|---|---|
+| `int` with `date` | `DATE` |
+| `int` with `time-millis`, `long` with `time-micros` | `TIME(6)`: milliseconds land as microseconds, as Debezium's times do |
+| `long` with `timestamp-millis` or `timestamp-micros` | `TIMESTAMP_TZ(6)`, in UTC, which Avro's timestamps count from |
+| `long` with `local-timestamp-millis` or `local-timestamp-micros` | `TIMESTAMP_NTZ(6)`; the sink runs in UTC, as hamba/avro reads a local timestamp through the process's zone |
+| `bytes` or `fixed` with `decimal(p,s)` | `NUMBER(p,s)`, by Avro's own precision; above 38 digits, `TEXT` |
+| `string`, and `string` with `uuid` | `TEXT` |
+| `enum` | `TEXT`, the symbol |
+| `fixed` | `BINARY` |
+| `map`, and a `record` | `VARIANT`, a JSON object: each value as its own column would land it, arrays and objects nested, and a record that holds itself as deep as the value goes |
+| `int`, `long`, `float`, `double`, `boolean`, `bytes`, `array` | as for Postgres above |
+
+- **An optional field,** a union of `null` and one type, lands as that type.
+  A union of several types has no one column to land in: it stops the
+  table, naming them.
+- **Kafka Connect's `Decimal`** without `connect.decimal.precision` lands as
+  `NUMBER(38,s)`, as Debezium's `money` does, whatever its Avro precision.
+- **A record's value without one of its fields,** which its schema does not
+  allow, stops the table rather than landing the field as null.
+- **`NaN` and infinities** in a map or a record land as the text `"NaN"`,
+  `"inf"` or `"-inf"`, as in an array.
+- **Years before 1 or after 9999,** and a `fixed` with `duration`, stop the
+  table, as above.
+
 ## Cost
 
 Snowflake bills a warehouse by the second while it runs, at least a minute

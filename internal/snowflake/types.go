@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -57,19 +58,20 @@ type Column struct {
 	Load string
 	// text writes a value as Load reads it; it never sees a null.
 	text func(any) (string, error)
-	// schema is the column's Avro schema, without its null branch.
-	schema avro.Schema
+	// field is the field's Avro schema, as it was declared.
+	field avro.Schema
 }
 
 // ColumnFor returns how a column of a source's table lands, from its name
-// in Postgres and its field's schema in the table's Debezium value schema.
+// and its field's schema: Debezium's, with its semantic types, or plain
+// Avro's, as producers of the customer's own write it.
 func ColumnFor(postgres string, schema avro.Schema) (Column, error) {
 	column, err := mapping(nonNull(schema))
 	if err != nil {
 		return Column{}, fmt.Errorf("column %s: %w", postgres, err)
 	}
 	column.Name = WarehouseName(postgres)
-	column.schema = nonNull(schema)
+	column.field = schema
 	return column, nil
 }
 
@@ -77,7 +79,7 @@ func ColumnFor(postgres string, schema avro.Schema) (Column, error) {
 // for a null. Value is as hamba/avro decodes it into an any, with a union's
 // branch wrapped in a map of the branch's name or not.
 func (c Column) Text(value any) (*string, error) {
-	value = unwrap(c.schema, value)
+	value = unwrap(c.field, value)
 	if value == nil {
 		return nil, nil
 	}
@@ -130,23 +132,25 @@ func nonNull(schema avro.Schema) avro.Schema {
 	return schema
 }
 
-// unwrap returns a value without the map hamba/avro wraps a union's branch
-// in, such as {"int": 7}.
-func unwrap(schema avro.Schema, value any) any {
+// unwrap returns a value of a field without the map hamba/avro wraps some
+// of a union's branches in, such as {"long.local-timestamp-micros": t}. A
+// field that is no union is never wrapped, whatever its value's keys.
+func unwrap(field avro.Schema, value any) any {
+	if _, ok := field.(*avro.UnionSchema); !ok {
+		return value
+	}
 	wrapped, ok := value.(map[string]any)
 	if !ok || len(wrapped) != 1 {
 		return value
 	}
-	for name, inner := range wrapped {
-		if name == branchName(schema) {
-			return inner
-		}
+	if inner, ok := wrapped[branchName(nonNull(field))]; ok {
+		return inner
 	}
 	return value
 }
 
 // branchName is the name hamba/avro wraps a union's branch in: a named
-// type's full name, else its type.
+// type's full name, else its type and any logical type, as long.date.
 func branchName(schema avro.Schema) string {
 	if ref, ok := schema.(*avro.RefSchema); ok {
 		schema = ref.Schema()
@@ -154,8 +158,17 @@ func branchName(schema avro.Schema) string {
 	if named, ok := schema.(avro.NamedSchema); ok {
 		return named.FullName()
 	}
-	return string(schema.Type())
+	name := string(schema.Type())
+	if logical, ok := schema.(avro.LogicalTypeSchema); ok && logical.Logical() != nil {
+		name += "." + string(logical.Logical().Type())
+	}
+	return name
 }
+
+// debeziumType says whether a semantic type is Debezium's own, which lands
+// only as the mapping knows it. Others, Kafka Connect's among them, land by
+// their Avro types.
+func debeziumType(semantic string) bool { return strings.HasPrefix(semantic, "io.debezium.") }
 
 // semanticType is a schema's connect.name, or a record's name.
 func semanticType(schema avro.Schema) string {
@@ -178,6 +191,12 @@ func mapping(schema avro.Schema) (Column, error) {
 			return decimalColumn(s, decimal), nil
 		}
 		return primitiveColumn(s, semantic)
+	case *avro.FixedSchema:
+		return fixedColumn(s)
+	case *avro.EnumSchema:
+		return Column{Type: "TEXT", Load: "%s", text: stringText}, nil
+	case *avro.MapSchema:
+		return variantColumn(s)
 	case *avro.RecordSchema:
 		switch semantic {
 		case debeziumVariableScaleDecimal:
@@ -197,6 +216,9 @@ func mapping(schema avro.Schema) (Column, error) {
 			// Snowflake's geographies are all WGS 84.
 			return Column{Type: "GEOGRAPHY", Load: "TO_GEOGRAPHY(%s)", text: func(value any) (string, error) { return geometryText(value, false) }}, nil
 		}
+		if !debeziumType(semantic) {
+			return variantColumn(s)
+		}
 	case *avro.ArraySchema:
 		elements := nonNull(s.Items())
 		if _, err := jsonValue(elements, nil); err != nil {
@@ -209,7 +231,7 @@ func mapping(schema avro.Schema) (Column, error) {
 			}
 			array := make([]any, len(items))
 			for i, item := range items {
-				converted, err := jsonValue(elements, unwrap(elements, item))
+				converted, err := jsonValue(elements, unwrap(s.Items(), item))
 				if err != nil {
 					return "", err
 				}
@@ -222,19 +244,30 @@ func mapping(schema avro.Schema) (Column, error) {
 }
 
 func describe(schema avro.Schema) string {
+	if union, ok := schema.(*avro.UnionSchema); ok {
+		var branches []string
+		for _, branch := range union.Types() {
+			if branch.Type() != avro.Null {
+				branches = append(branches, describe(branch))
+			}
+		}
+		return "a union of " + strings.Join(branches, " and ")
+	}
 	if semantic := semanticType(schema); semantic != "" {
 		return semantic
 	}
 	return string(schema.Type())
 }
 
-func decimalColumn(schema *avro.PrimitiveSchema, decimal *avro.DecimalLogicalSchema) Column {
+func decimalColumn(schema avro.Schema, decimal *avro.DecimalLogicalSchema) Column {
 	scale := decimal.Scale()
 	// Debezium says a numeric's precision in connect.parameters; money,
-	// which has none, holds at most 19 digits.
+	// which has none, holds at most 19 digits. A plain decimal says its own.
 	precision := maxPrecision
 	if p, err := strconv.Atoi(parameter(schema, connectDecimalPrecision)); err == nil {
 		precision = p
+	} else if semanticType(schema) != connectDecimal {
+		precision = decimal.Precision()
 	}
 	text := func(value any) (string, error) {
 		rat, ok := value.(*big.Rat)
@@ -314,6 +347,19 @@ func primitiveColumn(schema *avro.PrimitiveSchema, semantic string) (Column, err
 		case debeziumNanoTimestamp:
 			return timestampColumn(9, time.Nanosecond), nil
 		}
+		if logical := schema.Logical(); logical != nil && !debeziumType(semantic) {
+			switch logical.Type() {
+			case avro.Date:
+				return Column{Type: "DATE", Load: "TO_DATE(%s, 'YYYY-MM-DD')", text: dayText}, nil
+			case avro.TimeMillis, avro.TimeMicros:
+				// Milliseconds land as microseconds, as Debezium's times do.
+				return Column{Type: "TIME(6)", Load: "TO_TIME(%s, '" + timeFormat(6) + "')", text: durationText}, nil
+			case avro.TimestampMillis, avro.TimestampMicros:
+				return Column{Type: "TIMESTAMP_TZ(6)", Load: "TO_TIMESTAMP_TZ(%s, '" + timestampFormat(6) + " TZH:TZM')", text: instantText}, nil
+			case avro.LocalTimestampMillis, avro.LocalTimestampMicros:
+				return Column{Type: "TIMESTAMP_NTZ(6)", Load: "TO_TIMESTAMP_NTZ(%s, '" + timestampFormat(6) + "')", text: localTimestampText}, nil
+			}
+		}
 		// Integers, and intervals in microseconds (MicroDuration).
 		return Column{Type: "NUMBER(38,0)", Load: "TO_NUMBER(%s, 38, 0)", text: integerText}, nil
 	case avro.Float, avro.Double:
@@ -328,14 +374,6 @@ func primitiveColumn(schema *avro.PrimitiveSchema, semantic string) (Column, err
 		}}, nil
 	case avro.Bytes:
 		switch semantic {
-		case "":
-			return Column{Type: "BINARY", Load: "TO_BINARY(%s, 'HEX')", text: func(value any) (string, error) {
-				b, ok := value.([]byte)
-				if !ok {
-					return "", unexpected(value)
-				}
-				return strings.ToUpper(hex.EncodeToString(b)), nil
-			}}, nil
 		case debeziumBits:
 			return Column{Type: "TEXT", Load: "%s", text: bitsText(parameter(schema, "length"))}, nil
 		case connectDecimal:
@@ -351,6 +389,15 @@ func primitiveColumn(schema *avro.PrimitiveSchema, semantic string) (Column, err
 					return "", unexpected(value)
 				}
 				return decimalText(b, scale), nil
+			}}, nil
+		}
+		if !debeziumType(semantic) {
+			return Column{Type: "BINARY", Load: "TO_BINARY(%s, 'HEX')", text: func(value any) (string, error) {
+				b, ok := value.([]byte)
+				if !ok {
+					return "", unexpected(value)
+				}
+				return hexText(b), nil
 			}}, nil
 		}
 	case avro.String:
@@ -428,10 +475,62 @@ func timestampColumn(digits int, unit time.Duration) Column {
 
 // timestampText writes a moment within Snowflake's years.
 func timestampText(t time.Time, digits int) (string, error) {
-	if t.Year() < minSnowflakeYear || t.Year() > maxSnowflakeYear {
-		return "", fmt.Errorf("the year %d is outside Snowflake's, %d to %d", t.Year(), minSnowflakeYear, maxSnowflakeYear)
+	if err := withinYears(t); err != nil {
+		return "", err
 	}
 	return t.Format("2006-01-02 " + goTime(digits)), nil
+}
+
+func withinYears(t time.Time) error {
+	if t.Year() < minSnowflakeYear || t.Year() > maxSnowflakeYear {
+		return fmt.Errorf("the year %d is outside Snowflake's, %d to %d", t.Year(), minSnowflakeYear, maxSnowflakeYear)
+	}
+	return nil
+}
+
+// The texts of plain Avro's dates, times and timestamps, which hamba/avro
+// decodes to times and durations rather than numbers.
+
+func dayText(value any) (string, error) {
+	t, ok := value.(time.Time)
+	if !ok {
+		return "", unexpected(value)
+	}
+	if err := withinYears(t); err != nil {
+		return "", err
+	}
+	return t.Format("2006-01-02"), nil
+}
+
+func durationText(value any) (string, error) {
+	since, ok := value.(time.Duration)
+	if !ok {
+		return "", unexpected(value)
+	}
+	return timeText(since, 6)
+}
+
+// instantText writes a moment in UTC, which Avro's timestamps count from.
+func instantText(value any) (string, error) {
+	t, ok := value.(time.Time)
+	if !ok {
+		return "", unexpected(value)
+	}
+	text, err := timestampText(t.UTC(), 6)
+	if err != nil {
+		return "", err
+	}
+	return text + " +00:00", nil
+}
+
+// localTimestampText writes a wall-clock time, which hamba/avro decodes as
+// that wall clock in the process's zone.
+func localTimestampText(value any) (string, error) {
+	t, ok := value.(time.Time)
+	if !ok {
+		return "", unexpected(value)
+	}
+	return timestampText(time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC), 6)
 }
 
 func dateText(value any) (string, error) {
@@ -443,8 +542,8 @@ func dateText(value any) (string, error) {
 	if !ok {
 		t = time.Unix(0, 0).UTC().AddDate(0, 0, int(days))
 	}
-	if t.Year() < minSnowflakeYear || t.Year() > maxSnowflakeYear {
-		return "", fmt.Errorf("the year %d is outside Snowflake's, %d to %d", t.Year(), minSnowflakeYear, maxSnowflakeYear)
+	if err := withinYears(t); err != nil {
+		return "", err
 	}
 	return t.Format("2006-01-02"), nil
 }
@@ -686,6 +785,137 @@ func jsonValue(schema avro.Schema, value any) (any, error) {
 		return json.Number(text), nil
 	}
 	return text, nil
+}
+
+// fixedColumn lands a fixed as binary, or as a number when it holds a
+// decimal.
+func fixedColumn(schema *avro.FixedSchema) (Column, error) {
+	switch logical := schema.Logical().(type) {
+	case *avro.DecimalLogicalSchema:
+		return decimalColumn(schema, logical), nil
+	case nil:
+		return Column{Type: "BINARY", Load: "TO_BINARY(%s, 'HEX')", text: func(value any) (string, error) {
+			// hamba/avro decodes a fixed to an array of its size.
+			array := reflect.ValueOf(value)
+			if array.Kind() != reflect.Array || array.Type().Elem().Kind() != reflect.Uint8 {
+				return "", unexpected(value)
+			}
+			b := make([]byte, array.Len())
+			reflect.Copy(reflect.ValueOf(b), array)
+			return hexText(b), nil
+		}}, nil
+	}
+	return Column{}, fmt.Errorf("no Snowflake type holds %s, a %s", describe(schema), schema.Logical().Type())
+}
+
+func hexText(b []byte) string { return strings.ToUpper(hex.EncodeToString(b)) }
+
+// variantColumn lands a map or a record as JSON: an object of its values,
+// each as its own column would land it, with arrays and objects nested.
+func variantColumn(schema avro.Schema) (Column, error) {
+	if err := variantHolds(schema, map[string]bool{}); err != nil {
+		return Column{}, err
+	}
+	return Column{Type: "VARIANT", Load: "PARSE_JSON(%s)", text: func(value any) (string, error) {
+		converted, err := variantValue(schema, value)
+		if err != nil {
+			return "", err
+		}
+		return marshalJSON(converted)
+	}}, nil
+}
+
+// variantHolds says why a VARIANT cannot hold a schema's values, or nil.
+// Checked holds the records already being checked, as a record may hold
+// itself.
+func variantHolds(schema avro.Schema, checked map[string]bool) error {
+	switch s := nonNull(schema).(type) {
+	case *avro.RecordSchema:
+		if debeziumType(s.FullName()) {
+			_, err := mapping(s)
+			return err
+		}
+		if checked[s.FullName()] {
+			return nil
+		}
+		checked[s.FullName()] = true
+		for _, field := range s.Fields() {
+			if err := variantHolds(field.Type(), checked); err != nil {
+				return fmt.Errorf("field %s: %w", field.Name(), err)
+			}
+		}
+		return nil
+	case *avro.MapSchema:
+		return variantHolds(s.Values(), checked)
+	case *avro.ArraySchema:
+		return variantHolds(s.Items(), checked)
+	case *avro.NullSchema:
+		return nil
+	}
+	_, err := mapping(nonNull(schema))
+	return err
+}
+
+// variantValue converts a value of a VARIANT to the JSON value it is in the
+// column's text.
+func variantValue(schema avro.Schema, value any) (any, error) {
+	value = unwrap(schema, value)
+	schema = nonNull(schema)
+	if value == nil {
+		return nil, nil
+	}
+	switch s := schema.(type) {
+	case *avro.RecordSchema:
+		if debeziumType(s.FullName()) {
+			break
+		}
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return nil, unexpected(value)
+		}
+		object := make(map[string]any, len(s.Fields()))
+		for _, field := range s.Fields() {
+			inner, ok := fields[field.Name()]
+			if !ok {
+				return nil, fmt.Errorf("field %s: a record without it", field.Name())
+			}
+			converted, err := variantValue(field.Type(), inner)
+			if err != nil {
+				return nil, fmt.Errorf("field %s: %w", field.Name(), err)
+			}
+			object[field.Name()] = converted
+		}
+		return object, nil
+	case *avro.MapSchema:
+		values, ok := value.(map[string]any)
+		if !ok {
+			return nil, unexpected(value)
+		}
+		object := make(map[string]any, len(values))
+		for key, inner := range values {
+			converted, err := variantValue(s.Values(), inner)
+			if err != nil {
+				return nil, err
+			}
+			object[key] = converted
+		}
+		return object, nil
+	case *avro.ArraySchema:
+		items, ok := value.([]any)
+		if !ok {
+			return nil, unexpected(value)
+		}
+		array := make([]any, len(items))
+		for i, item := range items {
+			converted, err := variantValue(s.Items(), item)
+			if err != nil {
+				return nil, err
+			}
+			array[i] = converted
+		}
+		return array, nil
+	}
+	return jsonValue(schema, value)
 }
 
 func marshalJSON(value any) (string, error) {

@@ -38,6 +38,10 @@ import (
 )
 
 func main() {
+	// hamba/avro decodes a local timestamp by subtracting the process's zone
+	// offset, which in a zone with daylight saving reads two wall clocks an
+	// hour apart as the same time.
+	time.Local = time.UTC
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stderr)
 	stop()

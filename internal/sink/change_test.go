@@ -256,3 +256,76 @@ func TestUnavailableValues(t *testing.T) {
 		}
 	}
 }
+
+// A batch holds the changes of every version of a table's schema that lands
+// alike; each change's values are read as its own version's schema has
+// them, as a column made optional comes wrapped in its union's branch.
+func TestFoldReadsEachChangeAsItsSchemaHasIt(t *testing.T) {
+	key := avro.MustParse(`{"type": "record", "name": "Key", "namespace": "s.public.t", "fields": [{"name": "id", "type": "int"}]}`)
+	version := func(column string) (*Table, avro.Schema) {
+		row := `{"type": "record", "name": "Value", "namespace": "s.public.t", "fields": [{"name": "id", "type": "int"}, {"name": "c", "type": ` + column + `}]}`
+		envelope := avro.MustParse(`{"type": "record", "name": "Envelope", "namespace": "s.public.t", "fields": [{"name": "after", "type": ["null", ` + row + `]}]}`)
+		table, err := tableOf(key, envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return table, avro.MustParse(row)
+	}
+	change := func(offset int64, table *Table, row avro.Schema, values map[string]any) Change {
+		data, err := avro.Marshal(row, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := avro.Unmarshal(row, data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return Change{Offset: offset, Op: OpUpdate, Row: decoded, Table: table}
+	}
+	for _, c := range []struct {
+		what          string
+		before, after string
+		first, second any
+		want1, want2  string
+	}{
+		{"an int[] made nullable", `{"type": "array", "items": "int"}`, `["null", {"type": "array", "items": "int"}]`, []any{1, 2}, map[string]any{"array": []any{3}}, "[1,2]", "[3]"},
+		{
+			"a timestamp(3) made timestamp(6)",
+			`{"type": "long", "connect.name": "io.debezium.time.Timestamp"}`, `{"type": "long", "connect.name": "io.debezium.time.MicroTimestamp"}`,
+			int64(1000), int64(2000000), "1970-01-01 00:00:01.000000", "1970-01-01 00:00:02.000000",
+		},
+		{
+			"a record made optional",
+			`{"type": "record", "name": "Address", "fields": [{"name": "city", "type": "string"}]}`, `["null", {"type": "record", "name": "Address", "fields": [{"name": "city", "type": "string"}]}]`,
+			map[string]any{"city": "Oslo"},
+			map[string]any{"s.public.t.Address": map[string]any{"city": "Bergen"}},
+			`{"city":"Oslo"}`, `{"city":"Bergen"}`,
+		},
+	} {
+		first, firstRow := version(c.before)
+		second, secondRow := version(c.after)
+		if !first.SameColumns(second) {
+			t.Fatalf("%s: the versions land differently, so no batch holds both", c.what)
+		}
+		rows, err := Fold(first, []Change{
+			change(1, first, firstRow, map[string]any{"id": 1, "c": c.first}),
+			change(2, second, secondRow, map[string]any{"id": 2, "c": c.second}),
+		})
+		if err != nil {
+			t.Errorf("%s: %v", c.what, err)
+			continue
+		}
+		for i, want := range []string{c.want1, c.want2} {
+			if got := rows[i].Texts[1]; got == nil || *got != want {
+				t.Errorf("%s: row %d lands as %q, want %q", c.what, i+1, deref(got), want)
+			}
+		}
+	}
+}
+
+func deref(text *string) string {
+	if text == nil {
+		return "<null>"
+	}
+	return *text
+}
