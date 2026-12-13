@@ -67,6 +67,7 @@ cleanup() {
   # The stand-in database keeps a 1 GB limit, as the setup guide recommends.
   pg -c "ALTER SYSTEM SET max_slot_wal_keep_size = '1GB'" -c "SELECT pg_reload_conf()" >/dev/null 2>&1 || true
   pg -c "DROP TABLE IF EXISTS wal_filler_$id" >/dev/null 2>&1 || true
+  delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "$tables" | pg >/dev/null 2>&1 || true
   pg -c "SELECT pg_drop_replication_slot('$slot') FROM pg_replication_slots WHERE slot_name = '$slot' AND NOT active" >/dev/null 2>&1 || true

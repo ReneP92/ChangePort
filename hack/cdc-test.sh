@@ -439,6 +439,15 @@ wait_message "$customers_topic" "$marker-after-removal"
 pg -c "DELETE FROM orders WHERE id = 900003; DELETE FROM customers WHERE id = 900003"
 
 log "Deleting the source drops its slot and its credentials"
+# Its subjects go first, the source paused: deleting the customer's last
+# source removes the registry with Connect, and the registry keeps them
+# otherwise. So the source deleted here is stopped; web/e2e's sources spec
+# deletes a streaming one.
+delete_source_subjects "$namespace" "$source_name"
+listed=$(registry /subjects) || die "the registry did not answer, so the test cannot tell whether it keeps source $source_name's subjects"
+subjects=$(jq -r '.[]' <<<"$listed") || die "the registry's answer is not a list of subjects: $listed"
+left=$(grep -E "(^|[.])(${source_name}|${source_name//-/_})[.-]" <<<"$subjects") &&
+  die "the registry keeps source $source_name's subjects:"$'\n'"$left"
 kubectl -n "$namespace" delete --as "$console" postgressource "$source_name" --wait=false >/dev/null
 kubectl -n "$namespace" wait --for=delete "postgressource/$source_name" --timeout=3m >/dev/null
 [[ -z $(slot_active) ]] || die "the slot $slot is left after the source was deleted"
