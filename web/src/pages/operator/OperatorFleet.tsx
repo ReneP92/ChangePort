@@ -186,7 +186,7 @@ function ClusterTable({
   return (
     // Wide tables scroll sideways on phones instead of overflowing.
     <div className="relative -mx-1 overflow-x-auto px-1">
-      <table className="w-full text-left text-sm [&_td]:px-3 [&_td]:align-top [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-3 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
+      <table className="w-full text-left text-sm [&_td]:px-2 2xl:[&_td]:px-3 [&_td]:align-top [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-2 2xl:[&_th]:px-3 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
         <thead className="border-b whitespace-nowrap text-muted-foreground">
           <tr>
             <th className="py-2 font-medium">Cluster</th>
@@ -213,20 +213,24 @@ function ClusterRow({ cluster, kafkaVersion }: { cluster: FleetCluster; kafkaVer
   const running = cluster.state !== "starting" && cluster.state !== "deleting";
   return (
     <tr aria-label={customer.displayName} className="border-b last:border-0">
-      <td className="py-3 whitespace-nowrap">
-        <Link
-          to={`/operator/customers/${customer.id}`}
-          className="font-medium underline-offset-4 hover:underline"
-        >
-          {customer.displayName}
-        </Link>
-        <div className="text-muted-foreground">
-          {customer.id} · {customer.environment} · {customer.profile}
+      <td className="py-3">
+        {/* A long name wraps, never to a sliver. */}
+        <div className="min-w-40 [overflow-wrap:anywhere]">
+          <Link
+            to={`/operator/customers/${customer.id}`}
+            className="font-medium underline-offset-4 hover:underline"
+          >
+            {customer.displayName}
+          </Link>
+          <div className="text-muted-foreground">
+            {/* A line wraps after a separator, never before one. */}
+            {`${customer.id}\u00a0· ${customer.environment}\u00a0· ${customer.profile}`}
+          </div>
         </div>
       </td>
       <td className="py-3">
         {/* Reasons wrap below the state, never to a sliver. */}
-        <div className="flex min-w-56 flex-col items-start gap-1">
+        <div className="flex min-w-36 flex-col items-start gap-1">
           <FleetStateBadge state={cluster.state} />
           {cluster.reasons.length > 0 && (
             <ul className="text-muted-foreground">
@@ -240,7 +244,7 @@ function ClusterRow({ cluster, kafkaVersion }: { cluster: FleetCluster; kafkaVer
       <td className="py-3 whitespace-nowrap tabular-nums">
         {running ? <Measured value={brokersLine(cluster)} /> : <Absent />}
       </td>
-      <td className="py-3 whitespace-nowrap tabular-nums">
+      <td className="py-3 tabular-nums">
         {running ? <Partitions cluster={cluster} /> : <Absent />}
       </td>
       <td className="py-3 text-right whitespace-nowrap tabular-nums">
@@ -256,11 +260,11 @@ function ClusterRow({ cluster, kafkaVersion }: { cluster: FleetCluster; kafkaVer
           </span>
         )}
       </td>
-      <td className="py-3 whitespace-nowrap">
+      <td className="py-3">
         <Version cluster={cluster} kafkaVersion={kafkaVersion} />
       </td>
       <td className="py-3">
-        <div className="min-w-64">
+        <div className="min-w-44">
           <Alerts cluster={cluster} />
         </div>
       </td>
@@ -346,7 +350,7 @@ function Version({ cluster, kafkaVersion }: { cluster: FleetCluster; kafkaVersio
     <>
       {cluster.kafkaVersion}
       {cluster.kafkaVersion !== kafkaVersion && (
-        <span className="block text-amber-700 dark:text-amber-500">
+        <span className="block min-w-24 text-amber-700 dark:text-amber-500">
           The platform runs {kafkaVersion}
         </span>
       )}
@@ -395,7 +399,7 @@ function Partitions({ cluster }: { cluster: FleetCluster }) {
         <li
           key={problem.text}
           className={cn(
-            "font-medium",
+            "font-medium whitespace-nowrap",
             problem.serious ? "text-destructive" : "text-amber-700 dark:text-amber-500",
           )}
         >

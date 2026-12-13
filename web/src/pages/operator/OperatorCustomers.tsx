@@ -176,7 +176,7 @@ function CustomerGroup({
   return (
     <tbody className="border-b last:border-0">
       <tr>
-        <th scope="rowgroup" className={`${padding} font-normal whitespace-nowrap`}>
+        <th scope="rowgroup" className={`${padding} font-normal`}>
           <button
             type="button"
             aria-expanded={!collapsed}
@@ -188,7 +188,8 @@ function CustomerGroup({
               aria-hidden
               className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none"
             />
-            <span>
+            {/* A long name wraps, never to a sliver. */}
+            <span className="min-w-40 [overflow-wrap:anywhere]">
               <span id={name} className="font-medium">
                 {first.displayName}
               </span>
@@ -250,21 +251,22 @@ function EnvironmentRow({
   hidden?: boolean;
 }) {
   const nested = nestedUnder !== undefined;
-  const protection = customer.deletionProtection && " · protected";
+  const protection = customer.deletionProtection && "\u00a0· protected";
   return (
     // Folded, it collapses rather than hides, so that the columns keep
     // their widths and nothing jumps.
     <tr id={`environment-${customer.id}`} className={hidden ? "collapse" : undefined}>
       {/* Nested, a rule the row's full height joins it to its siblings. */}
-      <td
-        className={
-          nested
-            ? "py-3 whitespace-nowrap shadow-[inset_1px_0_0_var(--border)]"
-            : "py-3 whitespace-nowrap"
-        }
-      >
-        {/* Its name lines up with its customer's, past the chevron. */}
-        <div className={nested ? "pl-5.5" : undefined}>
+      <td className={nested ? "py-3 shadow-[inset_1px_0_0_var(--border)]" : "py-3"}>
+        {/* Its name lines up with its customer's, past the chevron; a long
+            one wraps, never to a sliver. */}
+        <div
+          className={
+            nested
+              ? "min-w-40 pl-5.5 [overflow-wrap:anywhere]"
+              : "min-w-40 [overflow-wrap:anywhere]"
+          }
+        >
           <Link
             to={`/operator/customers/${customer.id}`}
             className="font-medium underline-offset-4 hover:underline"
@@ -274,7 +276,8 @@ function EnvironmentRow({
             {nested ? customer.environment : customer.displayName}
           </Link>
           <div className="text-muted-foreground">
-            {nested ? customer.id : `${customer.id} · ${customer.environment}`}
+            {/* A line wraps after a separator, never before one. */}
+            {nested ? customer.id : `${customer.id}\u00a0· ${customer.environment}`}
             {protection}
           </div>
         </div>
