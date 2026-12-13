@@ -6,8 +6,8 @@
 # for the source to copy its tables' existing rows and stream. Inserts,
 # updates and deletes then reach the tables' topics, deletes with a
 # tombstone, and a Confluent client decodes them through the registry
-# gateway, which refuses changes to the source's schemas and wrong
-# credentials; a stopped source keeps its slot and catches up once it runs
+# gateway, which refuses changes to the source's schemas, paths it doesn't
+# serve and wrong credentials; a stopped source keeps its slot and catches up once it runs
 # again; an added table's rows arrive, and only its; a removed table stops
 # streaming and keeps its topic; and deleting the source drops its slot and
 # its credentials.
@@ -309,20 +309,36 @@ while True:
     print(json.dumps({"key": key, "value": value}, default=str))
 consumer.close()
 
-def call(method, path, credentials):
+# send returns the gateway's status and its error's message, if any.
+def send(method, path, credentials):
     request = urllib.request.Request(registry_url + path, method=method)
     request.add_header("Authorization", "Basic " + base64.b64encode(credentials.encode()).decode())
     try:
         with urllib.request.urlopen(request, context=ssl.create_default_context(cafile="/config/ca.crt"), timeout=30) as response:
-            return response.status
+            return response.status, None
     except urllib.error.HTTPError as error:
-        return error.code
+        # The gateway's errors are JSON; the registry's own may not be.
+        body = error.read()
+        try:
+            return error.code, json.loads(body).get("message")
+        except (ValueError, AttributeError):
+            return error.code, body[:80].decode(errors="replace")
+
+def call(method, path, credentials):
+    return send(method, path, credentials)[0]
 
 subject = topic + "-value"
+# The registry answers such paths with a bare 404 of its own; the gateway
+# must refuse them itself, which its message shows. urllib sends a path's
+# dot segments as they are.
+unserved = "The registry does not serve this path."
 checks = [
     ("deleting a source's subject", call("DELETE", f"/subjects/{subject}", f"{user}:{password}"), 403),
     ("changing its compatibility", call("PUT", f"/config/{subject}", f"{user}:{password}"), 403),
     ("reading it", call("GET", f"/subjects/{subject}/versions/latest", f"{user}:{password}"), 200),
+    ("a dot segment", send("PUT", f"/x/../config/{subject}", f"{user}:{password}"), (400, unserved)),
+    ("an escaped dot segment", send("GET", "/%2E%2E/registry/v3/groups", f"{user}:{password}"), (400, unserved)),
+    ("the registry's own API", send("GET", "/registry/v3/groups", f"{user}:{password}"), (404, unserved)),
     ("a wrong password", call("GET", "/subjects", f"{user}:wrong"), 401),
 ]
 # Ten failures lock the client out for a while, even with the right password.
@@ -423,6 +439,15 @@ wait_message "$customers_topic" "$marker-after-removal"
 pg -c "DELETE FROM orders WHERE id = 900003; DELETE FROM customers WHERE id = 900003"
 
 log "Deleting the source drops its slot and its credentials"
+# Its subjects go first, the source paused: deleting the customer's last
+# source removes the registry with Connect, and the registry keeps them
+# otherwise. So the source deleted here is stopped; web/e2e's sources spec
+# deletes a streaming one.
+delete_source_subjects "$namespace" "$source_name"
+listed=$(registry /subjects) || die "the registry did not answer, so the test cannot tell whether it keeps source $source_name's subjects"
+subjects=$(jq -r '.[]' <<<"$listed") || die "the registry's answer is not a list of subjects: $listed"
+left=$(grep -E "(^|[.])(${source_name}|${source_name//-/_})[.-]" <<<"$subjects") &&
+  die "the registry keeps source $source_name's subjects:"$'\n'"$left"
 kubectl -n "$namespace" delete --as "$console" postgressource "$source_name" --wait=false >/dev/null
 kubectl -n "$namespace" wait --for=delete "postgressource/$source_name" --timeout=3m >/dev/null
 [[ -z $(slot_active) ]] || die "the slot $slot is left after the source was deleted"

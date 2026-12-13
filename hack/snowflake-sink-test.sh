@@ -75,6 +75,7 @@ cleanup() {
   fi
   kubectl -n "$namespace" delete snowflakedestination "$destination" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   { snowflakesql -step cleanup && echo "DROP SCHEMA IF EXISTS CHANGEPORT_TEST.\"$schema\";"; } | snowflake >/dev/null 2>&1 || true
+  delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "$tables,public.$items" | pg >/dev/null 2>&1 || true
   pg -c "DELETE FROM orders WHERE id >= $first_id; DELETE FROM customers WHERE id >= $first_id; DROP TABLE IF EXISTS $items" >/dev/null 2>&1 || true
