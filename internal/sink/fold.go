@@ -31,7 +31,9 @@ type Row struct {
 // table, into each key's latest change, in the order of the keys' first
 // changes. A column that a change does not have, as Postgres did not log
 // it, takes its value from the key's latest earlier change of the batch
-// that has it; a delete keeps the row's last values of the batch.
+// that has it; a delete keeps the row's last values of the batch. Each
+// change's values are read as its own schema has them, which a batch's
+// other versions may not, though they land alike.
 func Fold(table *Table, changes []Change) ([]Row, error) {
 	type state struct {
 		row Row
@@ -41,7 +43,7 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 	keys := map[string]*state{}
 	var order []string
 	for _, change := range changes {
-		key, err := keyOf(table, change)
+		key, err := keyOf(change)
 		if err != nil {
 			return nil, err
 		}
@@ -51,9 +53,9 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 			keys[key], order = s, append(order, key)
 		}
 		s.row.Offset, s.row.CommittedAt, s.row.Deleted = change.Offset, change.CommittedAt, change.Op == OpDelete
-		for i, column := range table.Columns {
-			value, ok := change.Row[table.Fields[i]]
-			if !ok || unavailable(value) || change.Op == OpDelete && !isKey(table, i) {
+		for i, column := range change.Table.Columns {
+			value, ok := change.Row[change.Table.Fields[i]]
+			if !ok || unavailable(value) || change.Op == OpDelete && !isKey(change.Table, i) {
 				continue
 			}
 			text, err := column.Text(value)
@@ -97,7 +99,8 @@ func (e *ChangeError) Unwrap() error { return e.Err }
 func isKey(table *Table, i int) bool { return slices.Contains(table.Key, i) }
 
 // keyOf is a change's key, its key columns' texts.
-func keyOf(table *Table, change Change) (string, error) {
+func keyOf(change Change) (string, error) {
+	table := change.Table
 	parts := make([]string, len(table.Key))
 	for n, i := range table.Key {
 		text, err := table.Columns[i].Text(change.Row[table.Fields[i]])
