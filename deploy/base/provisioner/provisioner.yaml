@@ -45,6 +45,18 @@ rules:
   - apiGroups: [changeport.io]
     resources: [postgressources/finalizers]
     verbs: [update]
+  # The custom sources in customers' namespaces (docs/custom-sources.md),
+  # which the template renders the Kafka users of. Each holds a finalizer
+  # until its user is gone.
+  - apiGroups: [changeport.io]
+    resources: [customsources]
+    verbs: [get, list, watch, patch, update]
+  - apiGroups: [changeport.io]
+    resources: [customsources/status]
+    verbs: [get, patch, update]
+  - apiGroups: [changeport.io]
+    resources: [customsources/finalizers]
+    verbs: [update]
   # The Snowflake destinations in customers' namespaces
   # (docs/snowflake.md). Each owns its key Secret, which the controller
   # creates with blockOwnerDeletion, and so needs the finalizers.

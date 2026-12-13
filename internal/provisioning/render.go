@@ -106,14 +106,43 @@ type templateValues struct {
 	DeletionProtection      bool
 	DeletionProtectionLabel string
 
-	// CDC is the runtime of the customer's Postgres CDC sources; nil when
-	// the template renders none.
-	CDC *cdcValues
+	// CustomSources are the custom sources that have a user, the ones not
+	// being deleted.
+	CustomSources []customSourceValues
+	// CustomSourceTopics are the topics of every custom source, deleted or
+	// not, which only the sources write.
+	CustomSourceTopics []string
+
+	// Runtime is the runtime of the customer's sources; nil when the
+	// template renders none.
+	Runtime *runtimeValues
 }
 
-// cdcValues are the template's values for the runtime of a customer's
-// Postgres CDC sources (docs/cdc.md).
-type cdcValues struct {
+// customSourceWrites are the topics a custom source's user may write: those
+// of its topics under no Postgres source's prefix, which are that source's
+// alone. The console refuses such a topic before the source exists, and the
+// custom source controller refuses it to join, but a Postgres source made
+// meanwhile may still take its prefix.
+func (s Spec) customSourceWrites(source CustomSource) []string {
+	return slices.DeleteFunc(slices.Clone(source.Topics), func(topic string) bool {
+		return slices.ContainsFunc(s.Sources, func(postgres Source) bool { return strings.HasPrefix(topic, postgres.Name+".") })
+	})
+}
+
+// customSourceValues are the template's values for a custom source's user.
+type customSourceValues struct {
+	Name   string
+	User   string
+	Topics []string
+}
+
+// runtimeValues are the template's values for the runtime of a customer's
+// sources (docs/cdc.md): the schema registry, its gateway and the Snowflake
+// sink, and the Kafka Connect worker of the Postgres CDC sources.
+type runtimeValues struct {
+	// Connect is true when the template renders the Kafka Connect worker,
+	// for Postgres CDC sources.
+	Connect              bool
 	Sources              []Source
 	PartLabel            string
 	Part                 string
@@ -142,6 +171,14 @@ type cdcValues struct {
 	// Sink is the Snowflake sink, when the customer has destinations and
 	// the platform has its image.
 	Sink *sinkValues
+	// CustomSourcePart and SourceLabel label what the template renders for
+	// custom sources.
+	CustomSourcePart string
+	SourceLabel      string
+	// CustomSourceByteRate is each custom source's quota.
+	CustomSourceByteRate int
+	// SourcesUser is the custom source controller's user.
+	SourcesUser string
 }
 
 // sinkValues are the template's values for the Snowflake sink.
@@ -192,10 +229,11 @@ func RenderYAML(spec Spec) ([]byte, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
-	var cdc *cdcValues
+	var runtime *runtimeValues
 	nodes := spec.Profile.Replicas + 1
-	if spec.CDC() {
-		cdc = &cdcValues{
+	if spec.Registry() {
+		runtime = &runtimeValues{
+			Connect:                spec.CDC(),
 			Sources:                spec.Sources,
 			PartLabel:              PartLabel,
 			Part:                   PartCDC,
@@ -211,6 +249,10 @@ func RenderYAML(spec Spec) ([]byte, error) {
 			RegistryManagementPort: registryManagementPort,
 			SnapshotChunkSize:      SnapshotChunkSize,
 			RegistryGatewayPort:    RegistryGatewayPort,
+			CustomSourcePart:       PartCustomSource,
+			SourceLabel:            SourceLabel,
+			CustomSourceByteRate:   customSourceByteRate,
+			SourcesUser:            SourcesUser,
 		}
 		if image := spec.Platform.RegistryGatewayImage; image != "" {
 			names := make([]string, len(spec.Sources))
@@ -219,29 +261,38 @@ func RenderYAML(spec Spec) ([]byte, error) {
 			}
 			annotations := loadBalancerAnnotations(spec.Platform, spec.RegistryHost())
 			maps.Copy(annotations, spec.Platform.LoadBalancer.ClientAddressAnnotations)
-			cdc.Gateway = &gatewayValues{
+			runtime.Gateway = &gatewayValues{
 				Name: RegistryGateway, Image: image, Host: spec.RegistryHost(), Annotations: annotations,
 				Sources: strings.Join(names, ","),
 			}
 		}
 		if spec.Sink() {
-			cdc.Sink = &sinkValues{Name: Sink, Image: spec.Platform.SinkImage, GroupPrefix: SinkGroupPrefix}
+			runtime.Sink = &sinkValues{Name: Sink, Image: spec.Platform.SinkImage, GroupPrefix: SinkGroupPrefix}
 			for _, destination := range spec.Destinations {
-				cdc.Sink.KeySecrets = append(cdc.Sink.KeySecrets, v1alpha1.SnowflakeKeySecretPrefix+destination.Name)
+				runtime.Sink.KeySecrets = append(runtime.Sink.KeySecrets, v1alpha1.SnowflakeKeySecretPrefix+destination.Name)
 			}
 			for _, source := range spec.Sources {
 				if slices.ContainsFunc(spec.Destinations, func(d Destination) bool { return d.Source == source.Name }) {
-					cdc.Sink.Sources = append(cdc.Sink.Sources, source.Name)
+					runtime.Sink.Sources = append(runtime.Sink.Sources, source.Name)
 				}
 			}
 		}
 		for _, endpoint := range spec.KubernetesAPI {
 			prefix := netip.PrefixFrom(endpoint.Addr(), endpoint.Addr().BitLen())
-			cdc.KubernetesAPI = append(cdc.KubernetesAPI, apiEndpoint{CIDR: prefix.String(), Port: endpoint.Port()})
+			runtime.KubernetesAPI = append(runtime.KubernetesAPI, apiEndpoint{CIDR: prefix.String(), Port: endpoint.Port()})
 		}
 		// The Connect worker and the registry share a node of their own.
 		nodes++
 	}
+	var customSources []customSourceValues
+	var customTopics []string
+	for _, source := range spec.CustomSources {
+		customTopics = append(customTopics, source.Topics...)
+		if !source.Deleting {
+			customSources = append(customSources, customSourceValues{Name: source.Name, User: CustomSourceUser(source.Name), Topics: spec.customSourceWrites(source)})
+		}
+	}
+	slices.Sort(customTopics)
 	var buf bytes.Buffer
 	err := clusterTemplate.Execute(&buf, templateValues{
 		Tenant:          spec.CustomerID,
@@ -283,7 +334,10 @@ func RenderYAML(spec Spec) ([]byte, error) {
 		DeletionProtection:      spec.DeletionProtection,
 		DeletionProtectionLabel: DeletionProtectionLabel,
 
-		CDC: cdc,
+		CustomSources:      customSources,
+		CustomSourceTopics: slices.Compact(customTopics),
+
+		Runtime: runtime,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("render customer cluster template: %w", err)

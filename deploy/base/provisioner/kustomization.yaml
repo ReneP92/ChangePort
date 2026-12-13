@@ -2,8 +2,8 @@
 # Customer into its dedicated Kafka cluster from the one template, in the
 # changeport namespace, and the admission policies that protect customers
 # with deletion protection. The CRDs of Customers, PostgresSources,
-# SnowflakeDestinations, AlertSettings and TrialRequests are written by
-# just generate from api/v1alpha1. Overlays choose the platform
+# CustomSources, SnowflakeDestinations, AlertSettings and TrialRequests are
+# written by just generate from api/v1alpha1. Overlays choose the platform
 # (-platform); on EKS, the controller makes the brokers' Pod Identity
 # associations with a role of its own, through EKS Pod Identity
 # (terraform/modules/iam).
@@ -15,6 +15,7 @@ labels:
 resources:
   - changeport.io_customers.yaml
   - changeport.io_postgressources.yaml
+  - changeport.io_customsources.yaml
   - changeport.io_snowflakedestinations.yaml
   - changeport.io_alertsettings.yaml
   - changeport.io_trialrequests.yaml

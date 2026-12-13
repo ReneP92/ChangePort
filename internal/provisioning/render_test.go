@@ -36,7 +36,8 @@ func TestRenderYAMLMatchesGoldenFiles(t *testing.T) {
 }
 
 // TestRenderYAMLWithSourcesMatchesGoldenFiles renders customers with
-// Postgres CDC sources: on kind, and on EKS with a published Connect image.
+// sources: with Postgres CDC and custom sources on kind, and on EKS with a
+// published Connect image, and with custom sources alone on kind.
 func TestRenderYAMLWithSourcesMatchesGoldenFiles(t *testing.T) {
 	for _, spec := range withSourcesGoldenSpecs() {
 		t.Run(spec.Platform.Name+"/"+spec.Profile.Name, func(t *testing.T) {
@@ -82,15 +83,23 @@ func withSourcesGoldenSpecs() []Spec {
 	eks := EKSProdPlatform
 	eks.ConnectImage, eks.RegistryGatewayImage, eks.SinkImage = publishedConnectImage, publishedGatewayImage, publishedSinkImage
 	return []Spec{
-		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources, Destinations: destinations, KubernetesAPI: kindAPIServer},
-		{CustomerID: "acme", Profile: ProductionProfile, Platform: eks, Sources: sources, Destinations: destinations, KubernetesAPI: eksAPIServer, DeletionProtection: true},
+		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources, CustomSources: customSources, Destinations: destinations, KubernetesAPI: kindAPIServer},
+		{
+			CustomerID: "acme", Profile: ProductionProfile, Platform: eks, Sources: sources, CustomSources: customSources, Destinations: destinations,
+			KubernetesAPI: eksAPIServer, DeletionProtection: true,
+		},
+		// Custom sources alone run the registry without Kafka Connect.
+		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, CustomSources: customSources, KubernetesAPI: kindAPIServer},
 	}
 }
 
 func goldenFile(spec Spec) string {
 	name := spec.Platform.Name + "-" + spec.Profile.Name
-	if len(spec.Sources) > 0 {
+	switch {
+	case len(spec.Sources) > 0:
 		name += "-sources"
+	case len(spec.CustomSources) > 0:
+		name += "-custom-sources"
 	}
 	return filepath.Join("testdata", name+".golden.yaml")
 }

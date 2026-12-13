@@ -386,6 +386,43 @@ func TestReconcileReportsTheCDCRuntimeApart(t *testing.T) {
 	}
 }
 
+// With custom sources alone, the runtime is the registry and its gateway:
+// no Kafka Connect to wait for. The sources' own users are theirs to wait
+// for, which their status says.
+func TestReconcileReportsTheRegistryOfCustomSources(t *testing.T) {
+	cluster := newFakeCluster()
+	addKubernetesAPI(cluster, "172.19.0.5")
+	p := testProvisioner(cluster)
+	spec := acme
+	spec.CustomSources = customSources
+	provision(t, p, spec)
+	cluster.setStatus(kafkaGVK, spec.Namespace(), spec.ClusterName(), readyTrue)
+	cluster.setUsersReady(spec)
+	cluster.setStatus(kafkaUserGVK, spec.Namespace(), RegistryUser, readyTrue)
+	if progress, _ := p.Reconcile(t.Context(), spec); progress.CDC.Object != "Deployment customer-acme/changeport-registry" {
+		t.Errorf("CDC = %+v, want it waiting for the registry", progress.CDC)
+	}
+	for _, name := range []string{Registry, RegistryGateway} {
+		deployment := cluster.objects[fakeKey(deploymentGVK, spec.Namespace(), name)]
+		deployment.Object["status"] = map[string]any{"observedGeneration": int64(0), "updatedReplicas": int64(1), "availableReplicas": int64(1)}
+	}
+	if progress, _ := p.Reconcile(t.Context(), spec); !progress.CDC.Ready || progress.CDC.Status != "The schema registry runs for 2 custom sources" {
+		t.Errorf("CDC = %+v, want it ready", progress.CDC)
+	}
+	spec.Sources = sources
+	spec.Destinations = []Destination{{Name: "warehouse", Source: "app"}}
+	provision(t, p, spec)
+	for _, user := range []string{ConnectUser, Sink} {
+		cluster.setStatus(kafkaUserGVK, spec.Namespace(), user, readyTrue)
+	}
+	cluster.setStatus(connectGVK, spec.Namespace(), ConnectCluster, readyTrue)
+	cluster.objects[fakeKey(deploymentGVK, spec.Namespace(), Sink)].Object["status"] = map[string]any{"observedGeneration": int64(0), "updatedReplicas": int64(1), "availableReplicas": int64(1)}
+	want := "Kafka Connect, the schema registry and the Snowflake sink run for 2 sources, 2 custom sources and 1 destination"
+	if progress, _ := p.Reconcile(t.Context(), spec); !progress.CDC.Ready || progress.CDC.Status != want {
+		t.Errorf("CDC = %+v, want %q", progress.CDC, want)
+	}
+}
+
 func TestReconcileWithSourcesOnAPlatformWithoutConnect(t *testing.T) {
 	spec := Spec{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, Sources: sources}
 	spec.Platform.ConnectImage = ""

@@ -297,8 +297,10 @@ type fixture struct {
 	organizations *fakeOrganizations
 	// sources and databases are the customers' Postgres sources and their
 	// databases.
-	sources   *fakeSources
-	databases *fakeDatabases
+	sources *fakeSources
+	// customSources are the customers' custom sources.
+	customSources *fakeCustomSources
+	databases     *fakeDatabases
 	// destinations are the customers' Snowflake destinations.
 	destinations *fakeDestinations
 	// events are the customers' timelines, and recorded the changes the
@@ -332,6 +334,7 @@ func newFixture(t *testing.T) *fixture {
 		organizations: &fakeOrganizations{names: map[string]string{}},
 		clusters:      newFakeClusters(),
 		sources:       newFakeSources(),
+		customSources: &fakeCustomSources{sources: map[string][]v1alpha1.CustomSource{}},
 		databases:     &fakeDatabases{},
 		destinations:  newFakeDestinations(),
 		alerts:        newFakeAlerts(),
@@ -359,6 +362,7 @@ func newFixture(t *testing.T) *fixture {
 		Clusters:      f.clusters,
 		Metrics:       fakeMetrics{},
 		Sources:       f.sources,
+		CustomSources: f.customSources,
 		Databases:     f.databases,
 		Destinations:  f.destinations,
 		KeyWait:       time.Second,

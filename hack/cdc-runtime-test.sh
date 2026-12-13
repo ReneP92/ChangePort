@@ -42,7 +42,7 @@ expect() {
 if kubectl -n "$namespace" get postgressources -o name | grep -q .; then
   die "customer $customer has Postgres sources already; this test needs a customer without"
 fi
-wait_condition CDCReady "True No Postgres CDC sources"
+wait_condition CDCReady "True No sources"
 
 log "CDC runtime test for customer $customer: adding source $source_name"
 trap 'kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --wait=false >/dev/null' EXIT
@@ -77,7 +77,7 @@ expect source-postgres/"$(kubectl -n source-postgres get pod -l app.kubernetes.i
 
 log "Removing source $source_name removes the CDC runtime"
 kubectl -n "$namespace" delete postgressource "$source_name" >/dev/null
-wait_condition CDCReady "True No Postgres CDC sources"
+wait_condition CDCReady "True No sources"
 for _ in $(seq 60); do
   left=$(kubectl -n "$namespace" get kafkaconnect,kafkauser,deployment,service,networkpolicy -l changeport.io/part=cdc -o name 2>/dev/null)
   [[ -z $left ]] && break

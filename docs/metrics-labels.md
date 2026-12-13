@@ -168,6 +168,27 @@ JVM's own:
 | `kafka_connect_source_record_poll_total`, `kafka_connect_source_record_write_total` | Records the task has read from Debezium and written to Kafka |
 | `kafka_connect_task_record_errors_total`, `kafka_connect_task_record_failures_total` | Records the task could not handle |
 
+## Custom sources
+
+Each custom source's Kafka user, `source-<name>` (docs/custom-sources.md),
+has a produce quota far above what its cluster can take, so it never
+throttles. While any user has a quota, each broker reports the writes of
+every user that writes to it, with `user` and `client_id` (empty) besides
+the broker's labels:
+
+| Metric | Meaning |
+| --- | --- |
+| `kafka_server_produce_byte_rate` | Bytes per second the user wrote to the broker over the quota's window, 0 once it stops |
+
+That includes users without a quota: on kind, with two custom sources,
+`admin` and `CN=changeport-registry` (URL-encoded) had a series too. A user's
+series stays, at 0, after it stops writing or is deleted, until Kafka drops
+its idle quota sensors (after an hour, Kafka's default). So a broker sends
+one series per custom source, plus one for `admin` and each platform user
+that writes (the registry's, Kafka Connect's): 50 sources on a three-broker
+cluster add about 160. The brokers' throttle time per user stays out of the
+allow list.
+
 ## Snowflake destinations
 
 The Snowflake sink of a customer with destinations (docs/snowflake.md)
@@ -300,6 +321,8 @@ counters. They cover:
 - **Usage per topic:** bytes in and out, messages in, produce and fetch
   requests and failures, and tiered storage copies, fetches, lag and size,
   plus the log size of each partition on the broker.
+- **Writes per custom source:** the produce byte rate of each user with a
+  quota, which only custom sources' users have.
 - **Load:** request rates by API, produce and fetch latency, network and
   request handler idle time, connections per listener and consumer group
   counts.

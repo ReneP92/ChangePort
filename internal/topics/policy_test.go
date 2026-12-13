@@ -246,3 +246,16 @@ func TestRetention(t *testing.T) {
 		}
 	}
 }
+
+// The provisioning template accepts exactly the topic names a customer may
+// give, as a custom source's topics come from them.
+func TestProvisioningAgreesOnTopicNames(t *testing.T) {
+	for _, name := range []string{
+		"orders", "Orders.v2", "a_b-c", strings.Repeat("t", MaxNameLength), strings.Repeat("t", MaxNameLength+1), "", ".", "..", "...",
+		"a b", "a/b", "é", "_hidden", "__consumer_offsets", "changeport.x", "ChangePort.x", "strimzi-x", "Connect-configs", "connector",
+	} {
+		if valid := ValidateName(name) == nil; valid != provisioning.ValidTopicName(name) {
+			t.Errorf("%q: internal/topics accepts it %t, provisioning %t", name, valid, !valid)
+		}
+	}
+}

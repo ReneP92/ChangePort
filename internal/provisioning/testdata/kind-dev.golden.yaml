@@ -168,6 +168,9 @@ spec:
           - "kafka_server_kafkarequesthandlerpool_requesthandleravgidlepercent"
           - "kafka_server_socket_server_metrics_connection_count"
           - "kafka_coordinator_group_groupmetadatamanager_numgroups.*"
+          # What each user with a quota writes, a custom source's
+          # (docs/custom-sources.md): one series per source.
+          - "kafka_server_produce_byte_rate"
     # Topic history goes to S3 through the Aiven plugin in the Kafka image
     # (images/kafka). Topics opt in with remote.storage.enable=true.
     tieredStorage:
@@ -189,6 +192,10 @@ spec:
           fetch.chunk.cache.size: "2147483648"
     config:
       auto.create.topics.enable: false
+      # Clients re-authenticate every minute, so that a user whose password
+      # changed or who was deleted, such as a custom source's, stops within
+      # one, rather than on its next connection.
+      connections.max.reauth.ms: 60000
       # Tiered topics keep a day on the brokers' disks; the rest is in S3.
       log.local.retention.ms: 86400000
       # Reads of history from S3, such as replays, are capped per broker and

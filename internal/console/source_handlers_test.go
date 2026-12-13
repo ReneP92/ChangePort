@@ -38,6 +38,15 @@ type fakeSources struct {
 	acknowledgeConflicts int
 }
 
+// fakeCustomSources keeps custom sources in memory, by customer.
+type fakeCustomSources struct {
+	sources map[string][]v1alpha1.CustomSource
+}
+
+func (f *fakeCustomSources) List(_ context.Context, customerID string) ([]v1alpha1.CustomSource, error) {
+	return slices.Clone(f.sources[customerID]), nil
+}
+
 func newFakeSources() *fakeSources {
 	return &fakeSources{sources: map[string][]v1alpha1.PostgresSource{}, passwords: map[string][]string{}}
 }
@@ -448,6 +457,25 @@ func TestAdminsCreateSourcesThatPassTheChecks(t *testing.T) {
 	}
 	if len(f.sources.sources["acme"]) != 1 || len(f.databases.targets) != 1 {
 		t.Errorf("refused sources were checked or created: %d checks, %d sources", len(f.databases.targets), len(f.sources.sources["acme"]))
+	}
+}
+
+// A new Postgres source takes neither a custom source's name nor a prefix a
+// custom source's topic is under, existing or not.
+func TestNewSourcesLeaveCustomSourcesTheirs(t *testing.T) {
+	f := newFixture(t)
+	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
+	f.customSources.sources["acme"] = []v1alpha1.CustomSource{{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: v1alpha1.CustomSourceSpec{Topics: []string{"orders"}}}}
+	if status, body := send(t, f.handler, http.MethodPost, "/api/customer/sources", admin, newSource); status != 400 || !strings.Contains(body, "A custom source named shop exists.") {
+		t.Errorf("creating a source of a custom source's name = %d %s, want 400", status, body)
+	}
+	f.customSources.sources["acme"] = []v1alpha1.CustomSource{{ObjectMeta: metav1.ObjectMeta{Name: "pos"}, Spec: v1alpha1.CustomSourceSpec{Topics: []string{"orders", "shop.events"}}}}
+	if status, body := send(t, f.handler, http.MethodPost, "/api/customer/sources", admin, newSource); status != 400 ||
+		!strings.Contains(body, "Custom source pos writes topic shop.events, and the source's topics would start with shop. like it. Choose another name.") {
+		t.Errorf("creating a source with a custom source's topic under its prefix = %d %s, want 400", status, body)
+	}
+	if len(f.sources.sources["acme"]) != 0 {
+		t.Errorf("refused sources were created: %+v", f.sources.sources["acme"])
 	}
 }
 

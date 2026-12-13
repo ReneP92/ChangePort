@@ -254,6 +254,11 @@ lag-test customer="demo":
 cdc-test customer="demo":
     hack/cdc-test.sh {{customer}}
 
+# Write topics as custom sources, rotate their passwords and delete them, on kind
+[group('Local development (kind + Strimzi)')]
+custom-source-test customer="demo":
+    hack/custom-source-test.sh {{customer}}
+
 # Make the database lose a Postgres CDC source's slot, and recover the source as the runbook says
 [group('Local development (kind + Strimzi)')]
 cdc-recovery-test customer="demo":

@@ -1,0 +1,1035 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: customer-acme
+  labels:
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+---
+# The keys of the local object store, for the brokers' tiered storage.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tiered-storage-credentials
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+stringData:
+  AWS_ACCESS_KEY_ID: "changeport"
+  AWS_SECRET_ACCESS_KEY: "changeport-local-only"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: external-listener
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  # One wildcard name covers the bootstrap name and every broker's name.
+  dnsNames:
+    - "*.acme.kafka.changeport.test"
+  secretName: external-listener-tls
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    # Kafka only loads PEM private keys in PKCS#8.
+    encoding: PKCS8
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: local-ca
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  replicas: 1
+  roles:
+    - controller
+    - broker
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "1Gi"
+    limits:
+      memory: "1Gi"
+  jvmOptions:
+    "-XX": {"ActiveProcessorCount":"2","TieredStopAtLevel":"1"}
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: "5Gi"
+        class: "standard"
+        deleteClaim: false
+        kraftMetadata: shared
+  template:
+    pod:
+      volumes:
+        # The tiered storage plugin's cache of chunks fetched back from S3.
+        - name: tiered-storage-cache
+          emptyDir:
+            sizeLimit: 3Gi
+      affinity:
+        # One broker per node.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/pool-name: dual-role}}
+    kafkaContainer:
+      volumeMounts:
+        - name: tiered-storage-cache
+          mountPath: /mnt/tiered-storage-cache
+      env:
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef: {name: tiered-storage-credentials, key: AWS_ACCESS_KEY_ID}
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef: {name: tiered-storage-credentials, key: AWS_SECRET_ACCESS_KEY}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: "acme"
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  kafka:
+    version: 4.3.1
+    metadataVersion: 4.3-IV0
+    image: changeport/kafka:local
+    listeners:
+      # Platform clients inside the cluster, such as the Kafka agent.
+      - name: tls
+        port: 9093
+        type: internal
+        tls: true
+        authentication:
+          type: tls
+      # Customers, over the internet.
+      - name: external
+        port: 9094
+        type: loadbalancer
+        tls: true
+        authentication:
+          type: scram-sha-512
+        configuration:
+          externalTrafficPolicy: Local
+          brokerCertChainAndKey:
+            secretName: external-listener-tls
+            certificate: tls.crt
+            key: tls.key
+          bootstrap:
+            annotations:
+              external-dns.alpha.kubernetes.io/hostname: "bootstrap.acme.kafka.changeport.test"
+          advertisedHostTemplate: b{nodeId}.acme.kafka.changeport.test
+          perBrokerAnnotationsTemplate:
+            external-dns.alpha.kubernetes.io/hostname: "b{nodeId}.acme.kafka.changeport.test"
+    authorization:
+      type: simple
+    # Broker metrics on port 9404, which VictoriaMetrics scrapes with the
+    # tenant label (docs/metrics-labels.md). Only what observability and
+    # usage metering need, to keep the number of series per broker low. The
+    # patterns match names before Prometheus appends _total to counters; JVM
+    # and process metrics are always exported and trimmed when scraped. The
+    # metrics clients push (KIP-714) come out of the same reporter as
+    # clients_* series, which the allowList does not apply to; the Kafka
+    # agent sets up which ones and how they are labelled.
+    metricsConfig:
+      type: strimziMetricsReporter
+      values:
+        allowList:
+          # Health: replication, controller, offline storage.
+          - "kafka_server_replicamanager_(underreplicatedpartitions|underminisrpartitioncount|atminisrpartitioncount|offlinereplicacount|leadercount|partitioncount|isrshrinkspersec|isrexpandspersec|failedisrupdatespersec)"
+          - "kafka_controller_kafkacontroller_(activecontrollercount|activebrokercount|fencedbrokercount|offlinepartitionscount|globalpartitioncount|globaltopiccount|preferredreplicaimbalancecount)"
+          - "kafka_log_logmanager_offlinelogdirectorycount"
+          - "kafka_server_kafkaserver_brokerstate"
+          # Usage per topic: traffic, storage on the brokers and in S3.
+          - "kafka_server_brokertopicmetrics_(bytesin|bytesout|messagesin|bytesrejected|totalproducerequests|totalfetchrequests|failedproducerequests|failedfetchrequests|remotecopybytes|remotecopyerrors|remotefetchbytes|remotefetcherrors)persec"
+          - "kafka_server_brokertopicmetrics_(remotecopylagbytes|remotecopylagsegments|remotelogsizebytes)"
+          - "kafka_log_log_size"
+          # Load: requests, latency, connections, thread saturation.
+          - "kafka_network_requestmetrics_requestspersec"
+          - "kafka_network_requestmetrics_totaltimems.*"
+          - "kafka_network_socketserver_networkprocessoravgidlepercent"
+          - "kafka_server_kafkarequesthandlerpool_requesthandleravgidlepercent"
+          - "kafka_server_socket_server_metrics_connection_count"
+          - "kafka_coordinator_group_groupmetadatamanager_numgroups.*"
+          # What each user with a quota writes, a custom source's
+          # (docs/custom-sources.md): one series per source.
+          - "kafka_server_produce_byte_rate"
+    # Topic history goes to S3 through the Aiven plugin in the Kafka image
+    # (images/kafka). Topics opt in with remote.storage.enable=true.
+    tieredStorage:
+      type: custom
+      remoteStorageManager:
+        className: io.aiven.kafka.tieredstorage.RemoteStorageManager
+        classPath: /opt/kafka/plugins/tiered-storage/*
+        config:
+          storage.backend.class: io.aiven.kafka.tieredstorage.storage.s3.S3Storage
+          storage.s3.bucket.name: "changeport-tiered-storage"
+          storage.s3.region: "us-east-1"
+          storage.s3.endpoint.url: "http://seaweedfs.object-store.svc:8333"
+          storage.s3.path.style.access.enabled: "true"
+          key.prefix: "customer-acme/"
+          chunk.size: "4194304"
+          fetch.chunk.cache.class: io.aiven.kafka.tieredstorage.fetch.cache.DiskChunkCache
+          fetch.chunk.cache.path: /mnt/tiered-storage-cache
+          # 2 GiB, inside the cache volume's 3 GiB.
+          fetch.chunk.cache.size: "2147483648"
+    config:
+      auto.create.topics.enable: false
+      # Clients re-authenticate every minute, so that a user whose password
+      # changed or who was deleted, such as a custom source's, stops within
+      # one, rather than on its next connection.
+      connections.max.reauth.ms: 60000
+      # Tiered topics keep a day on the brokers' disks; the rest is in S3.
+      log.local.retention.ms: 86400000
+      # Reads of history from S3, such as replays, are capped per broker and
+      # run on the remote log reader's own threads, so that consumers of
+      # recent messages, read from local disk, keep their throughput.
+      remote.log.manager.fetch.max.bytes.per.second: 2097152
+      rlmm.config.remote.log.metadata.topic.replication.factor: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      log.retention.check.interval.ms: "15000"
+      remote.log.manager.task.interval.ms: "5000"
+  entityOperator:
+    # Without a memory limit each operator's JVM takes a fifth of the node's
+    # memory as its heap ceiling, so the pair could grow past the room the
+    # broker leaves on its node (and on kind, where every node reports the
+    # whole Docker VM, past the VM). With 512Mi the heap stops at about
+    # 100 MiB; idle, each operator uses about 40 MiB of heap and 250 MiB in all.
+    topicOperator:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 512Mi
+        limits:
+          memory: 512Mi
+      jvmOptions:
+        "-XX": {"ActiveProcessorCount":"2","TieredStopAtLevel":"1"}
+    userOperator:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 512Mi
+        limits:
+          memory: 512Mi
+      jvmOptions:
+        "-XX": {"ActiveProcessorCount":"2","TieredStopAtLevel":"1"}
+---
+# The customer's user. It manages topics, consumer groups and transactions,
+# but cannot change the cluster's configuration, which the platform owns.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: admin
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [All]
+      - resource:
+          type: group
+          name: "*"
+          patternType: literal
+        operations: [All]
+      - resource:
+          type: transactionalId
+          name: "*"
+          patternType: literal
+        operations: [All]
+      # Save the transactional IDs of the Postgres sources' Kafka Connect
+      # worker (docs/cdc.md): a client using one would fence the worker's
+      # leader or a source's task.
+      - type: deny
+        resource:
+          type: transactionalId
+          name: changeport.connect-
+          patternType: prefix
+        operations: [All]
+      - type: deny
+        resource:
+          type: transactionalId
+          name: connect-cluster-changeport.connect
+          patternType: literal
+        operations: [All]
+      # The platform's topics and groups: Kafka Connect's, the schema
+      # registry's, and the Postgres sources' signals, notifications and
+      # heartbeats. Customers reach what they need of them through the
+      # console and the registry gateway.
+      - type: deny
+        resource:
+          type: topic
+          name: changeport.
+          patternType: prefix
+        operations: [All]
+      - type: deny
+        resource:
+          type: group
+          name: changeport.
+          patternType: prefix
+        operations: [All]
+      # Kafka's own topics, such as the consumer groups' offsets and tiered
+      # storage's metadata (__remote_log_metadata): monitoring tools of the
+      # customer's may read them, but nothing of theirs may change them.
+      - type: deny
+        resource:
+          type: topic
+          name: __
+          patternType: prefix
+        operations: [Write, Create, Delete, Alter, AlterConfigs]
+      # The custom sources' topics: the customer reads them and changes their
+      # settings, and only the sources write them (docs/custom-sources.md).
+      - type: deny
+        resource:
+          type: topic
+          name: "legacy"
+          patternType: literal
+        operations: [Write]
+      - type: deny
+        resource:
+          type: topic
+          name: "orders"
+          patternType: literal
+        operations: [Write]
+      - type: deny
+        resource:
+          type: topic
+          name: "payments"
+          patternType: literal
+        operations: [Write]
+      - resource:
+          type: cluster
+        operations: [Describe, DescribeConfigs, IdempotentWrite]
+---
+# The Kafka agent's user on the internal listener: it reads the cluster,
+# keeps topic settings such as tiered storage in place, and reads consumer
+# groups' committed offsets to measure their lag. It may fetch from topics
+# only to tell transaction markers at a partition's end from messages
+# (internal/agent/markers.go), and reads the headers of what it fetches,
+# never a message's contents.
+# It also keeps client telemetry in place, a client metrics subscription and
+# a dynamic broker config, both of which Kafka authorizes as cluster configs.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-agent
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Describe, DescribeConfigs, AlterConfigs, Read]
+      - resource:
+          type: group
+          name: "*"
+          patternType: literal
+        operations: [Describe]
+      - resource:
+          type: cluster
+        operations: [Describe, DescribeConfigs, AlterConfigs]
+---
+# The console's user on the internal listener: it manages the customer's
+# topics within the platform's guardrails (creates and deletes them, adds
+# partitions and changes their retention), reads cluster metadata, which
+# consumer groups read a topic and which transactions are open, and cannot
+# read or write messages.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-console
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Create, Delete, Describe, DescribeConfigs, Alter, AlterConfigs]
+      - resource:
+          type: group
+          name: "*"
+          patternType: literal
+        operations: [Describe]
+      - resource:
+          type: transactionalId
+          name: "*"
+          patternType: literal
+        operations: [Describe]
+      - resource:
+          type: cluster
+        operations: [Describe]
+---
+# The user the console reads messages as, only to show admins a topic's
+# recent messages, and describes the producers that write a topic, which
+# Kafka authorizes as reading it: it reads and describes topics, and nothing
+# else. Without access to consumer groups it never commits offsets, so a
+# tail cannot disturb the customer's consumers.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-tail
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Read, Describe]
+---
+# The user the console moves consumer groups' positions as, when admins reset
+# a group or replay history into a new one, and only while the group has no
+# members. Kafka authorizes committing a group's offsets as reading the group
+# and its topics; the console never fetches messages as this user.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-offsets
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: group
+          name: "*"
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Read, Describe]
+---
+# Lets the console's service account read the Secrets it needs in this
+# namespace, by name, the pods, to show the brokers' health, and the Kafka
+# cluster, for the version it runs in the operators' fleet view.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: changeport-console
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - "changeport-console"
+      - "changeport-tail"
+      - "changeport-offsets"
+      - "acme-cluster-ca-cert"
+      - "admin"
+      - "external-listener-tls"
+      - "source-shop"
+      - "source-pos"
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [kafka.strimzi.io]
+    resources: [kafkas]
+    resourceNames: ["acme"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: changeport-console
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: changeport-console
+subjects:
+  - kind: ServiceAccount
+    name: changeport-console
+    namespace: changeport
+---
+# The Kafka agent (cmd/agent) keeps the platform's topic settings in place:
+# it turns on tiered storage for every topic that can use it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: changeport-agent
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/name: changeport-agent
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: changeport-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: changeport-agent
+        changeport.io/tenant: "acme"
+        changeport.io/kafka-cluster: "acme"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: changeport/agent:local
+          args:
+            - "-bootstrap=acme-kafka-bootstrap.customer-acme.svc:9093"
+            # The cluster's changes go to the timeline (docs/timeline.md).
+            - "-tenant=acme"
+            - "-events-url=http://victoria-logs.metrics.svc:9428"
+            - "-client-metrics-interval=5s"
+          ports:
+            - name: metrics
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: agent-user
+              mountPath: /etc/changeport/agent-user
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /etc/changeport/cluster-ca
+              readOnly: true
+      volumes:
+        # The certificate of the agent's KafkaUser, from the User Operator.
+        - name: agent-user
+          secret:
+            secretName: changeport-agent
+        - name: cluster-ca
+          secret:
+            secretName: acme-cluster-ca-cert
+---
+# Custom source shop's user (docs/custom-sources.md): the customer's
+# programs write the source's topics as it, and nothing else, in
+# transactions of their own under the source's name. Its quota is far above
+# what the brokers take, so it never throttles; with it, the brokers measure
+# what the source writes.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: source-shop
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    changeport.io/part: custom-source
+    changeport.io/source: shop
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "orders"
+          patternType: literal
+        operations: [Write, Describe, DescribeConfigs]
+      - resource:
+          type: topic
+          name: "payments"
+          patternType: literal
+        operations: [Write, Describe, DescribeConfigs]
+      - resource:
+          type: transactionalId
+          name: "shop."
+          patternType: prefix
+        operations: [Write, Describe]
+      - resource:
+          type: cluster
+        operations: [IdempotentWrite, Describe]
+  quotas:
+    producerByteRate: 1073741824
+---
+# Custom source pos's user (docs/custom-sources.md): the customer's
+# programs write the source's topics as it, and nothing else, in
+# transactions of their own under the source's name. Its quota is far above
+# what the brokers take, so it never throttles; with it, the brokers measure
+# what the source writes.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: source-pos
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    changeport.io/part: custom-source
+    changeport.io/source: pos
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "orders"
+          patternType: literal
+        operations: [Write, Describe, DescribeConfigs]
+      - resource:
+          type: transactionalId
+          name: "pos."
+          patternType: prefix
+        operations: [Write, Describe]
+      - resource:
+          type: cluster
+        operations: [IdempotentWrite, Describe]
+  quotas:
+    producerByteRate: 1073741824
+---
+# The custom source controller's user on the internal listener: it checks a
+# topic joining a source and notes where the topic's partitions end, and
+# reads or writes no messages.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-sources
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    changeport.io/part: custom-source
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Describe, DescribeConfigs]
+      - resource:
+          type: cluster
+        operations: [Describe]
+---
+# The schema registry's user on the internal listener: it keeps its schemas
+# in its own topics, and touches nothing else.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-registry
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: changeport.registry.
+          patternType: prefix
+        operations: [Create, Describe, DescribeConfigs, Read, Write]
+      - resource:
+          type: group
+          name: changeport.registry.
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: cluster
+        operations: [Describe, DescribeConfigs]
+---
+# The schema registry, Apicurio Registry, which keeps the Avro schemas of the
+# sources' topics in the customer's Kafka. Customers reach it through the
+# registry gateway; the Connect worker inside the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: changeport-registry
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/name: changeport-registry
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: changeport-registry
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: changeport-registry
+        changeport.io/tenant: "acme"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/pool-name: dual-role}}
+      containers:
+        - name: registry
+          image: quay.io/apicurio/apicurio-registry:3.3.3
+          env:
+            # The image's run-java.sh adds these to the JVM's flags.
+            - name: JAVA_OPTS_APPEND
+              value: "-XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1"
+            - name: APICURIO_STORAGE_KIND
+              value: kafkasql
+            - name: APICURIO_KAFKASQL_BOOTSTRAP_SERVERS
+              value: "acme-kafka-bootstrap:9093"
+            - name: APICURIO_KAFKASQL_TOPIC
+              value: changeport.registry.journal
+            - name: APICURIO_KAFKASQL_SNAPSHOTS_TOPIC
+              value: changeport.registry.snapshots
+            - name: APICURIO_EVENTS_KAFKA_TOPIC
+              value: changeport.registry.events
+            - name: APICURIO_KAFKASQL_CONSUMER_GROUP_PREFIX
+              value: changeport.registry.
+            - name: APICURIO_KAFKASQL_SECURITY_PROTOCOL
+              value: SSL
+            - name: APICURIO_KAFKASQL_SECURITY_SSL_KEYSTORE_TYPE
+              value: PKCS12
+            - name: APICURIO_KAFKASQL_SECURITY_SSL_KEYSTORE_LOCATION
+              value: /mnt/user/user.p12
+            - name: APICURIO_KAFKASQL_SECURITY_SSL_KEYSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: changeport-registry, key: user.password}
+            - name: APICURIO_KAFKASQL_SECURITY_SSL_TRUSTSTORE_TYPE
+              value: PKCS12
+            - name: APICURIO_KAFKASQL_SECURITY_SSL_TRUSTSTORE_LOCATION
+              value: /mnt/cluster-ca/ca.p12
+            - name: APICURIO_KAFKASQL_SECURITY_SSL_TRUSTSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: acme-cluster-ca-cert, key: ca.password}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "512Mi"
+            limits:
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: user
+              mountPath: /mnt/user
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /mnt/cluster-ca
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # The certificate of the registry's KafkaUser, from the User Operator.
+        - name: user
+          secret:
+            secretName: changeport-registry
+        - name: cluster-ca
+          secret:
+            secretName: acme-cluster-ca-cert
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: changeport-registry
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  selector:
+    app.kubernetes.io/name: changeport-registry
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Only the Connect worker reaches the registry, the source controllers, which
+# decode the snapshot notifications with its schemas and set the rules of
+# the custom sources' topics, the console, which decodes the messages it
+# shows admins, the registry gateway and the Snowflake sink; the registry
+# reaches only DNS and the brokers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: changeport-registry
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: changeport}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: changeport-provisioner}}
+        # The console, which decodes the messages it shows with the schemas.
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: changeport}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: changeport-console}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry-gateway}}
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/kind: Kafka}}
+      ports:
+        - {protocol: TCP, port: 9093}
+---
+# The registry gateway (cmd/registry-gateway): customers' clients reach their
+# schema registry through it from the internet, at registry.acme.kafka.changeport.test, over TLS
+# on the cluster's certificate, with their Kafka credentials. It refuses
+# changes to the sources' schemas.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: changeport-registry-gateway
+  namespace: customer-acme
+  labels:
+    app.kubernetes.io/name: changeport-registry-gateway
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: changeport-registry-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: changeport-registry-gateway
+        changeport.io/tenant: "acme"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/pool-name: dual-role}}
+      containers:
+        - name: gateway
+          image: changeport/registry-gateway:local
+          args:
+            - "-upstream=http://changeport-registry:8080/apis/ccompat/v7"
+            - "-username=admin"
+            - "-sources="
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: health
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: kafka-user
+              mountPath: /etc/changeport/kafka-user
+              readOnly: true
+            - name: tls
+              mountPath: /etc/changeport/tls
+              readOnly: true
+      volumes:
+        # The customer's Kafka user's password, which the gateway checks.
+        - name: kafka-user
+          secret:
+            secretName: admin
+            items: [{key: password, path: password}]
+        # The public listener's certificate, whose wildcard name covers the
+        # gateway's.
+        - name: tls
+          secret:
+            secretName: external-listener-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: changeport-registry-gateway
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "registry.acme.kafka.changeport.test"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: changeport-registry-gateway
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+---
+# The gateway takes customers' connections from anywhere, and reaches only
+# DNS and the registry.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: changeport-registry-gateway
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry-gateway}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: 8443}
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: changeport-registry}}
+      ports:
+        - {protocol: TCP, port: 8080}

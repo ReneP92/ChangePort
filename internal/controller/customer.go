@@ -82,12 +82,13 @@ func (r *CustomerReconciler) now() time.Time {
 }
 
 // SetupWithManager registers the reconciler with mgr. A change to a
-// PostgresSource reconciles the Customer of its namespace, whose template
-// renders what the sources run on.
+// PostgresSource or a CustomSource reconciles the Customer of its namespace,
+// whose template renders what the sources run on.
 func (r *CustomerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Customer{}).
 		Watches(&v1alpha1.PostgresSource{}, handler.EnqueueRequestsFromMapFunc(customerOfObject), builder.WithPredicates(sourceChanged)).
+		Watches(&v1alpha1.CustomSource{}, handler.EnqueueRequestsFromMapFunc(customerOfObject), builder.WithPredicates(customSourceChanged)).
 		// The sink runs while the customer has Snowflake destinations, and
 		// reads their key Secrets: only their coming and going counts.
 		Watches(&v1alpha1.SnowflakeDestination{}, handler.EnqueueRequestsFromMapFunc(customerOfObject), builder.WithPredicates(destinationCameOrWent)).
@@ -112,6 +113,16 @@ var sourceChanged = predicate.Funcs{
 		return before.Generation != after.Generation ||
 			!before.DeletionTimestamp.Equal(after.DeletionTimestamp) ||
 			before.Status.PasswordSecret != after.Status.PasswordSecret
+	},
+}
+
+// customSourceChanged lets through the changes to a custom source that change
+// what the template renders for it, its topics and its deletion, not its
+// status.
+var customSourceChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
+			!e.ObjectOld.GetDeletionTimestamp().Equal(e.ObjectNew.GetDeletionTimestamp())
 	},
 }
 
@@ -166,6 +177,9 @@ func (r *CustomerReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	recordAlertThresholds(customer.Name, settings)
 	if spec.Sources, err = r.sources(ctx, spec); err != nil {
+		return ctrl.Result{}, err
+	}
+	if spec.CustomSources, err = r.customSources(ctx, spec); err != nil {
 		return ctrl.Result{}, err
 	}
 	if spec.Destinations, err = r.destinations(ctx, spec); err != nil {
@@ -416,6 +430,22 @@ func (r *CustomerReconciler) sources(ctx context.Context, spec provisioning.Spec
 		sources[i] = provisioning.Source{Name: source.Name, Connector: connector(&source)}
 	}
 	slices.SortFunc(sources, func(a, b provisioning.Source) int { return strings.Compare(a.Name, b.Name) })
+	return sources, nil
+}
+
+// customSources lists the customer's custom sources, by name, including those
+// being deleted: their topics stay closed to other writers until they are
+// gone.
+func (r *CustomerReconciler) customSources(ctx context.Context, spec provisioning.Spec) ([]provisioning.CustomSource, error) {
+	var list v1alpha1.CustomSourceList
+	if err := r.Client.List(ctx, &list, client.InNamespace(spec.Namespace())); err != nil {
+		return nil, fmt.Errorf("list the custom sources of customer %s: %w", spec.CustomerID, err)
+	}
+	sources := make([]provisioning.CustomSource, len(list.Items))
+	for i, source := range list.Items {
+		sources[i] = provisioning.CustomSource{Name: source.Name, Topics: source.Spec.Topics, Deleting: !source.DeletionTimestamp.IsZero()}
+	}
+	slices.SortFunc(sources, func(a, b provisioning.CustomSource) int { return strings.Compare(a.Name, b.Name) })
 	return sources, nil
 }
 

@@ -57,17 +57,23 @@ Everything a customer's sources need is rendered from the one template
 (`internal/provisioning/templates/customer-cluster.yaml.tmpl`) into the
 customer's namespace. It exists only while the customer has a source:
 
-- the KafkaUsers `changeport-connect` and `changeport-registry`;
-- the KafkaConnect `changeport-connect`;
-- the registry's Deployment and Service, `changeport-registry`;
-- a NetworkPolicy for each of the two.
+- with a source of either kind, Postgres or custom
+  ([custom-sources.md](custom-sources.md)): the KafkaUser
+  `changeport-registry`, the registry's Deployment and Service
+  `changeport-registry`, its gateway `changeport-registry-gateway`, and,
+  with a destination, the Snowflake sink `changeport-sink`;
+- with a Postgres source only: the KafkaUser `changeport-connect` and the
+  KafkaConnect `changeport-connect`;
+- a NetworkPolicy for each of them.
 
-These objects are labelled `changeport.io/part: cdc`. Once the template no
-longer renders one, after the last source is gone, the provisioner deletes
-it. It is the only part of the template that is pruned.
+These objects are labelled `changeport.io/part: cdc`. Each custom source's
+KafkaUser `source-<name>`, and `changeport-sources`, the custom source
+controller's, are labelled `changeport.io/part: custom-source`. Once the
+template no longer renders an object of either part, the provisioner
+deletes it; no other object of the template is pruned.
 
-The Customer controller watches the sources, so adding the first one or
-removing the last reconciles the Customer. Its `CDCReady` condition says
+The Customer controller watches both kinds of source, so adding the first
+one or removing the last reconciles the Customer. Its `CDCReady` condition says
 whether the runtime runs, or what it waits for. `Ready` does not include it,
 so it keeps meaning that clients can connect.
 

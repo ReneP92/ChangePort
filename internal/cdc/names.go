@@ -46,6 +46,19 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// SourceOfTopic returns the Postgres source, of sources, under whose prefix
+// a topic is, or "". Only that source writes such a topic: no custom source
+// may (docs/custom-sources.md), and no Postgres source is made whose prefix
+// has a custom source's topic under it.
+func SourceOfTopic(topic string, sources []string) string {
+	for _, source := range sources {
+		if strings.HasPrefix(topic, source+".") {
+			return source
+		}
+	}
+	return ""
+}
+
 func reservedPrefix(name string) string {
 	for _, prefix := range topics.ReservedPrefixes {
 		if strings.HasPrefix(name, prefix) {
