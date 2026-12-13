@@ -103,10 +103,11 @@ The design builds on these, mapped from the code:
   refuses changes to Postgres sources' subjects and the global settings
   (`:132-169`). Compatibility stays `NONE` for Postgres sources, as a rule
   would stop Debezium ([cdc.md](cdc.md#schema-changes)).
-- **The gateway does not clean paths:** `pathSegments` keeps `..`
-  (`gateway.go:204-216`) and the proxy joins the raw path onto
-  `/apis/ccompat/v7` (`:71-73`), so `/../registry/v3/...` may skip every
-  refusal if the registry resolves the dots. Not yet reproduced.
+- **The gateway did not clean paths:** it decided on a path's first
+  segments but passed the raw path on, so `/x/../config` skipped its
+  rules. Reproduced on kind, it was not reachable: Apicurio 3.3.3 answers
+  404 to any path with a dot or empty segment. The gateway now refuses such
+  paths itself and forwards the path its rules checked (#275).
 - **The sink** reads partition 0 of each topic only (`internal/sink/engine.go:399-401`,
   `:604-606`), decodes only Debezium's envelope (`internal/sink/change.go:90-129`,
   `:208-253`), skips tombstones (`:91-93`), and orders a key's changes by
@@ -266,11 +267,11 @@ offered.
 
 ### The gateway
 
-- **First, clean paths** (a fix that stands alone): refuse any request
-  whose path has `.` or `..` segments, or encoded ones, or that cleaning
-  would change; serve only the Confluent-compatible API's top-level paths
-  (`subjects`, `schemas`, `config`, `mode`, `compatibility`, `contexts`),
-  refusing the rest. Reproduce the bypass on kind before fixing it.
+- **Clean paths** (#275, done first, standing alone): the gateway refuses
+  dot and empty segments, escaped or not, serves only the Confluent API's
+  parts clients use (`subjects`, `schemas`, `config`, `mode`,
+  `compatibility`, the list of `contexts`), and forwards the path its rules
+  checked, each segment escaped anew. Rights per user build on that.
 - **Several users:** the gateway takes a list of users, each with its
   password file and its rights. `admin` keeps today's; each custom source's
   user may read everything the customer may, and change only its topics'
@@ -520,8 +521,8 @@ the existing checks refuse a second table of one name in one schema.
 
 Each step is an issue in the milestone, tested on kind end to end.
 
-1. **Gateway: clean paths.** (#275) Reproduce the bypass on kind, then fix it.
-   Stands alone.
+1. **Gateway: clean paths.** (#275) Reproduced on kind (not reachable
+   today), then hardened. Stands alone.
 2. **Spike:** (#276) on kind, confirm (a) Apicurio 3.3.3 takes a subject's
    compatibility through the Confluent API before its first version, and
    refuses an incompatible registration for any user; (b) the lookup that
