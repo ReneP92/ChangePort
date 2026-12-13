@@ -221,8 +221,13 @@ names apart), SCRAM-SHA-512 on the external listener:
   (`producerByteRate`) far above what its cluster profile can take, so it
   never throttles; with a quota set, the brokers report each user's produce
   byte rate, which tells whether a source writes even when its client sends
-  no telemetry. Confirm in the spike (see [Delivery](#delivery)) that the
-  series appear and what they are named, and record the bound in
+  no telemetry. The spike (#276) found the series:
+  `kafka_server_produce_byte_rate{user="<user>", client_id=""}`, in bytes
+  per second over the quota's window, 0 once the user stops writing, and
+  `kafka_server_produce_throttle_time`. Users without a quota have none,
+  `admin` included, so the bound is one series of each per source. The
+  brokers' metrics allowList gains `kafka_server_produce_byte_rate`; changing
+  the allowList rolls no broker. Record the bound in
   [metrics-labels.md](metrics-labels.md).
 
 **Rotating the password:** an admin asks in the console; it sets an
@@ -245,22 +250,26 @@ offered.
   custom source controller sets, through the in-cluster registry, the value
   subject's compatibility to `FULL_TRANSITIVE` before the first version can
   be registered. That lets the common change through (adding a field with a
-  default) and refuses what breaks old or new readers. Whether Apicurio's
-  Confluent-compatible API takes a subject's config before the subject
-  exists, or the native API's artifact rules are needed, is for the spike.
+  default) and refuses what breaks old or new readers. Apicurio's
+  Confluent-compatible API takes a subject's config before its first
+  version (`PUT /config/<subject>`; the spike, #276), and refuses an
+  incompatible registration with 409, error code 409, for every caller,
+  `admin` through the gateway included.
 - **The key never changes:** a key's fields are the warehouse table's merge
   key, and a changed key would merge rows wrongly. The gateway refuses a new
   version of `<topic>-key` once it has one: before passing a registration it
-  looks the schema up under the subject; an existing schema passes, a
-  missing subject passes (the first version), any other schema is refused
+  looks the schema up under the subject (`POST /subjects/<subject>`): 200,
+  an existing schema, passes; 404 with error code 40401, a missing subject,
+  passes (the first version); 404 with 40403, any other schema, is refused
   with "A topic's key can't change. Write to a new topic."
 - **Rules hold for everyone:** a topic's compatibility is the platform's to
   set, so the gateway refuses `admin` changing the config of a custom
   source's subjects too; `admin`'s registrations go through the same rules.
 - **Comparing keys:** serializers in different languages write the same
-  record with different whitespace or property order, so the key rule
-  compares schemas in Avro's canonical form; the registry's lookup does
-  (confirm in the spike).
+  record with different whitespace or attribute order. The registry's
+  lookup finds such a schema, and one with docs added, as the same (the
+  spike, #276); registering it again adds no version. An added property,
+  such as `connect.name`, makes it another schema.
 - **When a topic leaves every custom source,** its subjects keep their
   versions and rules; the console says so. Deleting a topic doesn't delete
   its subjects, as today.
@@ -280,9 +289,14 @@ offered.
   source whose Secret isn't written yet has no user rather than blocking the
   pod.
 - **New users roll the gateway:** a new source changes its pod spec. The
-  gateway runs with enough replicas and a rolling update that registrations
-  keep answering during the roll; serializers retry. If that can't hold, the
-  builder may have the gateway read users from a Secret it watches instead.
+  spike (#276) found that a roll drops connections today: of 438
+  registrations sent every 0.2 seconds while the one replica rolled, 2 got
+  no answer, as the gateway stops accepting connections the moment it is
+  asked to stop, while the load balancer still sends it new ones. So the
+  gateway keeps serving for a few seconds after SIGTERM, failing its
+  readiness first, and runs two replicas with a disruption budget, so that
+  registrations keep answering through a roll. Postgres sources roll it
+  today too, as its sources argument changes.
 - **Its messages** name the source and the topic, in the console's plain
   words, as today's do.
 
@@ -523,12 +537,9 @@ Each step is an issue in the milestone, tested on kind end to end.
 
 1. **Gateway: clean paths.** (#275) Reproduced on kind (not reachable
    today), then hardened. Stands alone.
-2. **Spike:** (#276) on kind, confirm (a) Apicurio 3.3.3 takes a subject's
-   compatibility through the Confluent API before its first version, and
-   refuses an incompatible registration for any user; (b) the lookup that
-   tells a new key from an existing one; (c) the brokers' per-user produce
-   metrics appear with a quota set, and their names and labels. Record the
-   answers here.
+2. **Spike:** (#276) done; its answers are above: compatibility before a
+   first version, the key lookup, the per-user produce metrics, and the
+   gateway dropping connections while it rolls.
 3. **The resource, its user and its rights:** (#277) the CRD, the controller,
    the template's user, rights, quota, Role and registry rendering, the
    compatibility rules, password rotation.
