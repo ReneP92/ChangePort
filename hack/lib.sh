@@ -329,13 +329,29 @@ keep_source_diagnostics() {
 # subjects again. A topic's subjects refer to its row records' and go first.
 # Usage: delete_source_subjects <namespace> <source>
 delete_source_subjects() {
-  local namespace=$1 source=$2 subjects subject left
-  kubectl -n "$namespace" patch postgressource "$source" --type merge -p '{"spec":{"state":"Stopped"}}' >/dev/null 2>&1 &&
-    kubectl -n "$namespace" wait "postgressource/$source" --for=jsonpath='{.status.phase}'=Stopped --timeout=3m >/dev/null 2>&1
+  local namespace=$1 source=$2 deleting reason="" listed subjects subject left
+  # A source already gone, or going, may take the registry with it; a test
+  # that deletes its source deletes its subjects before.
+  deleting=$(kubectl -n "$namespace" get postgressource "$source" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null) || return 0
+  [[ -z $deleting ]] || return 0
+  # The phase says Stopped as soon as the source is asked to stop, the
+  # reason only once its connector has. One that never stops, such as a
+  # broken one, must not stop a cleanup.
+  kubectl -n "$namespace" patch postgressource "$source" --type merge -p '{"spec":{"state":"Stopped"}}' >/dev/null 2>&1 || true
+  for _ in $(seq 90); do
+    reason=$(kubectl -n "$namespace" get postgressource "$source" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null) || true
+    [[ $reason == Stopped ]] && break
+    sleep 2
+  done
+  [[ $reason == Stopped ]] || log "Source $source did not stop: its connector may register its subjects again"
   registry_of() {
     kubectl -n "$namespace" exec changeport-connect-connect-0 -- curl -sf "http://changeport-registry:8080/apis/ccompat/v7$1" "${@:2}" 2>/dev/null
   }
-  subjects=$(registry_of /subjects | jq -r '.[]' 2>/dev/null | grep -E "(^|[.])(${source}|${source//-/_})[.-]") || return 0
+  if ! listed=$(registry_of /subjects); then
+    log "The registry did not answer: source $source's subjects stay in it"
+    return 0
+  fi
+  subjects=$(jq -r '.[]' <<<"$listed" 2>/dev/null | grep -E "(^|[.])(${source}|${source//-/_})[.-]") || return 0
   for subject in $(grep -E -- '-(key|value)$' <<<"$subjects") $(grep -v -E -- '-(key|value)$' <<<"$subjects"); do
     registry_of "/subjects/$subject" -X DELETE >/dev/null || true
     registry_of "/subjects/$subject?permanent=true" -X DELETE >/dev/null || true
