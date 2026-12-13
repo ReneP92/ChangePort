@@ -51,8 +51,12 @@ func capturedRows(t *testing.T) (*Table, []Change) {
 	return changes[0].Table, append(changes[:3:3], changes[4:]...)
 }
 
+// fold folds changes of the table, as the decoder would have decoded them.
 func fold(t *testing.T, table *Table, changes []Change) []Row {
 	t.Helper()
+	for i := range changes {
+		changes[i].Table = table
+	}
 	rows, err := Fold(table, changes)
 	if err != nil {
 		t.Fatal(err)

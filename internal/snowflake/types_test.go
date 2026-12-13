@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamba/avro/v2"
 )
@@ -69,6 +71,12 @@ func loadCaptured(t *testing.T) (*avro.RecordSchema, []capturedRow) {
 	if value == nil {
 		t.Fatal("no value record among the references")
 	}
+	var after avro.Schema
+	for _, field := range envelope.(*avro.RecordSchema).Fields() {
+		if field.Name() == "after" {
+			after = field.Type()
+		}
+	}
 	var rows []capturedRow
 	for _, message := range captured.Messages {
 		if message.Value == "" {
@@ -83,11 +91,11 @@ func loadCaptured(t *testing.T) (*avro.RecordSchema, []capturedRow) {
 			t.Fatalf("message at offset %d: %v", message.Offset, err)
 		}
 		op, _ := decoded["op"].(string)
-		after, ok := unwrap(value, decoded["after"]).(map[string]any)
+		image, ok := unwrap(after, decoded["after"]).(map[string]any)
 		if !ok {
 			continue // a delete
 		}
-		rows = append(rows, capturedRow{offset: message.Offset, op: op, after: after})
+		rows = append(rows, capturedRow{offset: message.Offset, op: op, after: image})
 	}
 	return value, rows
 }
@@ -411,16 +419,250 @@ func TestTypesTheCaptureLacks(t *testing.T) {
 		}
 	}
 
-	// Bytes of a semantic type the mapping does not know, and maps, which
-	// no Postgres type Debezium writes is, are refused rather than landed
-	// as something else.
+	// Bytes of a semantic type the mapping does not know are refused rather
+	// than landed as something else.
 	for _, refused := range []string{
-		`{"type": "bytes", "connect.name": "io.example.Unknown"}`,
-		`{"type": "map", "values": "string"}`,
+		`{"type": "bytes", "connect.name": "io.debezium.data.Unknown"}`,
+		`{"type": "record", "name": "SparseDoubleVector", "namespace": "io.debezium.data", "connect.name": "io.debezium.data.SparseDoubleVector", "fields": [{"name": "dimensions", "type": "int"}]}`,
+		`{"type": "array", "items": {"type": "record", "name": "SparseDoubleVector", "namespace": "io.debezium.data", "fields": [{"name": "dimensions", "type": "int"}]}}`,
 		`{"type": "array", "items": {"type": "array", "items": "int"}}`,
 	} {
 		if _, err := ColumnFor("c", avro.MustParse(refused)); err == nil || !strings.Contains(err.Error(), "no Snowflake type holds") {
 			t.Errorf("%s: %v, want it refused", refused, err)
+		}
+	}
+}
+
+// fieldValue is a value as the sink decodes it: written as the field of a
+// row, then read back into an any, so that a union's branch comes wrapped
+// as hamba/avro wraps it.
+func fieldValue(t *testing.T, schema string, value any) any {
+	t.Helper()
+	row := avro.MustParse(`{"type": "record", "name": "Row", "fields": [{"name": "c", "type": ` + schema + `}]}`)
+	data, err := avro.Marshal(row, map[string]any{"c": value})
+	if err != nil {
+		t.Fatalf("writing %v as %s: %v", value, schema, err)
+	}
+	var decoded map[string]any
+	if err := avro.Unmarshal(row, data, &decoded); err != nil {
+		t.Fatalf("reading %s: %v", schema, err)
+	}
+	return decoded["c"]
+}
+
+// Plain Avro's logical types and complex types, as producers of their own
+// write them, without Debezium's connect.name.
+var plainAvro = []struct {
+	what, schema string
+	value        any
+	typ, text    string
+}{
+	{"a date", `{"type": "int", "logicalType": "date"}`, instant("2026-12-12T00:00:00Z"), "DATE", "2026-12-12"},
+	{"a time in milliseconds", `{"type": "int", "logicalType": "time-millis"}`, 13*time.Hour + 45*time.Minute + 1500*time.Millisecond, "TIME(6)", "13:45:01.500000"},
+	{"a time in microseconds", `{"type": "long", "logicalType": "time-micros"}`, 13*time.Hour + 45*time.Minute + 1123456*time.Microsecond, "TIME(6)", "13:45:01.123456"},
+	{"a timestamp in microseconds", `{"type": "long", "logicalType": "timestamp-micros"}`, instant("2026-12-12T13:45:01.123456Z"), "TIMESTAMP_TZ(6)", "2026-12-12 13:45:01.123456 +00:00"},
+	{"a timestamp before 1970", `{"type": "long", "logicalType": "timestamp-millis"}`, instant("1969-07-20T20:17:40Z"), "TIMESTAMP_TZ(6)", "1969-07-20 20:17:40.000000 +00:00"},
+	{"the last millisecond Snowflake holds", `{"type": "long", "logicalType": "timestamp-millis"}`, instant("9999-12-31T23:59:59.999Z"), "TIMESTAMP_TZ(6)", "9999-12-31 23:59:59.999000 +00:00"},
+	{"a year Snowflake does not hold", `{"type": "long", "logicalType": "timestamp-micros"}`, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), "TIMESTAMP_TZ(6)", refused("the year 10000 is outside Snowflake's, 1 to 9999")},
+	{"a local timestamp in microseconds", `{"type": "long", "logicalType": "local-timestamp-micros"}`, wallClock("2026-12-12T13:45:01.123456"), "TIMESTAMP_NTZ(6)", "2026-12-12 13:45:01.123456"},
+	{"a local timestamp in milliseconds", `{"type": "long", "logicalType": "local-timestamp-millis"}`, wallClock("2026-12-12T13:45:01.5"), "TIMESTAMP_NTZ(6)", "2026-12-12 13:45:01.500000"},
+	{"a decimal", `{"type": "bytes", "logicalType": "decimal", "precision": 10, "scale": 2}`, decimal("1234.5"), "NUMBER(10,2)", "1234.50"},
+	{"a decimal of fixed size", `{"type": "fixed", "name": "Price", "size": 8, "logicalType": "decimal", "precision": 18, "scale": 4}`, decimal("12.3456"), "NUMBER(18,4)", "12.3456"},
+	{"a decimal wider than a NUMBER", `{"type": "bytes", "logicalType": "decimal", "precision": 40, "scale": 0}`, decimal("123"), "TEXT", "123"},
+	{"a uuid", `{"type": "string", "logicalType": "uuid"}`, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "TEXT", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"},
+	{"an enum", `{"type": "enum", "name": "Status", "symbols": ["NEW", "PAID"]}`, "PAID", "TEXT", "PAID"},
+	{"a fixed", `{"type": "fixed", "name": "Hash", "size": 4}`, [4]byte{0xde, 0xad, 0xbe, 0xef}, "BINARY", "DEADBEEF"},
+	{"a map", `{"type": "map", "values": "long"}`, map[string]any{"b": int64(2), "a": int64(1)}, "VARIANT", `{"a":1,"b":2}`},
+	{
+		"a record, with a date and an array",
+		`{"type": "record", "name": "Address", "fields": [{"name": "city", "type": "string"}, {"name": "since", "type": {"type": "int", "logicalType": "date"}}, {"name": "lines", "type": {"type": "array", "items": "string"}}]}`,
+		map[string]any{"city": "Oslo", "since": instant("2020-01-31T00:00:00Z"), "lines": []any{"a", "b"}},
+		"VARIANT", `{"city":"Oslo","lines":["a","b"],"since":"2020-01-31"}`,
+	},
+	{
+		"a record that names its types once and uses them again",
+		`{"type": "record", "name": "Order", "fields": [{"name": "status", "type": {"type": "enum", "name": "Status", "symbols": ["NEW", "PAID"]}}, {"name": "billing", "type": {"type": "record", "name": "Address", "fields": [{"name": "city", "type": "string"}]}}, {"name": "shipping", "type": "Address"}, {"name": "history", "type": {"type": "map", "values": "Status"}}]}`,
+		map[string]any{"status": "NEW", "billing": map[string]any{"city": "Oslo"}, "shipping": map[string]any{"city": "Bergen"}, "history": map[string]any{"may": "PAID"}},
+		"VARIANT", `{"billing":{"city":"Oslo"},"history":{"may":"PAID"},"shipping":{"city":"Bergen"},"status":"NEW"}`,
+	},
+	{
+		"a record that holds itself",
+		`{"type": "record", "name": "Node", "fields": [{"name": "v", "type": "int"}, {"name": "next", "type": ["null", "Node"]}]}`,
+		map[string]any{"v": 1, "next": map[string]any{"Node": map[string]any{"v": 2, "next": nil}}},
+		"VARIANT", `{"next":{"next":null,"v":2},"v":1}`,
+	},
+	{"a map whose one key is named map", `{"type": "map", "values": "long"}`, map[string]any{"map": int64(5)}, "VARIANT", `{"map":5}`},
+	{"a record with a NaN, which JSON has no number for", `{"type": "record", "name": "Reading", "fields": [{"name": "v", "type": "double"}]}`, map[string]any{"v": math.NaN()}, "VARIANT", `{"v":"NaN"}`},
+	// Kafka Connect's types, as a producer the customer runs on Kafka
+	// Connect writes them, land by their Avro types too.
+	{"a Kafka Connect timestamp", `{"type": "long", "connect.name": "org.apache.kafka.connect.data.Timestamp", "logicalType": "timestamp-millis"}`, instant("2026-12-12T13:45:01.5Z"), "TIMESTAMP_TZ(6)", "2026-12-12 13:45:01.500000 +00:00"},
+	{"bytes a producer names", `{"type": "bytes", "connect.name": "com.acme.Hash"}`, []byte{0xca, 0xfe}, "BINARY", "CAFE"},
+	{"a record with a field of type null", `{"type": "record", "name": "Gap", "fields": [{"name": "n", "type": "null"}, {"name": "v", "type": "int"}]}`, map[string]any{"n": nil, "v": 1}, "VARIANT", `{"n":null,"v":1}`},
+	{"a Kafka Connect record", `{"type": "record", "name": "Line", "namespace": "shop", "connect.name": "shop.Line", "fields": [{"name": "sku", "type": "string"}]}`, map[string]any{"sku": "A1"}, "VARIANT", `{"sku":"A1"}`},
+	// Optional fields, the usual kind: hamba/avro decodes most branches
+	// bare, and wraps the rest under their names.
+	{"an optional timestamp", `["null", {"type": "long", "logicalType": "timestamp-micros"}]`, instant("2026-12-12T13:45:01.123456Z"), "TIMESTAMP_TZ(6)", "2026-12-12 13:45:01.123456 +00:00"},
+	{"an optional timestamp, null", `["null", {"type": "long", "logicalType": "timestamp-micros"}]`, nil, "TIMESTAMP_TZ(6)", null},
+	{"an optional date", `["null", {"type": "int", "logicalType": "date"}]`, instant("2026-12-12T00:00:00Z"), "DATE", "2026-12-12"},
+	{"an optional decimal", `["null", {"type": "bytes", "logicalType": "decimal", "precision": 10, "scale": 2}]`, decimal("7.5"), "NUMBER(10,2)", "7.50"},
+	{"an optional enum", `["null", {"type": "enum", "name": "Status", "symbols": ["NEW", "PAID"]}]`, map[string]any{"Status": "NEW"}, "TEXT", "NEW"},
+	{"an optional local timestamp", `["null", {"type": "long", "logicalType": "local-timestamp-micros"}]`, map[string]any{"long.local-timestamp-micros": wallClock("2026-12-12T13:45:01.123456")}, "TIMESTAMP_NTZ(6)", "2026-12-12 13:45:01.123456"},
+	{"an optional map", `["null", {"type": "map", "values": "long"}]`, map[string]any{"map": map[string]any{"a": int64(1)}}, "VARIANT", `{"a":1}`},
+}
+
+// wallClock is a local timestamp as hamba/avro writes and reads it: that
+// wall clock in the process's zone.
+func wallClock(s string) time.Time {
+	t := instant(s + "Z")
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+}
+
+func instant(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func decimal(s string) *big.Rat {
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		panic(s)
+	}
+	return r
+}
+
+func TestPlainAvroTypesMapExactly(t *testing.T) {
+	for _, c := range plainAvro {
+		column, err := ColumnFor("c", avro.MustParse(c.schema))
+		if err != nil {
+			t.Errorf("%s: %v", c.what, err)
+			continue
+		}
+		if got := textOf(column, fieldValue(t, c.schema, c.value)); column.Type != c.typ || got != c.text {
+			t.Errorf("%s lands as %s %q, want %s %q", c.what, column.Type, got, c.typ, c.text)
+		}
+	}
+
+	// A union of several types has no one column to land in; its refusal
+	// names them.
+	_, err := ColumnFor("c", avro.MustParse(`["null", "int", "string"]`))
+	if err == nil || !strings.Contains(err.Error(), "int") || !strings.Contains(err.Error(), "string") {
+		t.Errorf("a union of int and string: %v, want it refused, naming both", err)
+	}
+	// A record's value without one of its fields is not of its schema;
+	// landing the field as null would lose it.
+	record, err := ColumnFor("c", avro.MustParse(`{"type": "record", "name": "Address", "fields": [{"name": "city", "type": "string"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := textOf(record, map[string]any{"town": "Oslo"}); got != refused("field city: a record without it") {
+		t.Errorf("a record without its field lands as %q, want it refused", got)
+	}
+	_, err = ColumnFor("c", avro.MustParse(`{"type": "fixed", "name": "Wait", "size": 12, "logicalType": "duration"}`))
+	if err == nil || !strings.Contains(err.Error(), "duration") {
+		t.Errorf("a duration: %v, want it refused, naming it", err)
+	}
+}
+
+// hamba/avro decodes a local timestamp as the process's zone's time, with
+// the wall clock of the count; it lands as that wall clock.
+func TestLocalTimestampsKeepTheirWallClock(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("UTC+5:30", 5*3600+1800)
+	t.Cleanup(func() { time.Local = local })
+	wall := instant("2026-12-12T13:45:01.123456Z")
+	for logical, count := range map[string]int64{"local-timestamp-micros": wall.UnixMicro(), "local-timestamp-millis": wall.UnixMilli()} {
+		data, err := avro.Marshal(avro.MustParse(`{"type": "record", "name": "Row", "fields": [{"name": "c", "type": "long"}]}`), map[string]any{"c": count})
+		if err != nil {
+			t.Fatal(err)
+		}
+		schema := `{"type": "long", "logicalType": "` + logical + `"}`
+		var decoded map[string]any
+		if err := avro.Unmarshal(avro.MustParse(`{"type": "record", "name": "Row", "fields": [{"name": "c", "type": `+schema+`}]}`), data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		column, err := ColumnFor("c", avro.MustParse(schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := wall.Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000000")
+		if logical == "local-timestamp-micros" {
+			want = "2026-12-12 13:45:01.123456"
+		}
+		if got := textOf(column, decoded["c"]); got != want {
+			t.Errorf("%s lands as %q, want %q", logical, got, want)
+		}
+	}
+}
+
+func TestPlainAvroTypesLandExactly(t *testing.T) {
+	db, _ := testAccount(t)
+	ctx := t.Context()
+	// One row, a column per type: C0, C1 and so on.
+	var columns []Column
+	definitions, texts, loads, reads, args := []string{}, []string{}, []string{}, []string{}, []any{}
+	for i, c := range plainAvro {
+		column, err := ColumnFor(fmt.Sprintf("c%d", i), avro.MustParse(c.schema))
+		if err != nil {
+			t.Fatalf("%s: %v", c.what, err)
+		}
+		columns = append(columns, column)
+		definitions = append(definitions, Identifier(column.Name)+" "+column.Type)
+		texts = append(texts, Identifier(column.Name)+" TEXT")
+		loads = append(loads, fmt.Sprintf(column.Load, Identifier(column.Name)))
+		reads = append(reads, readBack(column))
+		// A value Snowflake does not hold, which stops the table, is left out.
+		var arg any
+		if text, err := column.Text(fieldValue(t, c.schema, c.value)); err == nil && text != nil {
+			arg = *text
+		}
+		args = append(args, arg)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	binds := strings.TrimSuffix(strings.Repeat("?, ", len(columns)), ", ")
+	for _, statement := range []string{
+		"CREATE TABLE PLAIN_TYPES (" + strings.Join(definitions, ", ") + ")",
+		"CREATE TEMPORARY TABLE PLAIN_TYPES_TEXT (" + strings.Join(texts, ", ") + ")",
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO PLAIN_TYPES_TEXT VALUES ("+binds+")", args...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO PLAIN_TYPES SELECT "+strings.Join(loads, ", ")+" FROM PLAIN_TYPES_TEXT"); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	values := make([]sql.NullString, len(columns))
+	pointers := make([]any, len(values))
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+	if err := conn.QueryRowContext(ctx, "SELECT "+strings.Join(reads, ", ")+" FROM PLAIN_TYPES").Scan(pointers...); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range plainAvro {
+		want := c.text
+		switch {
+		case strings.HasPrefix(want, "refused: "):
+			want = null
+		case strings.HasPrefix(c.typ, "TIMESTAMP_TZ"):
+			// Snowflake writes UTC's offset as Z.
+			want = strings.Replace(want, " +00:00", " Z", 1)
+		}
+		got := null
+		if values[i].Valid {
+			got = values[i].String
+		}
+		if got != want {
+			t.Errorf("%s (%s): Snowflake holds %q, want %q", c.what, c.typ, got, want)
 		}
 	}
 }
