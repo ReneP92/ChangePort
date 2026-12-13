@@ -99,6 +99,80 @@ func TestGatewayProxiesTheConfluentAPI(t *testing.T) {
 	}
 }
 
+// The registry gets the path the gateway's rules saw, each segment escaped
+// anew: a subject's escaped slash stays one, and a semicolon, which the
+// registry would take as the start of parameters, stays part of a subject.
+func TestGatewayServesEachPartOfTheConfluentAPI(t *testing.T) {
+	f := newFixture(t)
+	for _, c := range []struct{ method, path, forwarded string }{
+		{http.MethodGet, "/", "/"},
+		{http.MethodGet, "/subjects", "/subjects"},
+		{http.MethodGet, "/subjects/", "/subjects/"},
+		{http.MethodGet, "/subjects/orders-value/versions/latest", "/subjects/orders-value/versions/latest"},
+		{http.MethodGet, "/subjects/a%2Fb-value/versions", "/subjects/a%2Fb-value/versions"},
+		{http.MethodGet, "/subjects/orders-value?deleted=true", "/subjects/orders-value?deleted=true"},
+		{http.MethodGet, "/schemas/ids/7", "/schemas/ids/7"},
+		{http.MethodGet, "/config", "/config"},
+		{http.MethodGet, "/config/orders-value?defaultToGlobal=true", "/config/orders-value?defaultToGlobal=true"},
+		{http.MethodGet, "/mode", "/mode"},
+		{http.MethodGet, "/compatibility/subjects/orders-value/versions/latest", "/compatibility/subjects/orders-value/versions/latest"},
+		{http.MethodGet, "/contexts", "/contexts"},
+		{http.MethodPost, "/subjects/a%2Fb-value/versions?normalize=true", "/subjects/a%2Fb-value/versions?normalize=true"},
+		{http.MethodPut, "/config/;x", "/config/%3Bx"},
+		{http.MethodPut, "/config/orders-value;x", "/config/orders-value%3Bx"},
+	} {
+		f.registry.requests = nil
+		if status, body := f.do(t, c.method, c.path, "admin", f.password, ""); status != http.StatusOK {
+			t.Errorf("%s %s = %d %s, want 200", c.method, c.path, status, body)
+			continue
+		}
+		want := c.method + " /apis/ccompat/v7" + c.forwarded + " "
+		if len(f.registry.requests) != 1 || f.registry.requests[0] != want {
+			t.Errorf("%s %s reached the registry as %q, want %q", c.method, c.path, f.registry.requests, want)
+		}
+	}
+}
+
+// The registry answers such paths with 404 today, but the gateway's rules
+// must not rest on how its upstream treats them.
+func TestGatewayRefusesPathsItDoesNotServe(t *testing.T) {
+	f := newFixture(t)
+	for _, c := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodDelete, "/x/../subjects/app.public.orders-value", http.StatusBadRequest},
+		{http.MethodDelete, "/subjects/x/../app.public.orders-value", http.StatusBadRequest},
+		{http.MethodPut, "/x/%2e%2e/config", http.StatusBadRequest},
+		{http.MethodGet, "/%2E%2E/registry/v3/groups", http.StatusBadRequest},
+		{http.MethodGet, "/subjects//versions", http.StatusBadRequest},
+		{http.MethodGet, "//subjects", http.StatusBadRequest},
+		{http.MethodPut, "//", http.StatusBadRequest},
+		{http.MethodGet, "/./subjects", http.StatusBadRequest},
+		{http.MethodGet, "/subjects/%2e/versions", http.StatusBadRequest},
+		{http.MethodGet, "/registry/v3/groups", http.StatusNotFound},
+		{http.MethodGet, "/apis/ccompat/v7/subjects", http.StatusNotFound},
+		{http.MethodPost, "/exporters", http.StatusNotFound},
+		// Clients only list contexts; the registry has none below.
+		{http.MethodDelete, "/contexts/.ctx/subjects/app.public.orders-value", http.StatusNotFound},
+	} {
+		status, body := f.do(t, c.method, c.path, "admin", f.password, `{}`)
+		var refusal struct {
+			Message string `json:"message"`
+		}
+		if status != c.status || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Message != "The registry does not serve this path." {
+			t.Errorf("%s %s = %d %s, want %d and the gateway's message", c.method, c.path, status, body, c.status)
+		}
+	}
+	if len(f.registry.requests) != 0 {
+		t.Errorf("the registry got requests:\n%s", strings.Join(f.registry.requests, "\n"))
+	}
+	// Credentials come first: a client without them learns nothing of paths.
+	if status, _ := f.do(t, http.MethodGet, "/x/../subjects", "", "", ""); status != http.StatusUnauthorized {
+		t.Errorf("an unclean path without credentials = %d, want 401", status)
+	}
+}
+
 func TestGatewayHidesThePlatformsSubjects(t *testing.T) {
 	f := newFixture(t)
 	status, body := f.do(t, http.MethodGet, "/subjects", "admin", f.password, "")

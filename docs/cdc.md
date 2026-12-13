@@ -312,7 +312,16 @@ include, so `Ready` keeps meaning that clients can connect.
   (`cmd/registry-gateway`, `images/registry-gateway`), one per customer with
   sources, at `https://registry.<customer>.<domain>`.
   - It serves the registry's Confluent-compatible API at its root, so a
-    Confluent client's `schema.registry.url` is that address.
+    Confluent client's `schema.registry.url` is that address. Only that
+    API's parts clients use are served (`subjects`, `schemas`, `config`,
+    `mode`, `compatibility`, `contexts`); the registry's native API and the
+    rest answer 404. A path with a dot or empty segment, escaped or not, is
+    refused with 400 rather than resolved, and the registry gets the path
+    rebuilt from the segments the rules below saw, each escaped anew, so
+    that it serves the path they decided on: a `;`, which Apicurio would
+    take as the start of parameters and drop, stays part of a subject.
+    Apicurio refuses dot and empty segments too, but the rules don't rest on
+    it (#275).
   - TLS uses the cluster's wildcard certificate, which it reloads when
     cert-manager renews it. It has its own load balancer, which keeps
     clients' addresses.

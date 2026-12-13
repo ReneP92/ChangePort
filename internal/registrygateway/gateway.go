@@ -100,7 +100,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, 40101, "Use your Kafka credentials: the username and password of your client.properties.")
 		return
 	}
-	if reason := g.refusal(r); reason != "" {
+	segments, status := servable(r.URL)
+	if status != 0 {
+		g.config.Logger.Info("refused a path", "client", client, "method", r.Method, "path", r.URL.EscapedPath())
+		writeError(w, status, status*100, "The registry does not serve this path.")
+		return
+	}
+	forward(r.URL, segments)
+	if reason := g.refusal(r.Method, segments); reason != "" {
 		g.config.Logger.Info("refused a change", "client", client, "method", r.Method, "path", r.URL.Path)
 		writeError(w, http.StatusForbidden, 40301, reason)
 		return
@@ -133,9 +140,8 @@ func (g *Gateway) authenticated(r *http.Request) bool {
 // schemas of the customer's sources, and of the platform's topics, belong to
 // the platform: their versions, compatibility and mode stay as the
 // connectors need them. So do the registry's global settings.
-func (g *Gateway) refusal(r *http.Request) string {
-	segments := pathSegments(r.URL)
-	if len(segments) == 0 || r.Method == http.MethodGet || r.Method == http.MethodHead {
+func (g *Gateway) refusal(method string, segments []string) string {
+	if len(segments) == 0 || method == http.MethodGet || method == http.MethodHead {
 		return ""
 	}
 	switch {
@@ -147,7 +153,7 @@ func (g *Gateway) refusal(r *http.Request) string {
 		return fmt.Sprintf("The compatibility of %s belongs to its Postgres source, and cannot change.", segments[1])
 	case segments[0] == "subjects" && len(segments) >= 2 && g.protected(segments[1]):
 		// Looking a schema up under a subject is a POST that changes nothing.
-		if r.Method == http.MethodPost && len(segments) == 2 {
+		if method == http.MethodPost && len(segments) == 2 {
 			return ""
 		}
 		return fmt.Sprintf("The schemas of %s belong to its Postgres source, and cannot change.", segments[1])
@@ -199,21 +205,52 @@ func (g *Gateway) hidePlatformSubjects(response *http.Response) error {
 	return nil
 }
 
-// pathSegments splits the request's path, unescaping each segment: a
-// subject may hold a slash, escaped as %2F.
-func pathSegments(u *url.URL) []string {
-	var segments []string
-	for segment := range strings.SplitSeq(strings.Trim(u.EscapedPath(), "/"), "/") {
-		if segment == "" {
-			continue
-		}
+// servedRoots are the parts of the Confluent-compatible API the gateway
+// serves. The registry's native API, and parts customers have no use for,
+// such as exporters, stay inside the cluster.
+var servedRoots = []string{"subjects", "schemas", "config", "mode", "compatibility", "contexts"}
+
+// servable returns a path's segments, each unescaped (a subject may hold a
+// slash, escaped as %2F), or the status the gateway refuses the path with.
+// Dot and empty segments, escaped or not, are refused rather than resolved;
+// the registry refuses them too, but the rules must not rest on that. One
+// trailing slash is served, as the registry serves it.
+func servable(u *url.URL) (segments []string, status int) {
+	escaped := u.EscapedPath()
+	if escaped == "" || escaped == "/" {
+		return nil, 0
+	}
+	for segment := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(escaped, "/"), "/"), "/") {
 		unescaped, err := url.PathUnescape(segment)
-		if err != nil {
-			unescaped = segment
+		if err != nil || unescaped == "" || unescaped == "." || unescaped == ".." {
+			return nil, http.StatusBadRequest
 		}
 		segments = append(segments, unescaped)
 	}
-	return segments
+	// Clients list contexts; the registry has none below.
+	if !slices.Contains(servedRoots, segments[0]) || segments[0] == "contexts" && len(segments) > 1 {
+		return nil, http.StatusNotFound
+	}
+	return segments, 0
+}
+
+// forward sets a path to the segments the gateway's rules see, each escaped
+// anew, so that the registry serves the same path: a semicolon, which it
+// would take as the start of parameters and drop, stays part of a subject.
+func forward(u *url.URL, segments []string) {
+	if len(segments) == 0 {
+		return
+	}
+	trailing := ""
+	if strings.HasSuffix(u.EscapedPath(), "/") {
+		trailing = "/"
+	}
+	escaped := make([]string, len(segments))
+	for i, segment := range segments {
+		escaped[i] = url.PathEscape(segment)
+	}
+	u.Path = "/" + strings.Join(segments, "/") + trailing
+	u.RawPath = "/" + strings.Join(escaped, "/") + trailing
 }
 
 // clientAddress is the client's IP address, from the connection: the load
