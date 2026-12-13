@@ -77,7 +77,8 @@ export const testEmail = (run: string, role: string) => `${run}-${role}+clerk_te
  */
 export const operatorEmail = "e2e-operator+clerk_test@example.com";
 export const testEmailPattern = /^e2e[a-z0-9]+-[a-z0-9-]+\+clerk_test@example\.com$/;
-export const testOrganizationPattern = /^E2E e2e[a-z0-9]+ [A-Z]$/;
+// A letter, and the words of a longer name, which a test may give.
+export const testOrganizationPattern = /^E2E e2e[a-z0-9]+ [A-Z]( [A-Za-z ]+)?$/;
 /** Labels the customers the tests create, by run. */
 export const runLabel = "changeport.io/e2e-run";
 

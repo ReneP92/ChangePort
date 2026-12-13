@@ -1,7 +1,7 @@
 import { clerk } from "@clerk/testing/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { clerkClient, kubectl, readFixtures, testEmail } from "./fixtures";
-import { expectNoSidewaysScroll } from "./helpers";
+import { expectFits, expectNoSidewaysScroll } from "./helpers";
 
 // The operator console, signed in as this run's staff member. The customer
 // it provisions is named like the run's organizations, so that the teardown
@@ -42,7 +42,8 @@ test("an operator provisions a customer, watches it get ready, and deprovisions 
   // Creating a cluster takes a minute or two, deleting it about one.
   test.setTimeout(10 * 60_000);
   const clerkAPI = clerkClient();
-  const displayName = `E2E ${fixtures.run} C`;
+  // A company's long name, which the tables wrap.
+  const displayName = `E2E ${fixtures.run} C Northern European Logistics and Distribution Holdings`;
   const invited = testEmail(fixtures.run, "invited");
   await openOperatorConsole(page);
 
@@ -116,6 +117,7 @@ test("an operator provisions a customer, watches it get ready, and deprovisions 
     .click();
   await expect(fleetRow).toContainText("Healthy");
   await expect(fleetRow).toContainText("1 of 1");
+  await expectFits(main.locator("table"));
   await expectNoSidewaysScroll(page);
   await page.goto(customerPage);
 
@@ -126,6 +128,7 @@ test("an operator provisions a customer, watches it get ready, and deprovisions 
     .click();
   const row = main.getByRole("row").filter({ hasText: id });
   await expect(row.getByRole("img", { name: "4 of 4 parts ready" })).toBeVisible();
+  await expectFits(main.locator("table"));
   await expectNoSidewaysScroll(page);
   await row.getByRole("link", { name: displayName }).click();
 
