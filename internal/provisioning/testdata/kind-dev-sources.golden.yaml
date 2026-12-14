@@ -916,6 +916,12 @@ spec:
     # Each task writes its records and its offsets in one transaction, so a
     # restarted task neither repeats nor skips a change (docs/cdc.md).
     exactly.once.source.support: enabled
+    # A worker that loses its group's coordinator for a few seconds, as when
+    # the broker restarts, gives up its tasks and rejoins as a new member;
+    # the group then holds the lost tasks back this long for their old
+    # member to return. With one worker none returns, so its sources would
+    # stop for the default 5 minutes.
+    scheduled.rebalance.max.delay.ms: 0
     # Connector configurations name the files of the mounted Secrets rather
     # than holding passwords: ${directory:/mnt/sources:<source>}.
     config.providers: directory
