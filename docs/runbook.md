@@ -38,6 +38,7 @@ it and runs in the namespace `customer-c-7f3k2q`, with brokers
 - [A scrape target is down](#a-scrape-target-is-down)
 - [A Postgres source fails](#a-postgres-source-fails)
 - [A source's database is unreachable](#a-sources-database-is-unreachable)
+- [A hanging transaction](#a-hanging-transaction)
 - [A replication slot left behind](#a-replication-slot-left-behind)
 - [A lost replication slot](#a-lost-replication-slot)
 
@@ -96,6 +97,8 @@ customer (`tenant`), its cluster and the environment, and links its section:
 | `PostgresSourceTaskFailed`, `PostgresSourceBehind`, `PostgresSourceRetainedWALHigh`, `PostgresSourcePausedLong` | warn | [A Postgres source fails](#a-postgres-source-fails) |
 | `PostgresSourceDatabaseUnreachable` | warn | [A source's database is unreachable](#a-sources-database-is-unreachable) |
 | `PostgresSourceSlotNotDropped` | warn | [A replication slot left behind](#a-replication-slot-left-behind) |
+| `KafkaConnectTransactionHanging` | page | [A hanging transaction](#a-hanging-transaction) |
+| `KafkaConnectTransactionEnded`, `KafkaConnectTransactionsUnchecked` | warn | [A hanging transaction](#a-hanging-transaction) |
 | `Watchdog` | none | [Alerting](#alerting) |
 
 Alerts about customers' own applications, such as a consumer group that
@@ -1050,6 +1053,85 @@ from the source controller, through the database, and go on.
    ```bash
    kubectl -n customer-c-7f3k2q annotate kafkaconnector shop-x1y2z3 strimzi.io/restart=true
    kubectl -n customer-c-7f3k2q delete pod changeport-connect-connect-0
+   ```
+
+## A hanging transaction
+
+Alerts: `KafkaConnectTransactionHanging` (page),
+`KafkaConnectTransactionEnded` and `KafkaConnectTransactionsUnchecked`
+(warn).
+
+A transaction hangs when a partition it wrote to never gets the marker
+that ends it, while its coordinator has it ended, as after a broker crash
+lost the marker ([cdc.md](cdc.md#hanging-transactions)). Kafka never ends
+it by itself. On Kafka Connect's offsets topic it keeps the worker from
+starting any connector: the sources stay Pending ("The connector is
+starting.") or stop streaming, and the worker's thread dump shows
+`KafkaOffsetBackingStore.start` waiting in `KafkaBasedLog.readToLogEnd`. On
+a source's topic, read_committed consumers, the Snowflake sink among them,
+read nothing past it.
+
+The transactions controller ends such a transaction on any topic Kafka
+Connect writes about 2 minutes after it hangs, records it on the timeline,
+and counts it. It leaves two kinds to an operator, which page: one on a
+source's topic or notifications whose coordinator no longer says how it
+ended, and one of a producer no coordinator lists.
+
+1. **`KafkaConnectTransactionEnded`: find out how the marker was lost.**
+   The customer's sources stalled for those minutes and recovered by
+   themselves. The timeline says which partition and producer; look at the
+   brokers' restarts just before it (a crash, a volume problem) in their
+   logs, and keep what you find, as a lost marker is a Kafka bug or a lost
+   write worth reporting upstream.
+2. **`KafkaConnectTransactionHanging` or `KafkaConnectTransactionsUnchecked`:
+   read why the controller does not.** Its log names the customer, and the
+   error or the transaction it leaves to you ("needs an operator"):
+
+   ```bash
+   kubectl -n changeport logs deploy/changeport-provisioner --since=1h | grep -i transaction
+   ```
+
+   A KafkaUser `changeport-transactions` that is not Ready, or a broker
+   that does not answer, are the usual causes of errors; the controller
+   ends the transaction once they are fixed. A transaction it leaves to
+   you needs step 3.
+3. **End it by hand**, if the controller still cannot, with
+   `kafka-transactions.sh` as `changeport-transactions`, from the Connect
+   worker's pod. `describe-producers` shows the partition the controller's
+   log names, with the start offset of the transaction open there
+   (`find-hanging` only lists transactions open for 15 minutes); `abort`
+   ends it:
+
+   ```bash
+   ns=customer-c-7f3k2q
+   kubectl -n $ns get secret changeport-transactions -o jsonpath='{.data.user\.p12}' | base64 -d |
+     kubectl -n $ns exec -i changeport-connect-connect-0 -- bash -c 'cat > /tmp/transactions.p12'
+   kubectl -n $ns exec changeport-connect-connect-0 -- bash -c "cat > /tmp/transactions.properties <<PROPS
+   security.protocol=SSL
+   ssl.keystore.type=PKCS12
+   ssl.keystore.location=/tmp/transactions.p12
+   ssl.keystore.password=$(kubectl -n $ns get secret changeport-transactions -o jsonpath='{.data.user\.password}' | base64 -d)
+   ssl.truststore.type=PKCS12
+   ssl.truststore.location=/mnt/cluster-ca/ca.p12
+   ssl.truststore.password=\$(cat /mnt/cluster-ca/ca.password)
+   PROPS"
+   kafka() { kubectl -n $ns exec changeport-connect-connect-0 -- /opt/kafka/bin/kafka-transactions.sh \
+     --bootstrap-server ${ns#customer-}-kafka-bootstrap:9093 --command-config /tmp/transactions.properties "$@"; }
+   kafka describe-producers --topic shop.public.orders --partition 0
+   kafka abort --topic shop.public.orders --partition 0 --start-offset 262598
+   ```
+
+   Aborting a transaction its coordinator committed drops its records from
+   that partition: on the offsets topic, the task then reads from the
+   offsets before it and writes its records again. On a source's topic,
+   the source skips them, as its offsets went on, and on its
+   notifications, a snapshot may never be seen to complete. After aborting
+   one there, copy the source's tables again, so that the rows it skipped
+   come back as their current values, and a new snapshot reports its
+   progress:
+
+   ```bash
+   kubectl -n $ns annotate postgressource shop changeport.io/resnapshot="$(date -u +%FT%TZ)" --overwrite
    ```
 
 ## A source's database is unreachable

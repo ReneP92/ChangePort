@@ -179,6 +179,8 @@ type runtimeValues struct {
 	CustomSourceByteRate int
 	// SourcesUser is the custom source controller's user.
 	SourcesUser string
+	// TransactionsUser is the transactions controller's user.
+	TransactionsUser string
 }
 
 // sinkValues are the template's values for the Snowflake sink.
@@ -253,6 +255,7 @@ func RenderYAML(spec Spec) ([]byte, error) {
 			SourceLabel:            SourceLabel,
 			CustomSourceByteRate:   customSourceByteRate,
 			SourcesUser:            SourcesUser,
+			TransactionsUser:       TransactionsUser,
 		}
 		if image := spec.Platform.RegistryGatewayImage; image != "" {
 			names := make([]string, len(spec.Sources))

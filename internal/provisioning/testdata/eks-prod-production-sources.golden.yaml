@@ -785,6 +785,62 @@ spec:
           type: cluster
         operations: [Describe, DescribeConfigs]
 ---
+# The transactions controller's user on the internal listener (docs/cdc.md,
+# Hanging transactions). It finds the transactions open on the topics Kafka
+# Connect writes, which describing their producers takes Read for, and asks
+# their coordinators about them; it ends those a broker restart left open by
+# writing their markers, which takes ClusterAction. Kafka grants that for
+# every partition, so the controller limits itself to these topics.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: changeport-transactions
+  namespace: customer-acme
+  labels:
+    strimzi.io/cluster: "acme"
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: changeport.connect.
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: topic
+          name: changeport.cdc.
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: topic
+          name: "app."
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: topic
+          name: "billing."
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: transactionalId
+          name: connect-cluster-changeport.connect
+          patternType: literal
+        operations: [Describe]
+      - resource:
+          type: transactionalId
+          name: changeport.connect-
+          patternType: prefix
+        operations: [Describe]
+      - resource:
+          type: cluster
+        operations: [ClusterAction]
+---
 # The schema registry's user on the internal listener: it keeps its schemas
 # in its own topics, and touches nothing else.
 apiVersion: kafka.strimzi.io/v1

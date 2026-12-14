@@ -21,6 +21,7 @@ restarts, which affect everything, show everywhere.
 | The brokers started or stopped throttling a client | vmalert, Alertmanager and the provisioner | Within a minute or two, stamped with when it started and stopped |
 | A Snowflake destination's table started landing, stopped, with why, or catches up again, a resync replaced its rows, or the destination was paused or resumed ([snowflake.md](snowflake.md)) | The provisioner | Within seconds of the sink's report; a resync stamped with when it finished |
 | A Postgres source table's columns or key changed, with what that does to the topic's consumers ([cdc.md](cdc.md#schema-changes)) | The provisioner | Within about a minute of the first row change after the `ALTER TABLE`, as Debezium registers the new schema only then |
+| A hanging transaction on a topic Kafka Connect writes, which the platform ended ([cdc.md](cdc.md#hanging-transactions)) | The provisioner | At once, about 2 minutes after the transaction hung |
 
 Changes are found by comparing the cluster from one look to the next, so a
 change the agent finds is stamped with when it found it, up to 30 seconds
@@ -68,7 +69,9 @@ For operators:
   it compares with the one before once a minute
   (`internal/controller/schemachanges.go`); its events name the table and
   its topic, so they show on the topic's page and on the pages of the
-  groups that read it.
+  groups that read it. The transactions controller records each hanging
+  transaction it ends (`internal/controller/transactions.go`), naming its
+  topic.
 - **Writers never wait for the store:** each keeps events in memory and
   writes them in batches, again while VictoriaLogs is down, up to 10,000
   events (`internal/events`). The `changeport_events_*` metrics count what

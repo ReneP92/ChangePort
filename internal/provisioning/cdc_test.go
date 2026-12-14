@@ -53,7 +53,7 @@ func TestRenderCDCRuntimeOnlyWithSources(t *testing.T) {
 		}
 	}
 	want := []string{
-		"KafkaUser changeport-connect", "KafkaUser changeport-registry", "ConfigMap changeport-connect-metrics", "KafkaConnect changeport-connect",
+		"KafkaUser changeport-connect", "KafkaUser changeport-transactions", "KafkaUser changeport-registry", "ConfigMap changeport-connect-metrics", "KafkaConnect changeport-connect",
 		"KafkaTopic changeport.cdc.signals.app", "KafkaTopic changeport.cdc.notifications.app", "KafkaTopic changeport.cdc.heartbeat.app", "KafkaConnector app-x1y2z3",
 		"KafkaTopic changeport.cdc.signals.billing", "KafkaTopic changeport.cdc.notifications.billing", "KafkaTopic changeport.cdc.heartbeat.billing",
 		"Deployment changeport-registry", "Service changeport-registry",
@@ -62,6 +62,30 @@ func TestRenderCDCRuntimeOnlyWithSources(t *testing.T) {
 	}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("CDC objects = %v, want %v", kinds, want)
+	}
+}
+
+// The transactions controller's user finds the transactions open on the
+// topics Kafka Connect writes, and ends those a broker restart left open:
+// it may read no other topic, and write nothing but transaction markers.
+func TestRenderTransactionsUser(t *testing.T) {
+	spec := acme
+	spec.Sources = sources
+	user := objectNamed(t, renderSpec(t, spec), "KafkaUser", TransactionsUser)
+	if kind, _, _ := unstructured.NestedString(user.Object, "spec", "authentication", "type"); kind != "tls" {
+		t.Errorf("%s authenticates with %q, want tls", TransactionsUser, kind)
+	}
+	want := []string{
+		"allow topic changeport.connect. prefix [Describe Read]",
+		"allow topic changeport.cdc. prefix [Describe Read]",
+		"allow topic app. prefix [Describe Read]",
+		"allow topic billing. prefix [Describe Read]",
+		"allow transactionalId connect-cluster-changeport.connect literal [Describe]",
+		"allow transactionalId changeport.connect- prefix [Describe]",
+		"allow cluster  literal [ClusterAction]",
+	}
+	if got := rights(t, user); !slices.Equal(got, want) {
+		t.Errorf("%s's rights = %v, want %v", TransactionsUser, got, want)
 	}
 }
 
@@ -145,10 +169,14 @@ func TestRenderCDCUsersCannotReadCustomerTopics(t *testing.T) {
 	// which Kafka lets commit offsets only as a reader
 	// (TestRenderOffsetsUserOnlyCommits), and the agent, which looks at the
 	// transaction markers at partitions' ends
-	// (TestRenderPlatformUsersCannotTouchMessages), only these read topics,
-	// all of them the platform's.
+	// (TestRenderPlatformUsersCannotTouchMessages), and the transactions
+	// controller's, which Kafka lets describe the producers of only the
+	// topics it may read, the topics Kafka Connect writes
+	// (TestRenderTransactionsUser), only these read topics, all of them the
+	// platform's.
 	for _, obj := range objects {
-		if obj.GetKind() != "KafkaUser" || obj.GetName() == AdminUser || obj.GetName() == TailUser || obj.GetName() == OffsetsUser || obj.GetName() == AgentUser {
+		if obj.GetKind() != "KafkaUser" || obj.GetName() == AdminUser || obj.GetName() == TailUser || obj.GetName() == OffsetsUser || obj.GetName() == AgentUser ||
+			obj.GetName() == TransactionsUser {
 			continue
 		}
 		for _, acl := range acls(t, obj) {
@@ -347,7 +375,7 @@ func TestReconcileReportsTheCDCRuntimeApart(t *testing.T) {
 		t.Errorf("CDC = %+v, want it waiting for the Connect user", progress.CDC)
 	}
 
-	for _, user := range []string{ConnectUser, RegistryUser} {
+	for _, user := range []string{ConnectUser, TransactionsUser, RegistryUser} {
 		cluster.setStatus(kafkaUserGVK, spec.Namespace(), user, readyTrue)
 	}
 	if progress, _ = p.Reconcile(t.Context(), spec); progress.CDC.Object != "KafkaConnect customer-acme/changeport-connect" {
@@ -412,7 +440,7 @@ func TestReconcileReportsTheRegistryOfCustomSources(t *testing.T) {
 	spec.Sources = sources
 	spec.Destinations = []Destination{{Name: "warehouse", Source: "app"}}
 	provision(t, p, spec)
-	for _, user := range []string{ConnectUser, Sink} {
+	for _, user := range []string{ConnectUser, TransactionsUser, Sink} {
 		cluster.setStatus(kafkaUserGVK, spec.Namespace(), user, readyTrue)
 	}
 	cluster.setStatus(connectGVK, spec.Namespace(), ConnectCluster, readyTrue)
@@ -490,7 +518,7 @@ func TestReconcilePrunesTheCDCRuntime(t *testing.T) {
 		"ConfigMap:customer-acme/changeport-connect-metrics",
 		"Deployment:customer-acme/changeport-registry", "Deployment:customer-acme/changeport-registry-gateway", "KafkaConnect:customer-acme/changeport-connect", "KafkaConnector:customer-acme/app-x1y2z3",
 		"KafkaTopic:customer-acme/changeport.cdc.heartbeat.app", "KafkaTopic:customer-acme/changeport.cdc.notifications.app", "KafkaTopic:customer-acme/changeport.cdc.signals.app",
-		"KafkaUser:customer-acme/changeport-connect", "KafkaUser:customer-acme/changeport-registry",
+		"KafkaUser:customer-acme/changeport-connect", "KafkaUser:customer-acme/changeport-registry", "KafkaUser:customer-acme/changeport-transactions",
 		"NetworkPolicy:customer-acme/changeport-connect-egress", "NetworkPolicy:customer-acme/changeport-registry",
 		"NetworkPolicy:customer-acme/changeport-registry-gateway",
 		"Service:customer-acme/changeport-registry", "Service:customer-acme/changeport-registry-gateway",

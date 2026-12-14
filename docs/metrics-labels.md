@@ -168,6 +168,18 @@ JVM's own:
 | `kafka_connect_source_record_poll_total`, `kafka_connect_source_record_write_total` | Records the task has read from Debezium and written to Kafka |
 | `kafka_connect_task_record_errors_total`, `kafka_connect_task_record_failures_total` | Records the task could not handle |
 
+The transactions controller, in the provisioner, reads the transactions
+open on the topics Kafka Connect writes every 30 seconds, for each customer
+with sources, and ends those that hang
+([cdc.md](cdc.md#hanging-transactions)). Its series have `tenant` alone,
+which the `changeport-provisioner` job copies into `cluster`:
+
+| Metric | Meaning |
+| --- | --- |
+| `changeport_transactions_hanging` | The hanging transactions it found and could not end, or leaves to an operator, at its last look |
+| `changeport_transactions_ended_total` | The hanging transactions it ended |
+| `changeport_transactions_checked_timestamp_seconds` | When it last read the transactions; it stops moving while the cluster does not answer |
+
 ## Custom sources
 
 Each custom source's Kafka user, `source-<name>` (docs/custom-sources.md),

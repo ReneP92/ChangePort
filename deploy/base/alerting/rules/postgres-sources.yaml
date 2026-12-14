@@ -218,3 +218,44 @@ groups:
           summary: "Postgres source {{ $labels.source }} has been paused for a day"
           description: "A paused source keeps its slot, which keeps every change since it paused in the database's WAL."
           docs: alerts.html#a-source-has-been-paused-for-a-day
+  # The transactions on the topics Kafka Connect writes, which the
+  # transactions controller watches for those that hang (docs/cdc.md,
+  # Hanging transactions).
+  - name: kafka-connect
+    rules:
+      # The controller found a hanging transaction it could not end, or
+      # leaves to an operator: Kafka Connect cannot start the customer's
+      # sources, or a source's consumers read nothing past it, until it ends.
+      - alert: KafkaConnectTransactionHanging
+        expr: changeport_transactions_hanging > 0
+        for: 5m
+        labels:
+          severity: page
+          audience: operator
+        annotations:
+          summary: "A hanging transaction blocks Kafka Connect of {{ $labels.tenant }}"
+          description: "A transaction on a topic Kafka Connect writes never got the marker that ends it, and the transactions controller cannot end it, or does not know how it ended. Kafka Connect waits for it before it starts any connector, and read_committed consumers read nothing past it."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-hanging-transaction
+      # The controller ended a hanging transaction: the customer's sources
+      # stalled for a few minutes, and a broker lost a transaction's marker,
+      # which Kafka should never do.
+      - alert: KafkaConnectTransactionEnded
+        expr: increase(changeport_transactions_ended_total[1h]) > 0
+        labels:
+          severity: warn
+          audience: operator
+        annotations:
+          summary: "Changeport ended a hanging transaction of Kafka Connect of {{ $labels.tenant }}"
+          description: "A transaction on a topic Kafka Connect writes never got the marker that ends it, so Kafka Connect could not start the customer's sources until the transactions controller ended it, within minutes. The timeline says which; find out how the marker was lost."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-hanging-transaction
+      # The controller has not read the transactions for a while, so it
+      # would not see one hang.
+      - alert: KafkaConnectTransactionsUnchecked
+        expr: time() - changeport_transactions_checked_timestamp_seconds > 10 * 60
+        labels:
+          severity: warn
+          audience: operator
+        annotations:
+          summary: "Changeport has not looked for hanging transactions of {{ $labels.tenant }} for 10 minutes"
+          description: "The transactions controller cannot read the transactions open on the topics Kafka Connect writes, so it would not end one that hangs. Its log says why."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-hanging-transaction
