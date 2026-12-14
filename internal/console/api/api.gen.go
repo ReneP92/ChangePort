@@ -775,6 +775,7 @@ const (
 	TopicCreated       TimelineEventKind = "topic.created"
 	TopicDeleted       TimelineEventKind = "topic.deleted"
 	TopicPartitions    TimelineEventKind = "topic.partitions"
+	TransactionEnded   TimelineEventKind = "transaction.ended"
 )
 
 // Valid indicates whether the value is a known member of the TimelineEventKind enum.
@@ -817,6 +818,8 @@ func (e TimelineEventKind) Valid() bool {
 	case TopicDeleted:
 		return true
 	case TopicPartitions:
+		return true
+	case TransactionEnded:
 		return true
 	default:
 		return false

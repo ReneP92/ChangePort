@@ -87,6 +87,11 @@ const (
 	// internal mTLS listener: it describes topics and their settings, to
 	// check a topic joining a source and note where it joined.
 	SourcesUser = "changeport-sources"
+	// TransactionsUser is the KafkaUser of the transactions controller on
+	// the internal mTLS listener: it finds the transactions open on Kafka
+	// Connect's topics, and ends those a broker restart left open
+	// (docs/cdc.md, Hanging transactions).
+	TransactionsUser = "changeport-transactions"
 	// ConnectCluster names the KafkaConnect of a customer's sources.
 	ConnectCluster = "changeport-connect"
 	// ConnectUser is the KafkaUser of the Connect worker on the internal mTLS

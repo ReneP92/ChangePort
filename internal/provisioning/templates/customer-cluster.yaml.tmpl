@@ -907,6 +907,57 @@ spec:
       - resource:
           type: cluster
         operations: [Describe, DescribeConfigs]
+---
+# The transactions controller's user on the internal listener (docs/cdc.md,
+# Hanging transactions). It finds the transactions open on the topics Kafka
+# Connect writes, which describing their producers takes Read for, and asks
+# their coordinators about them; it ends those a broker restart left open by
+# writing their markers, which takes ClusterAction. Kafka grants that for
+# every partition, so the controller limits itself to these topics.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ .Runtime.TransactionsUser }}
+  namespace: {{ .Namespace }}
+  labels:
+    strimzi.io/cluster: {{ quote .ClusterName }}
+{{- template "runtime-labels" . }}
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: changeport.connect.
+          patternType: prefix
+        operations: [Describe, Read]
+      - resource:
+          type: topic
+          name: changeport.cdc.
+          patternType: prefix
+        operations: [Describe, Read]
+{{- range .Runtime.Sources }}
+      - resource:
+          type: topic
+          name: {{ quote (printf "%s." .Name) }}
+          patternType: prefix
+        operations: [Describe, Read]
+{{- end }}
+      - resource:
+          type: transactionalId
+          name: connect-cluster-changeport.connect
+          patternType: literal
+        operations: [Describe]
+      - resource:
+          type: transactionalId
+          name: changeport.connect-
+          patternType: prefix
+        operations: [Describe]
+      - resource:
+          type: cluster
+        operations: [ClusterAction]
 {{- end }}
 ---
 # The schema registry's user on the internal listener: it keeps its schemas

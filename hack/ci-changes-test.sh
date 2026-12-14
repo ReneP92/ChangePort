@@ -27,6 +27,8 @@ expect "web/src/App.tsx" web go console e2e_core
 expect "web/e2e/clerk/destinations.spec.ts" web go console e2e_core console_destinations
 expect "hack/kafka-with.sh" e2e_core console
 expect "hack/Transaction.java" e2e_core console
+expect "hack/hanging-transaction-test.sh" e2e_cdc
+expect "cmd/hangtxn/main.go" go e2e_cdc
 expect "terraform/modules/static-site/main.tf" terraform
 expect "hack/terraform.sh" terraform
 expect "README.md" ""

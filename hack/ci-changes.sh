@@ -118,6 +118,8 @@ while IFS= read -r file; do
     internal/controller/resyncs* | internal/controller/snapshot* | deploy/base/source-postgres/* | cmd/cdcsql/* | cmd/snowflakesql/*)
     mark "$file" go "${suites[@]}" e2e_destinations console images
     ;;
+  # What only the cdc suite's hanging transaction test runs.
+  cmd/hangtxn/*) mark "$file" go e2e_cdc ;;
   # The Kafka and Connect images run in every cluster on kind, and carry
   # the sources' changes to the sink.
   images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" e2e_destinations console ;;
@@ -132,7 +134,7 @@ while IFS= read -r file; do
     failover-test.sh | alerting-test.sh) mark "$file" e2e_failover ;;
     load.sh) mark "$file" e2e_failover e2e_chaos ;;
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
-    cdc-test.sh | cdc-recovery-test.sh) mark "$file" e2e_cdc ;;
+    cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh) mark "$file" e2e_cdc ;;
     snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh) mark "$file" e2e_alerts ;;
     debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;

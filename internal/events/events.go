@@ -75,6 +75,9 @@ const (
 	// SchemaChanged is a new version of a Postgres source table's columns
 	// or key, as Debezium registered it after the table changed.
 	SchemaChanged Kind = "schema.changed"
+	// TransactionEnded is a hanging transaction on a topic Kafka Connect
+	// writes, which Changeport ended (docs/cdc.md, Hanging transactions).
+	TransactionEnded Kind = "transaction.ended"
 )
 
 // Kinds lists every kind.
@@ -83,7 +86,7 @@ func Kinds() []Kind {
 		TopicCreated, TopicDeleted, TopicConfigChanged, TopicPartitionsAdded, ACLAdded, ACLRemoved,
 		GroupRebalanced, GroupMoved, GroupReplayed, BrokerRestarted, ClientThrottled, ClientUnthrottled,
 		TableStarted, TableStopped, TableResumed, TableResynced, DestinationPaused, DestinationResumed,
-		SchemaChanged,
+		SchemaChanged, TransactionEnded,
 	}
 }
 

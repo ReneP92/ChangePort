@@ -25,7 +25,8 @@
 # alerting pages, and the page resolves once it is back. The cdc suite takes a Postgres CDC source
 # of the demo customer from created through streaming and paused to deleted,
 # then makes the database lose a source's slot and recovers it as the
-# runbook says. The destinations suite lands a source's tables in a
+# runbook says, and leaves a hanging transaction on Kafka Connect's offsets
+# topic for the transactions controller to end. The destinations suite lands a source's tables in a
 # Snowflake destination of the test account (hack/snowflake-sink-test.sh),
 # then proves that every row lands exactly once while the sink, the Connect
 # worker and a broker are killed and Snowflake refuses for a minute
@@ -120,6 +121,7 @@ fi
 if [[ $SUITE == cdc || $SUITE == all ]]; then
   "$ROOT/hack/cdc-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-recovery-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/hanging-transaction-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"

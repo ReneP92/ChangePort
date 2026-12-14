@@ -4000,6 +4000,7 @@ components:
             - destination.paused
             - destination.resumed
             - schema.changed
+            - transaction.ended
         message:
           type: string
           description: What happened, in plain language

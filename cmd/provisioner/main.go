@@ -455,6 +455,17 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 	if err := sources.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	transactions := &controller.TransactionsReconciler{
+		Client:       mgr.GetClient(),
+		Transactions: &controller.KafkaTransactions{Client: mgr.GetClient()},
+		Interval:     30 * time.Second,
+	}
+	if recorder != nil {
+		transactions.Events = recorder
+	}
+	if err := transactions.SetupWithManager(mgr); err != nil {
+		return err
+	}
 	customSources := &controller.CustomSourceReconciler{
 		Client:       mgr.GetClient(),
 		Topics:       &controller.KafkaTopics{Client: mgr.GetClient()},

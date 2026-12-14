@@ -2260,7 +2260,7 @@ export interface components {
             /** Format: date-time */
             time: string;
             /** @enum {string} */
-            kind: "topic.created" | "topic.deleted" | "topic.config" | "topic.partitions" | "acl.added" | "acl.removed" | "group.rebalanced" | "group.moved" | "group.replayed" | "broker.restarted" | "client.throttled" | "client.unthrottled" | "table.started" | "table.stopped" | "table.resumed" | "table.resynced" | "destination.paused" | "destination.resumed" | "schema.changed";
+            kind: "topic.created" | "topic.deleted" | "topic.config" | "topic.partitions" | "acl.added" | "acl.removed" | "group.rebalanced" | "group.moved" | "group.replayed" | "broker.restarted" | "client.throttled" | "client.unthrottled" | "table.started" | "table.stopped" | "table.resumed" | "table.resynced" | "destination.paused" | "destination.resumed" | "schema.changed" | "transaction.ended";
             /** @description What happened, in plain language */
             message: string;
             topic?: string;

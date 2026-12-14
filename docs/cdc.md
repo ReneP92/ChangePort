@@ -311,6 +311,80 @@ include, so `Ready` keeps meaning that clients can connect.
     Debezium would skip but for `skipped.operations: none`: a Snowflake
     destination marks the table's rows deleted at it (snowflake.md).
 
+### Hanging transactions
+
+A transaction hangs when a partition it wrote to never gets the marker that
+ends it, while its coordinator has it ended. On kind, about one round in
+thirty of crashing the Connect worker and then the broker under a busy
+source left one: the coordinator recorded the task's transaction
+committed, but neither the offsets topic's partition nor the source's
+topic got its commit marker. Kafka never ends such a transaction by itself
+(KIP-664), and it blocks for good:
+
+- Kafka Connect reads its offsets topic to the end before it starts any
+  connector, up to an end offset it takes regardless of transactions, with
+  a read_committed consumer, which never gets past the hanging
+  transaction. The worker never starts, and every source of the customer
+  stays Pending, new ones too.
+- read_committed consumers of the source's topic, the Snowflake sink and
+  the console's tail among them, read nothing past it.
+
+**The transactions controller** (`internal/controller/transactions.go`)
+ends them. Every 30 seconds, for each customer with Postgres sources, it
+describes the producers of every topic Kafka Connect writes: its own, the
+`changeport.cdc.` ones and the sources'. It asks the coordinators about each
+transaction open there, as `kafka-transactions.sh find-hanging` does.
+
+- **When it hangs:** a transaction counts as hanging when it has been
+  seen open on a partition from the same offset for longer than it may
+  last, plus a minute, and its coordinator does not write markers to that
+  partition. It may last its producer's timeout as the coordinator has it,
+  a minute for Connect's tasks, or the brokers' 15-minute maximum when no
+  coordinator knows the producer. It measures with its own clock, not the
+  producer's timestamps.
+- **How it ends it:** it writes the partition the marker the coordinator
+  would have. With transaction version 2, which Kafka 4 brokers and clients
+  use, a coordinator bumps the producer's epoch as a transaction ends, so
+  its state at the next epoch, CompleteCommit or CompleteAbort, is how the
+  transaction ended, and the marker commits or aborts it alike. A
+  transaction's records and its offsets then land together, as exactly-once
+  delivery needs. Only Connect's tasks write these topics, with Kafka 4's
+  clients, which use version 2 once the cluster has finalized it; the
+  controller reads the cluster's finalized `transaction.version` each
+  look, and below 2 takes no outcome as known.
+- **When how it ended is unknown,** as when the worker started and fenced
+  the task's producer since, it aborts the transaction on Connect's own
+  topics and the sources' heartbeats, as `kafka-transactions.sh abort`
+  does: on the offsets topic, the task then writes those records again, at
+  worst once more. On a source's topic or notifications it leaves the
+  transaction to an operator: aborting one its coordinator committed would
+  drop records whose offsets the offsets topic keeps, so the source would
+  skip them, or the notification that says a table's snapshot completed. It ends Connect's own topics last, and none
+  while another partition's marker failed, so that the worker cannot start
+  and fence the producer before the other partitions have their outcome.
+- **Only when a coordinator answers:** a producer no coordinator lists may
+  have one that did not answer, or a coordinator that lost it, so it
+  leaves that transaction to an operator too, once it has been open for
+  longer than any transaction may last. It describes the partition's
+  producers again just before a marker, and writes nothing if the
+  transaction ended meanwhile.
+- **Its user,** `changeport-transactions`, may describe and read the topics
+  Kafka Connect writes, which Kafka asks of describing their producers,
+  and describe Connect's transactional IDs. Writing markers takes
+  `ClusterAction`, which Kafka grants for every partition: the controller
+  writes them only to the topics above. It fetches no message.
+- **What it records:** each transaction it ends goes on the timeline
+  ([timeline.md](timeline.md)) and counts in
+  `changeport_transactions_ended_total`, which warns the operators, as a
+  lost marker is a Kafka bug or a lost write worth finding. One it cannot
+  end, or leaves to them, pages them, counted in
+  `changeport_transactions_hanging`
+  ([runbook.md](runbook.md#a-hanging-transaction)). It looks again every 30
+  seconds after errors too, and dates its first look at a customer, so
+  that `KafkaConnectTransactionsUnchecked` fires for one it never reads.
+- Hanging transactions on the customer's own topics stay the console's
+  diagnosis ([diagnosis.md](diagnosis.md)), which an operator ends by hand.
+
 ### Schema registry
 
 - **Registry:** Apicurio Registry 3, one per customer, keeping its schemas in
@@ -823,6 +897,16 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
   says why, and its alerts fire; recovered with the runbook's steps, it
   streams from a new slot with its table copied again, and its alerts are
   quiet.
+- **`hack/hanging-transaction-test.sh`** (`just hanging-transaction-test`),
+  in the same suite, leaves a hanging transaction on partition 0 of Kafka
+  Connect's offsets topic with `cmd/hangtxn`: a transactional record
+  written with a produce request of transaction version 1 while the
+  brokers' `transaction.partition.verification.enable` is off for a moment,
+  so that its coordinator never hears of it. The worker restarts and cannot
+  start, so a row added meanwhile stays out of Kafka at first;
+  the transactions controller then aborts the transaction, the row arrives
+  within 4 minutes of the hang, and the timeline says so. The kind crash
+  rounds that found the failure took about 30 rounds to hit it once.
 - **`hack/cdc-alerts-test.sh`** (`just cdc-alerts-test`), in a suite of its
   own (`alerts`), as it waits about 15 minutes for the alerts,
   sets the customer's source thresholds as the console does and sees them

@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   TableProperties,
   Trash2,
+  Unlock,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -42,6 +43,7 @@ const icons: Record<TimelineEvent["kind"], LucideIcon> = {
   "destination.paused": CirclePause,
   "destination.resumed": CirclePlay,
   "schema.changed": TableProperties,
+  "transaction.ended": Unlock,
 };
 
 /** When an event happened, for people. */

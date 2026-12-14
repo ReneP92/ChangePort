@@ -264,6 +264,11 @@ custom-source-test customer="demo":
 cdc-recovery-test customer="demo":
     hack/cdc-recovery-test.sh {{customer}}
 
+# Leave a hanging transaction on Kafka Connect's offsets topic, and see the transactions controller end it so the source streams again
+[group('Local development (kind + Strimzi)')]
+hanging-transaction-test customer="demo":
+    hack/hanging-transaction-test.sh {{customer}}
+
 # Land a Postgres CDC source's tables in a Snowflake destination of the test account, then delete it
 [group('Local development (kind + Strimzi)')]
 snowflake-sink-test customer="demo":
