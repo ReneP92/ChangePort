@@ -253,8 +253,11 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({
   await expectNoSidewaysScroll(page);
   await readBy.click();
   await expect(main.getByRole("heading", { name: reader })).toBeVisible();
+  // The timeline's store may not list the change yet when the page first
+  // asks; the page asks again every 15 seconds.
   await expect(page.getByRole("region", { name: "Changes" })).toContainText(
     `Table public.${items} of source ${name} changed: column label was dropped.`,
+    { timeout: 40_000 },
   );
   await page.goBack();
 

@@ -123,8 +123,13 @@ export async function openEnvironment(
 ): Promise<void> {
   const nav = page.getByRole("navigation", { name: "Console" });
   const pages = nav.getByRole("list", { name: environment, exact: true });
-  if (!(await pages.isVisible())) {
-    await nav.getByRole("button", { name: new RegExp(`^${environment}\\b`) }).click();
+  // The current environment's section unfolds on its own once the
+  // environments load, so its state is read only once its button shows:
+  // clicking it then would fold it.
+  const section = nav.getByRole("button", { name: new RegExp(`^${environment}\\b`) });
+  await expect(section).toBeVisible();
+  if ((await section.getAttribute("aria-expanded")) !== "true") {
+    await section.click();
   }
   await pages.getByRole("link", { name, exact: true }).click();
 }
