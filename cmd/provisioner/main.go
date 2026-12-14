@@ -455,6 +455,15 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 	if err := sources.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	customSources := &controller.CustomSourceReconciler{
+		Client:       mgr.GetClient(),
+		Topics:       &controller.KafkaTopics{Client: mgr.GetClient()},
+		Registry:     &controller.Registry{},
+		PollInterval: 10 * time.Second,
+	}
+	if err := customSources.SetupWithManager(mgr); err != nil {
+		return err
+	}
 	destinations := &controller.SnowflakeDestinationReconciler{
 		Client:         mgr.GetClient(),
 		Warehouses:     snowflake.Checker{},

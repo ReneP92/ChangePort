@@ -34,7 +34,7 @@ const (
 
 // ReservedPrefixes are the starts of names that belong to Kafka, the
 // platform, Strimzi or Kafka Connect.
-var ReservedPrefixes = []string{"_", "changeport", "strimzi", "connect-"}
+var ReservedPrefixes = provisioning.ReservedTopicPrefixes
 
 // Retention is a retention in milliseconds as a duration, or false when it
 // is no duration at all: not positive, or too long to hold in one.
@@ -204,6 +204,10 @@ func Reserved(name string) bool {
 func Collide(a, b string) bool {
 	return a != b && strings.ReplaceAll(a, ".", "_") == strings.ReplaceAll(b, ".", "_")
 }
+
+// ValidateName reports whether a topic name follows the naming guardrails
+// and is not reserved, as a topic a customer names must.
+func ValidateName(name string) error { return checkName(name, nil) }
 
 // checkName applies the naming guardrails against the existing topics.
 func checkName(name string, existing []string) error {

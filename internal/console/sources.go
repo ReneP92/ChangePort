@@ -49,6 +49,30 @@ type Sources interface {
 	RequestCatalog(ctx context.Context, source *v1alpha1.PostgresSource) (string, error)
 }
 
+// CustomSources reads the customers' custom sources (docs/custom-sources.md).
+type CustomSources interface {
+	// List returns a customer's custom sources, by name.
+	List(ctx context.Context, customerID string) ([]v1alpha1.CustomSource, error)
+}
+
+// KubeCustomSources keeps custom sources as CustomSource resources, through
+// the Kubernetes API as the console's service account.
+type KubeCustomSources struct {
+	Client client.Client
+}
+
+var _ CustomSources = KubeCustomSources{}
+
+// List implements CustomSources.
+func (k KubeCustomSources) List(ctx context.Context, customerID string) ([]v1alpha1.CustomSource, error) {
+	var list v1alpha1.CustomSourceList
+	if err := k.Client.List(ctx, &list, client.InNamespace(namespaceOf(customerID))); err != nil {
+		return nil, fmt.Errorf("list the custom sources of customer %s: %w", customerID, err)
+	}
+	slices.SortFunc(list.Items, func(a, b v1alpha1.CustomSource) int { return strings.Compare(a.Name, b.Name) })
+	return list.Items, nil
+}
+
 // ErrSourceExists means a source of that name exists already.
 var ErrSourceExists = errors.New("the source exists")
 

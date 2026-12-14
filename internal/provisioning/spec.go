@@ -73,10 +73,20 @@ const (
 	// resources, which the provisioner deletes once the template no longer
 	// renders them.
 	PartLabel = "changeport.io/part"
-	// PartCDC is the part of customers with Postgres CDC sources: the Kafka
-	// Connect worker, the schema registry, their users and NetworkPolicies
-	// (docs/cdc.md).
+	// PartCDC is the part of customers with sources of either kind: the
+	// schema registry, its gateway and the Snowflake sink, and for Postgres
+	// CDC sources the Kafka Connect worker, with their users and
+	// NetworkPolicies (docs/cdc.md).
 	PartCDC = "cdc"
+	// PartCustomSource marks what the template renders for each custom
+	// source, and for the custom source controller (docs/custom-sources.md).
+	PartCustomSource = "custom-source"
+	// SourceLabel names the custom source a KafkaUser is of.
+	SourceLabel = "changeport.io/source"
+	// SourcesUser is the KafkaUser of the custom source controller on the
+	// internal mTLS listener: it describes topics and their settings, to
+	// check a topic joining a source and note where it joined.
+	SourcesUser = "changeport-sources"
 	// ConnectCluster names the KafkaConnect of a customer's sources.
 	ConnectCluster = "changeport-connect"
 	// ConnectUser is the KafkaUser of the Connect worker on the internal mTLS
@@ -149,6 +159,9 @@ type Spec struct {
 	// Sources are the customer's Postgres CDC sources, by name. While there
 	// are any, the template renders what they run on.
 	Sources []Source
+	// CustomSources are the customer's custom sources, by name, including
+	// those being deleted.
+	CustomSources []CustomSource
 	// Destinations are the customer's Snowflake destinations. While there
 	// are any, besides sources, the template renders the sink that lands
 	// their changes, which may read only their key Secrets and their
@@ -170,6 +183,29 @@ type Source struct {
 	// deleted, while it still holds its slot.
 	Connector *Connector
 }
+
+// CustomSource is a customer's custom source, as the template needs it: a
+// program of the customer's that writes its topics as a Kafka user of its
+// own (docs/custom-sources.md).
+type CustomSource struct {
+	// Name is the CustomSource's name.
+	Name string
+	// Topics are the topics it writes, which only sources may write.
+	Topics []string
+	// Deleting is true once the source is deleted: it has no user any
+	// more, and its topics stay closed to other writers until it is gone.
+	Deleting bool
+}
+
+// CustomSourceUser is the KafkaUser of a custom source, whose Secret holds
+// its password. The prefix keeps a source named admin apart from the
+// customer's own user.
+func CustomSourceUser(name string) string { return "source-" + name }
+
+// customSourceByteRate is each custom source's quota, in bytes a second per
+// broker: far above what any profile's brokers take, so that it never
+// throttles. With a quota, the brokers measure what each source writes.
+const customSourceByteRate = 1 << 30
 
 // Connector is the configuration of a source's Debezium connector
 // (docs/cdc.md). The source controller writes its credentials into
@@ -290,8 +326,16 @@ func (s Spec) ClusterCASecret() string { return s.ClusterName() + "-cluster-ca-c
 // read: its own client certificate and the cluster CA for the internal
 // listener, and the admin user's credentials and the public listener's CA
 // for the client.properties customers download.
+// It also reads each custom source's password, which the console shows
+// admins.
 func (s Spec) ConsoleSecrets() []string {
-	return []string{ConsoleUser, TailUser, OffsetsUser, s.ClusterCASecret(), AdminUser, ExternalListenerSecret}
+	secrets := []string{ConsoleUser, TailUser, OffsetsUser, s.ClusterCASecret(), AdminUser, ExternalListenerSecret}
+	for _, source := range s.CustomSources {
+		if !source.Deleting {
+			secrets = append(secrets, CustomSourceUser(source.Name))
+		}
+	}
+	return secrets
 }
 
 // BootstrapAddress is the public bootstrap address customers connect to.
@@ -331,6 +375,22 @@ func (s Spec) Validate() error {
 			}
 		}
 	}
+	for i, source := range s.CustomSources {
+		if err := ValidateSourceName(source.Name); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(s.CustomSources[:i], func(other CustomSource) bool { return other.Name == source.Name }) {
+			return fmt.Errorf("custom source %q is listed twice", source.Name)
+		}
+		if len(source.Topics) == 0 {
+			return fmt.Errorf("custom source %q writes no topics", source.Name)
+		}
+		for _, topic := range source.Topics {
+			if !ValidTopicName(topic) {
+				return fmt.Errorf("custom source %q: topic %q is no topic a customer may name", source.Name, topic)
+			}
+		}
+	}
 	for i, destination := range s.Destinations {
 		// The CRD keeps destinations' names shorter; here each only needs
 		// to make a name its key Secret can have.
@@ -356,15 +416,21 @@ type Destination struct {
 	Source string
 }
 
-// CDC reports whether the template renders the runtime of the customer's
-// Postgres CDC sources: when they have any, on a platform with a Connect
-// image.
+// CDC reports whether the template renders the Kafka Connect worker of the
+// customer's Postgres CDC sources: when they have any, on a platform with a
+// Connect image.
 func (s Spec) CDC() bool { return len(s.Sources) > 0 && s.Platform.ConnectImage != "" }
 
+// Registry reports whether the template renders the schema registry and its
+// gateway: with the Connect worker, or when the customer has custom sources.
+func (s Spec) Registry() bool { return s.CDC() || len(s.CustomSources) > 0 }
+
 // Sink reports whether the template renders the Snowflake sink: with the
-// CDC runtime, when the customer has destinations, on a platform with a
-// sink image.
-func (s Spec) Sink() bool { return s.CDC() && len(s.Destinations) > 0 && s.Platform.SinkImage != "" }
+// registry, when the customer has destinations, on a platform with a sink
+// image.
+func (s Spec) Sink() bool {
+	return s.Registry() && len(s.Destinations) > 0 && s.Platform.SinkImage != ""
+}
 
 // RegistryHost is the public name customers reach their schema registry at,
 // through the registry gateway.
@@ -389,6 +455,22 @@ func ValidateSourceName(name string) error {
 		return fmt.Errorf("source name %q must be 1 to %d lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit", name, maxSourceNameLength)
 	}
 	return nil
+}
+
+// ReservedTopicPrefixes are the starts of topic names that belong to Kafka,
+// the platform, Strimzi or Kafka Connect, in any case.
+var ReservedTopicPrefixes = []string{"_", "changeport", "strimzi", "connect-"}
+
+// topicName is a topic name of at most 200 characters, leaving room for a
+// tenant's prefix in shared clusters.
+var topicName = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,200}$`)
+
+// ValidTopicName reports whether a customer may name a topic so, as
+// internal/topics' checks allow, whose tests keep the two in agreement.
+func ValidTopicName(name string) bool {
+	lower := strings.ToLower(name)
+	return topicName.MatchString(name) && name != "." && name != ".." &&
+		!slices.ContainsFunc(ReservedTopicPrefixes, func(prefix string) bool { return strings.HasPrefix(lower, prefix) })
 }
 
 // ValidateCustomerID reports whether id can be used to name a customer's resources.

@@ -242,41 +242,45 @@ func (k *KafkaSnapshots) schema(ctx context.Context, source *v1alpha1.PostgresSo
 	return schema, nil
 }
 
-func (k *KafkaSnapshots) spec(source *v1alpha1.PostgresSource) provisioning.Spec {
-	return provisioning.Spec{CustomerID: strings.TrimPrefix(source.Namespace, provisioning.NamespacePrefix)}
-}
-
 func (k *KafkaSnapshots) registryURL(source *v1alpha1.PostgresSource) string {
-	return registryURL(k.RegistryURL, source)
+	return registryURL(k.RegistryURL, source.Namespace)
 }
 
 // kafka connects to the source's customer's cluster as the Connect worker's
 // user.
 func (k *KafkaSnapshots) kafka(ctx context.Context, source *v1alpha1.PostgresSource, options ...kgo.Opt) (*kgo.Client, error) {
-	spec := k.spec(source)
-	var user, ca corev1.Secret
-	if err := k.Client.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: provisioning.ConnectUser}, &user); err != nil {
-		return nil, fmt.Errorf("get the Connect worker's certificate: %w", err)
+	return internalKafka(ctx, k.Client, source.Namespace, provisioning.ConnectUser, k.Bootstrap, "changeport-source-controller", options...)
+}
+
+// internalKafka connects to the cluster in a customer's namespace on the
+// internal mTLS listener, as user, whose certificate Strimzi keeps in a
+// Secret of its name. Bootstrap, when set, locates the brokers instead of
+// their address inside the Kubernetes cluster.
+func internalKafka(ctx context.Context, c client.Client, namespace, user string, bootstrap func(provisioning.Spec) string, clientID string, options ...kgo.Opt) (*kgo.Client, error) {
+	spec := provisioning.Spec{CustomerID: strings.TrimPrefix(namespace, provisioning.NamespacePrefix)}
+	var secret, ca corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: user}, &secret); err != nil {
+		return nil, fmt.Errorf("get the certificate of user %s: %w", user, err)
 	}
-	if err := k.Client.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: spec.ClusterCASecret()}, &ca); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: spec.ClusterCASecret()}, &ca); err != nil {
 		return nil, fmt.Errorf("get the cluster CA: %w", err)
 	}
-	certificate, err := tls.X509KeyPair(user.Data["user.crt"], user.Data["user.key"])
+	certificate, err := tls.X509KeyPair(secret.Data["user.crt"], secret.Data["user.key"])
 	if err != nil {
-		return nil, fmt.Errorf("the Connect worker's certificate: %w", err)
+		return nil, fmt.Errorf("the certificate of user %s: %w", user, err)
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca.Data["ca.crt"]) {
 		return nil, errors.New("the cluster CA holds no certificate")
 	}
-	bootstrap := spec.InternalBootstrapAddress()
-	if k.Bootstrap != nil {
-		bootstrap = k.Bootstrap(spec)
+	address := spec.InternalBootstrapAddress()
+	if bootstrap != nil {
+		address = bootstrap(spec)
 	}
 	options = append([]kgo.Opt{
-		kgo.SeedBrokers(bootstrap),
+		kgo.SeedBrokers(address),
 		kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots}),
-		kgo.ClientID("changeport-source-controller"),
+		kgo.ClientID(clientID),
 		kgo.RequestTimeoutOverhead(10 * time.Second),
 	}, options...)
 	return kgo.NewClient(options...)

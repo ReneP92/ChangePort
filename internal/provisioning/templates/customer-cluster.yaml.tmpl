@@ -17,18 +17,18 @@ and its Platform says where it runs.
 {{- define "broker-selector" -}}
 {matchLabels: {strimzi.io/cluster: {{ quote .ClusterName }}, strimzi.io/pool-name: {{ .NodePoolName }}}}
 {{- end -}}
-{{- /* The labels of the objects of the CDC runtime, which the provisioner deletes once they are no longer rendered. */ -}}
-{{- define "cdc-labels" }}
-    {{ .CDC.PartLabel }}: {{ .CDC.Part }}
+{{- /* The labels of the objects of the sources' runtime, which the provisioner deletes once they are no longer rendered. */ -}}
+{{- define "runtime-labels" }}
+    {{ .Runtime.PartLabel }}: {{ .Runtime.Part }}
 {{- template "labels" . }}
 {{- end -}}
 {{- define "connect-selector" -}}
-{matchLabels: {strimzi.io/cluster: {{ .CDC.ConnectCluster }}, strimzi.io/kind: KafkaConnect}}
+{matchLabels: {strimzi.io/cluster: {{ .Runtime.ConnectCluster }}, strimzi.io/kind: KafkaConnect}}
 {{- end -}}
 {{- define "registry-selector" -}}
-{matchLabels: {app.kubernetes.io/name: {{ .CDC.Registry }}}}
+{matchLabels: {app.kubernetes.io/name: {{ .Runtime.Registry }}}}
 {{- end -}}
-{{- /* Places a pod of the CDC runtime on the customer's dedicated nodes, never on a broker's node. */ -}}
+{{- /* Places a pod of the sources' runtime on the customer's dedicated nodes, never on a broker's node. */ -}}
 {{- define "cdc-placement" }}
       affinity:
 {{- if .Platform.DedicatedNodes }}
@@ -328,6 +328,9 @@ spec:
           - "kafka_server_kafkarequesthandlerpool_requesthandleravgidlepercent"
           - "kafka_server_socket_server_metrics_connection_count"
           - "kafka_coordinator_group_groupmetadatamanager_numgroups.*"
+          # What each user with a quota writes, a custom source's
+          # (docs/custom-sources.md): one series per source.
+          - "kafka_server_produce_byte_rate"
     # Topic history goes to S3 through the Aiven plugin in the Kafka image
     # (images/kafka). Topics opt in with remote.storage.enable=true.
     tieredStorage:
@@ -351,6 +354,10 @@ spec:
           fetch.chunk.cache.size: "2147483648"
     config:
       auto.create.topics.enable: false
+      # Clients re-authenticate every minute, so that a user whose password
+      # changed or who was deleted, such as a custom source's, stops within
+      # one, rather than on its next connection.
+      connections.max.reauth.ms: 60000
       # Tiered topics keep a day on the brokers' disks; the rest is in S3.
       log.local.retention.ms: 86400000
       # Reads of history from S3, such as replays, are capped per broker and
@@ -478,7 +485,7 @@ spec:
           name: __
           patternType: prefix
         operations: [Write, Create, Delete, Alter, AlterConfigs]
-{{- with .CDC }}
+{{- with .Runtime }}
 {{- range .Sources }}
       # Source {{ .Name }}'s topics, under the prefix it reserves: the
       # customer reads them, and only the source writes, creates, deletes or
@@ -489,6 +496,18 @@ spec:
           name: {{ quote (printf "%s." .Name) }}
           patternType: prefix
         operations: [Write, Create, Delete, Alter, AlterConfigs]
+{{- end }}
+{{- end }}
+{{- with .CustomSourceTopics }}
+      # The custom sources' topics: the customer reads them and changes their
+      # settings, and only the sources write them (docs/custom-sources.md).
+{{- range . }}
+      - type: deny
+        resource:
+          type: topic
+          name: {{ quote . }}
+          patternType: literal
+        operations: [Write]
 {{- end }}
 {{- end }}
       - resource:
@@ -749,7 +768,78 @@ spec:
           secret:
             secretName: {{ $.ClusterCASecret }}
 {{- end }}
-{{- if .CDC }}
+{{- if .Runtime }}
+{{- range .CustomSources }}
+---
+# Custom source {{ .Name }}'s user (docs/custom-sources.md): the customer's
+# programs write the source's topics as it, and nothing else, in
+# transactions of their own under the source's name. Its quota is far above
+# what the brokers take, so it never throttles; with it, the brokers measure
+# what the source writes.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ .User }}
+  namespace: {{ $.Namespace }}
+  labels:
+    strimzi.io/cluster: {{ quote $.ClusterName }}
+    {{ $.Runtime.PartLabel }}: {{ $.Runtime.CustomSourcePart }}
+    {{ $.Runtime.SourceLabel }}: {{ .Name }}
+{{- template "labels" $ }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+{{- range .Topics }}
+      - resource:
+          type: topic
+          name: {{ quote . }}
+          patternType: literal
+        operations: [Write, Describe, DescribeConfigs]
+{{- end }}
+      - resource:
+          type: transactionalId
+          name: {{ quote (printf "%s." .Name) }}
+          patternType: prefix
+        operations: [Write, Describe]
+      - resource:
+          type: cluster
+        operations: [IdempotentWrite, Describe]
+  quotas:
+    producerByteRate: {{ $.Runtime.CustomSourceByteRate }}
+{{- end }}
+{{- if .CustomSources }}
+---
+# The custom source controller's user on the internal listener: it checks a
+# topic joining a source and notes where the topic's partitions end, and
+# reads or writes no messages.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ .Runtime.SourcesUser }}
+  namespace: {{ .Namespace }}
+  labels:
+    strimzi.io/cluster: {{ quote .ClusterName }}
+    {{ .Runtime.PartLabel }}: {{ .Runtime.CustomSourcePart }}
+{{- template "labels" . }}
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Describe, DescribeConfigs]
+      - resource:
+          type: cluster
+        operations: [Describe]
+{{- end }}
+{{- if .Runtime.Connect }}
 ---
 # The Kafka Connect worker's user on the internal listener, for the customer's
 # Postgres CDC sources (docs/cdc.md). It creates and writes each source's
@@ -757,11 +847,11 @@ spec:
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
-  name: {{ .CDC.ConnectUser }}
+  name: {{ .Runtime.ConnectUser }}
   namespace: {{ .Namespace }}
   labels:
     strimzi.io/cluster: {{ quote .ClusterName }}
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
 spec:
   authentication:
     type: tls
@@ -806,7 +896,7 @@ spec:
           name: changeport.cdc.
           patternType: prefix
         operations: [Describe, Read]
-{{- range .CDC.Sources }}
+{{- range .Runtime.Sources }}
       # The topics of source {{ .Name }}'s tables.
       - resource:
           type: topic
@@ -817,17 +907,18 @@ spec:
       - resource:
           type: cluster
         operations: [Describe, DescribeConfigs]
+{{- end }}
 ---
 # The schema registry's user on the internal listener: it keeps its schemas
 # in its own topics, and touches nothing else.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
-  name: {{ .CDC.RegistryUser }}
+  name: {{ .Runtime.RegistryUser }}
   namespace: {{ .Namespace }}
   labels:
     strimzi.io/cluster: {{ quote .ClusterName }}
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
 spec:
   authentication:
     type: tls
@@ -847,6 +938,7 @@ spec:
       - resource:
           type: cluster
         operations: [Describe, DescribeConfigs]
+{{- if .Runtime.Connect }}
 ---
 # What the Kafka Connect worker's JMX exporter exports: Debezium's streaming
 # metrics and each connector's and task's state, labelled with their source.
@@ -854,10 +946,10 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .CDC.ConnectCluster }}-metrics
+  name: {{ .Runtime.ConnectCluster }}-metrics
   namespace: {{ .Namespace }}
   labels:
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
 data:
   metrics.yaml: |
     lowercaseOutputName: true
@@ -907,10 +999,10 @@ data:
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaConnect
 metadata:
-  name: {{ .CDC.ConnectCluster }}
+  name: {{ .Runtime.ConnectCluster }}
   namespace: {{ .Namespace }}
   labels:
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
   annotations:
     strimzi.io/use-connector-resources: "true"
 spec:
@@ -929,7 +1021,7 @@ spec:
   authentication:
     type: tls
     certificateAndKey:
-      secretName: {{ .CDC.ConnectUser }}
+      secretName: {{ .Runtime.ConnectUser }}
       certificate: user.crt
       key: user.key
   config:
@@ -955,7 +1047,7 @@ spec:
     type: jmxPrometheusExporter
     valueFrom:
       configMapKeyRef:
-        name: {{ .CDC.ConnectCluster }}-metrics
+        name: {{ .Runtime.ConnectCluster }}-metrics
         key: metrics.yaml
   # Strimzi's default heap of three quarters of the memory leaves too little
   # for the rest of the worker.
@@ -972,13 +1064,13 @@ spec:
         # The sources' database passwords, which the source controller writes.
         - name: sources
           secret:
-            secretName: {{ .CDC.ConnectSourcesSecret }}
+            secretName: {{ .Runtime.ConnectSourcesSecret }}
             optional: true
         # The worker's own certificate and the cluster CA, for the clients
         # Debezium starts itself, such as the snapshot signal consumer.
         - name: connect-user
           secret:
-            secretName: {{ .CDC.ConnectUser }}
+            secretName: {{ .Runtime.ConnectUser }}
         - name: cluster-ca
           secret:
             secretName: {{ .ClusterCASecret }}
@@ -990,7 +1082,7 @@ spec:
           mountPath: /mnt/connect-user
         - name: cluster-ca
           mountPath: /mnt/cluster-ca
-{{- range .CDC.Sources }}
+{{- range .Runtime.Sources }}
 {{- $source := .Name }}
 ---
 # Source {{ $source }}'s snapshot signals: the source controller asks for the
@@ -1003,7 +1095,7 @@ metadata:
   labels:
     strimzi.io/cluster: {{ quote $.ClusterName }}
     changeport.io/source: {{ $source }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   topicName: changeport.cdc.signals.{{ $source }}
   partitions: 1
@@ -1025,7 +1117,7 @@ metadata:
   labels:
     strimzi.io/cluster: {{ quote $.ClusterName }}
     changeport.io/source: {{ $source }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   topicName: changeport.cdc.notifications.{{ $source }}
   partitions: 1
@@ -1048,7 +1140,7 @@ metadata:
   labels:
     strimzi.io/cluster: {{ quote $.ClusterName }}
     changeport.io/source: {{ $source }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   topicName: changeport.cdc.heartbeat.{{ $source }}
   partitions: 1
@@ -1070,9 +1162,9 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-    strimzi.io/cluster: {{ $.CDC.ConnectCluster }}
+    strimzi.io/cluster: {{ $.Runtime.ConnectCluster }}
     changeport.io/source: {{ $source }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   class: io.debezium.connector.postgresql.PostgresConnector
   tasksMax: 1
@@ -1110,7 +1202,7 @@ spec:
     # changes stream, without locks or writes to the customer's database.
     snapshot.mode: no_data
     read.only: true
-    incremental.snapshot.chunk.size: {{ $.CDC.SnapshotChunkSize }}
+    incremental.snapshot.chunk.size: {{ $.Runtime.SnapshotChunkSize }}
     signal.enabled.channels: kafka
     signal.kafka.topic: changeport.cdc.signals.{{ $source }}
     signal.kafka.groupId: changeport.cdc.signals.{{ $source }}
@@ -1139,11 +1231,11 @@ spec:
     schema.name.adjustment.mode: avro
     field.name.adjustment.mode: avro
     key.converter: io.apicurio.registry.utils.converter.AvroConverter
-    key.converter.apicurio.registry.url: {{ $.CDC.RegistryURL }}
+    key.converter.apicurio.registry.url: {{ $.Runtime.RegistryURL }}
     key.converter.apicurio.registry.auto-register: true
     key.converter.apicurio.registry.headers.enabled: false
     value.converter: io.apicurio.registry.utils.converter.AvroConverter
-    value.converter.apicurio.registry.url: {{ $.CDC.RegistryURL }}
+    value.converter.apicurio.registry.url: {{ $.Runtime.RegistryURL }}
     value.converter.apicurio.registry.auto-register: true
     value.converter.apicurio.registry.headers.enabled: false
     # One partition per table, keyed by the primary key, with the source's
@@ -1157,6 +1249,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
 ---
 # The schema registry, Apicurio Registry, which keeps the Avro schemas of the
 # sources' topics in the customer's Kafka. Customers reach it through the
@@ -1164,20 +1257,20 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ .CDC.Registry }}
+  name: {{ .Runtime.Registry }}
   namespace: {{ .Namespace }}
   labels:
-    app.kubernetes.io/name: {{ .CDC.Registry }}
-{{- template "cdc-labels" . }}
+    app.kubernetes.io/name: {{ .Runtime.Registry }}
+{{- template "runtime-labels" . }}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ .CDC.Registry }}
+      app.kubernetes.io/name: {{ .Runtime.Registry }}
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: {{ .CDC.Registry }}
+        app.kubernetes.io/name: {{ .Runtime.Registry }}
         changeport.io/tenant: {{ quote .Tenant }}
     spec:
       automountServiceAccountToken: false
@@ -1188,7 +1281,7 @@ spec:
 {{- template "cdc-placement" . }}
       containers:
         - name: registry
-          image: {{ .CDC.RegistryImage }}
+          image: {{ .Runtime.RegistryImage }}
           env:
 {{- with .Platform.JVMOptions }}
             # The image's run-java.sh adds these to the JVM's flags.
@@ -1215,7 +1308,7 @@ spec:
               value: /mnt/user/user.p12
             - name: APICURIO_KAFKASQL_SECURITY_SSL_KEYSTORE_PASSWORD
               valueFrom:
-                secretKeyRef: {name: {{ .CDC.RegistryUser }}, key: user.password}
+                secretKeyRef: {name: {{ .Runtime.RegistryUser }}, key: user.password}
             - name: APICURIO_KAFKASQL_SECURITY_SSL_TRUSTSTORE_TYPE
               value: PKCS12
             - name: APICURIO_KAFKASQL_SECURITY_SSL_TRUSTSTORE_LOCATION
@@ -1225,9 +1318,9 @@ spec:
                 secretKeyRef: {name: {{ .ClusterCASecret }}, key: ca.password}
           ports:
             - name: http
-              containerPort: {{ .CDC.RegistryPort }}
+              containerPort: {{ .Runtime.RegistryPort }}
             - name: management
-              containerPort: {{ .CDC.RegistryManagementPort }}
+              containerPort: {{ .Runtime.RegistryManagementPort }}
           readinessProbe:
             httpGet:
               path: /health/ready
@@ -1263,7 +1356,7 @@ spec:
         # The certificate of the registry's KafkaUser, from the User Operator.
         - name: user
           secret:
-            secretName: {{ .CDC.RegistryUser }}
+            secretName: {{ .Runtime.RegistryUser }}
         - name: cluster-ca
           secret:
             secretName: {{ .ClusterCASecret }}
@@ -1274,17 +1367,18 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .CDC.Registry }}
+  name: {{ .Runtime.Registry }}
   namespace: {{ .Namespace }}
   labels:
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
 spec:
   selector:
-    app.kubernetes.io/name: {{ .CDC.Registry }}
+    app.kubernetes.io/name: {{ .Runtime.Registry }}
   ports:
     - name: http
-      port: {{ .CDC.RegistryPort }}
+      port: {{ .Runtime.RegistryPort }}
       targetPort: http
+{{- if .Runtime.Connect }}
 ---
 # The Connect worker reaches only DNS, the brokers, the registry, the other
 # workers, the Kubernetes API, which Strimzi's config provider reads its
@@ -1293,10 +1387,10 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ .CDC.ConnectCluster }}-egress
+  name: {{ .Runtime.ConnectCluster }}-egress
   namespace: {{ .Namespace }}
   labels:
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
 spec:
   podSelector: {{ template "connect-selector" . }}
   policyTypes: [Egress]
@@ -1311,12 +1405,12 @@ spec:
     - to:
         - podSelector: {{ template "registry-selector" . }}
       ports:
-        - {protocol: TCP, port: {{ .CDC.RegistryPort }}}
+        - {protocol: TCP, port: {{ .Runtime.RegistryPort }}}
     - to:
         - podSelector: {{ template "connect-selector" . }}
       ports:
         - {protocol: TCP, port: 8083}
-{{- range .CDC.KubernetesAPI }}
+{{- range .Runtime.KubernetesAPI }}
     - to:
         - ipBlock: {cidr: {{ .CIDR }}}
       ports:
@@ -1326,7 +1420,7 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-{{- range .CDC.PrivateRanges }}
+{{- range .Runtime.PrivateRanges }}
               - {{ . }}
 {{- end }}
 {{- with .Platform.SourceDatabaseNamespace }}
@@ -1334,38 +1428,42 @@ spec:
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . }}}}
 {{- end }}
+{{- end }}
 ---
-# Only the Connect worker reaches the registry, the source controller, which
-# decodes the snapshot notifications with its schemas, the console, which
-# decodes the messages it shows admins, the registry gateway and the
-# Snowflake sink; the registry reaches only DNS and the brokers.
+# Only the Connect worker reaches the registry, the source controllers, which
+# decode the snapshot notifications with its schemas and set the rules of
+# the custom sources' topics, the console, which decodes the messages it
+# shows admins, the registry gateway and the Snowflake sink; the registry
+# reaches only DNS and the brokers.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ .CDC.Registry }}
+  name: {{ .Runtime.Registry }}
   namespace: {{ .Namespace }}
   labels:
-{{- template "cdc-labels" . }}
+{{- template "runtime-labels" . }}
 spec:
   podSelector: {{ template "registry-selector" . }}
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
+{{- if .Runtime.Connect }}
         - podSelector: {{ template "connect-selector" . }}
+{{- end }}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .ConsoleNamespace }}}}
           podSelector: {matchLabels: {app.kubernetes.io/name: changeport-provisioner}}
         # The console, which decodes the messages it shows with the schemas.
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .ConsoleNamespace }}}}
           podSelector: {matchLabels: {app.kubernetes.io/name: changeport-console}}
-{{- with .CDC.Gateway }}
+{{- with .Runtime.Gateway }}
         - podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
 {{- end }}
-{{- with .CDC.Sink }}
+{{- with .Runtime.Sink }}
         # The Snowflake sink, which decodes the changes it lands.
         - podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
 {{- end }}
       ports:
-        - {protocol: TCP, port: {{ .CDC.RegistryPort }}}
+        - {protocol: TCP, port: {{ .Runtime.RegistryPort }}}
   egress:
     - ports:
         - {protocol: UDP, port: 53}
@@ -1374,7 +1472,7 @@ spec:
         - podSelector: {matchLabels: {strimzi.io/cluster: {{ quote .ClusterName }}, strimzi.io/kind: Kafka}}
       ports:
         - {protocol: TCP, port: {{ .InternalPort }}}
-{{- with .CDC.Gateway }}
+{{- with .Runtime.Gateway }}
 ---
 # The registry gateway (cmd/registry-gateway): customers' clients reach their
 # schema registry through it from the internet, at {{ .Host }}, over TLS
@@ -1387,7 +1485,7 @@ metadata:
   namespace: {{ $.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Name }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   replicas: 1
   selector:
@@ -1409,7 +1507,7 @@ spec:
         - name: gateway
           image: {{ .Image }}
           args:
-            - "-upstream=http://{{ $.CDC.Registry }}:{{ $.CDC.RegistryPort }}/apis/ccompat/v7"
+            - "-upstream=http://{{ $.Runtime.Registry }}:{{ $.Runtime.RegistryPort }}/apis/ccompat/v7"
             - "-username={{ $.AdminUser }}"
             - "-sources={{ .Sources }}"
           ports:
@@ -1463,7 +1561,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
   annotations:
 {{- range $key, $value := .Annotations }}
     {{ $key }}: {{ printf "%q" $value }}
@@ -1480,7 +1578,7 @@ spec:
     app.kubernetes.io/name: {{ .Name }}
   ports:
     - name: https
-      port: {{ $.CDC.RegistryGatewayPort }}
+      port: {{ $.Runtime.RegistryGatewayPort }}
       targetPort: https
 ---
 # The gateway takes customers' connections from anywhere, and reaches only
@@ -1491,7 +1589,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
   policyTypes: [Ingress, Egress]
@@ -1505,9 +1603,9 @@ spec:
     - to:
         - podSelector: {{ template "registry-selector" $ }}
       ports:
-        - {protocol: TCP, port: {{ $.CDC.RegistryPort }}}
+        - {protocol: TCP, port: {{ $.Runtime.RegistryPort }}}
 {{- end }}
-{{- with .CDC.Sink }}
+{{- with .Runtime.Sink }}
 ---
 # The Snowflake sink's user on the internal listener (docs/snowflake.md): it
 # reads the topics of the sources the destinations deliver, with their
@@ -1521,7 +1619,7 @@ metadata:
   namespace: {{ $.Namespace }}
   labels:
     strimzi.io/cluster: {{ quote $.ClusterName }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   authentication:
     type: tls
@@ -1547,7 +1645,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 ---
 # The sink reads the destinations and their sources, writes the progress of
 # the destinations' tables into their status, and reads only the
@@ -1558,7 +1656,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 rules:
   - apiGroups: [changeport.io]
     resources: [snowflakedestinations, postgressources]
@@ -1580,7 +1678,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -1602,7 +1700,7 @@ metadata:
   namespace: {{ $.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Name }}
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   replicas: 1
   strategy:
@@ -1629,7 +1727,7 @@ spec:
           args:
             - "-namespace={{ $.Namespace }}"
             - "-bootstrap={{ $.ClusterName }}-kafka-bootstrap.{{ $.Namespace }}.svc:{{ $.InternalPort }}"
-            - "-registry-url=http://{{ $.CDC.Registry }}:{{ $.CDC.RegistryPort }}"
+            - "-registry-url=http://{{ $.Runtime.Registry }}:{{ $.Runtime.RegistryPort }}"
           env:
             # Go collects garbage harder as it nears the memory limit, below
             # it, rather than letting the heap double between collections.
@@ -1689,7 +1787,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ $.Namespace }}
   labels:
-{{- template "cdc-labels" $ }}
+{{- template "runtime-labels" $ }}
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Name }}}}
   policyTypes: [Ingress, Egress]
@@ -1710,8 +1808,8 @@ spec:
     - to:
         - podSelector: {{ template "registry-selector" $ }}
       ports:
-        - {protocol: TCP, port: {{ $.CDC.RegistryPort }}}
-{{- range $.CDC.KubernetesAPI }}
+        - {protocol: TCP, port: {{ $.Runtime.RegistryPort }}}
+{{- range $.Runtime.KubernetesAPI }}
     - to:
         - ipBlock: {cidr: {{ .CIDR }}}
       ports:
@@ -1721,7 +1819,7 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-{{- range $.CDC.PrivateRanges }}
+{{- range $.Runtime.PrivateRanges }}
               - {{ . }}
 {{- end }}
       ports:

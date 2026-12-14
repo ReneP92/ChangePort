@@ -22,10 +22,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/provisioning"
@@ -64,7 +66,7 @@ var (
 	readyPart   = provisioning.Readiness{Ready: true, Status: "Ready"}
 	creating    = provisioning.Readiness{Object: "Kafka customer-acme/acme", Status: "NotReady=True (Creating)"}
 	waiting     = provisioning.Readiness{Status: "waiting for the listener certificate"}
-	noSources   = provisioning.Readiness{Ready: true, Status: "No Postgres CDC sources"}
+	noSources   = provisioning.Readiness{Ready: true, Status: "No sources"}
 	allReady    = provisioning.Progress{Certificate: issued, Kafka: readyPart, Users: readyPart, Agent: readyPart, CDC: noSources}
 	kafkaCreate = provisioning.Progress{Certificate: issued, Kafka: creating, Users: waiting, Agent: waiting, CDC: waiting}
 )
@@ -224,6 +226,50 @@ func TestReconcileRendersTheSourcesAndDestinationsAndReportsCDCApart(t *testing.
 	cdc := condition(t, customer, v1alpha1.ConditionCDCReady)
 	if cdc.Status != metav1.ConditionFalse || cdc.Reason != "Pending" || cdc.Message != "KafkaConnect customer-acme/changeport-connect: NotReady=True (Creating)" {
 		t.Errorf("CDCReady = %s %s %q", cdc.Status, cdc.Reason, cdc.Message)
+	}
+}
+
+// The customer's custom sources reach the template, by name; one being
+// deleted is marked so, which keeps its topics closed to other writers
+// until it is gone.
+func TestReconcileRendersTheCustomSources(t *testing.T) {
+	deleted := metav1.Now()
+	objects := []client.Object{
+		newCustomer(),
+		&v1alpha1.CustomSource{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "shop"}, Spec: v1alpha1.CustomSourceSpec{Topics: []string{"orders", "payments"}}},
+		&v1alpha1.CustomSource{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "old", DeletionTimestamp: &deleted, Finalizers: []string{v1alpha1.CustomSourceFinalizer}},
+			Spec:       v1alpha1.CustomSourceSpec{Topics: []string{"legacy"}},
+		},
+		&v1alpha1.CustomSource{ObjectMeta: metav1.ObjectMeta{Namespace: "customer-globex", Name: "pos"}, Spec: v1alpha1.CustomSourceSpec{Topics: []string{"orders"}}},
+	}
+	provisioner := &fakeProvisioner{progress: allReady}
+	r, _ := newReconciler(t, provisioner, objects...)
+	if _, err := reconcile(t, r, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	want := []provisioning.CustomSource{{Name: "old", Topics: []string{"legacy"}, Deleting: true}, {Name: "shop", Topics: []string{"orders", "payments"}}}
+	if got := provisioner.last.CustomSources; !slices.EqualFunc(got, want, func(a, b provisioning.CustomSource) bool {
+		return a.Name == b.Name && a.Deleting == b.Deleting && slices.Equal(a.Topics, b.Topics)
+	}) {
+		t.Errorf("custom sources = %+v, want %+v", got, want)
+	}
+}
+
+// Only what changes the template reconciles the Customer: a custom source's
+// topics and its deletion, not its status.
+func TestCustomSourceChanged(t *testing.T) {
+	before := &v1alpha1.CustomSource{ObjectMeta: metav1.ObjectMeta{Generation: 1}}
+	status := before.DeepCopy()
+	status.Status.Phase = v1alpha1.CustomSourceReady
+	topics := before.DeepCopy()
+	topics.Generation = 2
+	deleted := before.DeepCopy()
+	deleted.DeletionTimestamp = ptr.To(metav1.Now())
+	for name, after := range map[string]*v1alpha1.CustomSource{"status": status, "topics": topics, "deletion": deleted} {
+		if got, want := customSourceChanged.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}), name != "status"; got != want {
+			t.Errorf("a change of its %s reconciles the Customer: %t, want %t", name, got, want)
+		}
 	}
 }
 

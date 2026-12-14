@@ -121,6 +121,7 @@ type Server struct {
 	clusters      Clusters
 	metrics       Metrics
 	sources       Sources
+	customSources CustomSources
 	databases     Databases
 	destinations  Destinations
 	// keyWait is how long creating a destination waits for its key.
@@ -180,9 +181,10 @@ type Options struct {
 	Clusters Clusters
 	Metrics  Metrics
 	// Sources keeps the customers' Postgres CDC sources, and Databases
-	// checks their databases.
-	Sources   Sources
-	Databases Databases
+	// checks their databases. CustomSources reads their custom sources.
+	Sources       Sources
+	Databases     Databases
+	CustomSources CustomSources
 	// Destinations keeps the customers' Snowflake destinations, and
 	// KeyWait is how long creating one waits for the destination
 	// controller to generate its key; the default is 10 seconds.
@@ -233,6 +235,7 @@ func New(config Config, options Options) (*Server, error) {
 		clusters:       options.Clusters,
 		metrics:        options.Metrics,
 		sources:        options.Sources,
+		customSources:  options.CustomSources,
 		databases:      options.Databases,
 		destinations:   options.Destinations,
 		keyWait:        options.KeyWait,

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -55,5 +56,47 @@ func TestRegistry(t *testing.T) {
 	}
 	if !slices.Contains(paths, "/apis/ccompat/v7/subjects/a%2Fb/versions") {
 		t.Errorf("paths = %q, want the subject escaped", paths)
+	}
+}
+
+func TestRegistryRules(t *testing.T) {
+	var held []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path := r.URL.EscapedPath(); {
+		case path == "/apis/ccompat/v7/subjects":
+			_, _ = w.Write([]byte(`["orders-value","orders-key"]`))
+		case path == "/apis/ccompat/v7/subjects/orders-value/versions":
+			_, _ = w.Write([]byte(`[1,3]`))
+		case strings.HasPrefix(path, "/apis/ccompat/v7/subjects/orders-value/versions/"):
+			version := strings.TrimPrefix(path, "/apis/ccompat/v7/subjects/orders-value/versions/")
+			_, _ = w.Write([]byte(`{"subject":"orders-value","version":` + version + `,"id":` + version + `0,"schema":"\"long\""}`))
+		case r.Method == http.MethodPut && path == "/apis/ccompat/v7/config/orders-value":
+			body, _ := io.ReadAll(r.Body)
+			held = append(held, r.Header.Get("Content-Type")+" "+string(body))
+			_, _ = w.Write([]byte(`{"compatibility":"FULL_TRANSITIVE"}`))
+		default:
+			http.Error(w, `{"error_code":40401,"message":"Subject not found"}`, http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	registry := &Registry{RegistryURL: func(provisioning.Spec) string { return server.URL }}
+
+	if subjects, err := registry.Subjects(t.Context(), "customer-acme"); err != nil || !slices.Equal(subjects, []string{"orders-value", "orders-key"}) {
+		t.Errorf("Subjects = %v, %v", subjects, err)
+	}
+	schemas, err := registry.Schemas(t.Context(), "customer-acme", "orders-value")
+	if err != nil || len(schemas) != 2 || schemas[1].Version != 3 || schemas[1].ID != 30 || schemas[1].Schema != `"long"` {
+		t.Errorf("Schemas = %+v, %v", schemas, err)
+	}
+	if schemas, err := registry.Schemas(t.Context(), "customer-acme", "payments-value"); err != nil || schemas != nil {
+		t.Errorf("Schemas of a subject the registry lacks = %v, %v; want none", schemas, err)
+	}
+	if err := registry.HoldFullyCompatible(t.Context(), "customer-acme", "orders-value"); err != nil ||
+		!slices.Equal(held, []string{`application/vnd.schemaregistry.v1+json {"compatibility":"FULL_TRANSITIVE"}`}) {
+		t.Errorf("HoldFullyCompatible = %v, sent %q", err, held)
+	}
+	// A registry that won't keep the rule must not let the topic join.
+	if err := registry.HoldFullyCompatible(t.Context(), "customer-acme", "payments-value"); err == nil {
+		t.Error("HoldFullyCompatible succeeded on a registry that answered 404")
 	}
 }

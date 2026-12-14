@@ -130,7 +130,7 @@ func (p Progress) Ready() bool {
 // never starts without its listener certificate. Calling it again carries on
 // from there. It is idempotent: it converges the resources to the template.
 func (p *Provisioner) Reconcile(ctx context.Context, spec Spec) (Progress, error) {
-	if spec.CDC() && spec.KubernetesAPI == nil {
+	if spec.Registry() && spec.KubernetesAPI == nil {
 		var err error
 		if spec.KubernetesAPI, err = p.kubernetesAPI(ctx); err != nil {
 			return Progress{}, err
@@ -229,11 +229,11 @@ func (p *Provisioner) kubernetesAPI(ctx context.Context) ([]netip.AddrPort, erro
 	return slices.Compact(addresses), nil
 }
 
-// splitCDC splits the rendered objects into those of the CDC runtime and the
-// rest.
+// splitCDC splits the rendered objects into those of the sources' runtime,
+// the template's optional parts, and the rest.
 func splitCDC(objects []*unstructured.Unstructured) (core, cdc []*unstructured.Unstructured) {
 	for _, obj := range objects {
-		if obj.GetLabels()[PartLabel] == PartCDC {
+		if obj.GetLabels()[PartLabel] != "" {
 			cdc = append(cdc, obj)
 		} else {
 			core = append(core, obj)
@@ -242,15 +242,19 @@ func splitCDC(objects []*unstructured.Unstructured) (core, cdc []*unstructured.U
 	return core, cdc
 }
 
-// observeCDC reports how far the CDC runtime is: its users, then the Connect
-// worker, then the registry.
+// observeCDC reports how far the sources' runtime is: its users, then the
+// Connect worker, then the registry and the rest. A custom source's own user
+// is not the runtime's: the source's status waits for it.
 func (p *Provisioner) observeCDC(ctx context.Context, spec Spec, objects []*unstructured.Unstructured) (Readiness, error) {
 	switch {
-	case len(spec.Sources) == 0:
-		return Readiness{Ready: true, Status: "No Postgres CDC sources"}, nil
-	case !spec.CDC():
+	case len(spec.Sources) > 0 && !spec.CDC():
 		return Readiness{Status: fmt.Sprintf("Postgres CDC sources do not run on platform %s yet: it has no Kafka Connect image", spec.Platform.Name)}, nil
+	case !spec.Registry():
+		return Readiness{Ready: true, Status: "No sources"}, nil
 	}
+	objects = slices.DeleteFunc(slices.Clone(objects), func(obj *unstructured.Unstructured) bool {
+		return obj.GetLabels()[PartLabel] != PartCDC
+	})
 	for _, part := range []struct {
 		kind  schema.GroupVersionKind
 		ready func(*unstructured.Unstructured) (bool, string)
@@ -264,14 +268,34 @@ func (p *Provisioner) observeCDC(ctx context.Context, spec Spec, objects []*unst
 			return readiness, err
 		}
 	}
-	sources := count(len(spec.Sources), "source")
-	switch {
-	case len(spec.Destinations) == 0:
-		return Readiness{Ready: true, Status: "Kafka Connect and the schema registry run for " + sources}, nil
-	case !spec.Sink():
+	if len(spec.Destinations) > 0 && !spec.Sink() {
 		return Readiness{Status: fmt.Sprintf("Snowflake destinations do not run on platform %s yet: it has no sink image", spec.Platform.Name)}, nil
 	}
-	return Readiness{Ready: true, Status: fmt.Sprintf("Kafka Connect, the schema registry and the Snowflake sink run for %s and %s", sources, count(len(spec.Destinations), "destination"))}, nil
+	var parts, of []string
+	if spec.CDC() {
+		parts, of = append(parts, "Kafka Connect"), append(of, count(len(spec.Sources), "source"))
+	}
+	parts = append(parts, "the schema registry")
+	if live := len(slices.DeleteFunc(slices.Clone(spec.CustomSources), func(source CustomSource) bool { return source.Deleting })); live > 0 {
+		of = append(of, count(live, "custom source"))
+	}
+	if spec.Sink() {
+		parts, of = append(parts, "the Snowflake sink"), append(of, count(len(spec.Destinations), "destination"))
+	}
+	verb := " run for "
+	if len(parts) == 1 {
+		verb = " runs for "
+	}
+	status := sentence(parts) + verb + sentence(of)
+	return Readiness{Ready: true, Status: strings.ToUpper(status[:1]) + status[1:]}, nil
+}
+
+// sentence lists things as a sentence does: "a", "a and b", "a, b and c".
+func sentence(things []string) string {
+	if len(things) < 2 {
+		return strings.Join(things, "")
+	}
+	return strings.Join(things[:len(things)-1], ", ") + " and " + things[len(things)-1]
 }
 
 // count says how many things there are, such as "1 source" or "2 sources".

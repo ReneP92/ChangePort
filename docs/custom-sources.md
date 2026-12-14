@@ -180,14 +180,31 @@ namespace, created by the console:
 - **`spec.id`:** six characters, as for Postgres sources, so that a name can
   be reused after a delete without inheriting anything.
 - **`spec.topics`:** 1 to 50 topic names. A topic may be in several sources.
-  It may not be a Postgres source's (under its `<source>.` prefix) or
-  reserved (`changeport.`, `__`, `connect-`).
+  It may not be reserved (starting `_`, `changeport`, `strimzi` or
+  `connect-`, in any case), which the resource refuses; a topic under a
+  Postgres source's `<source>.` prefix doesn't join (below).
 - **`status`:** `phase` (Pending, Ready, Deleting), a `Ready` condition with
-  a reason, `user` (the Kafka user's name), `passwordRotatedAt`, and per
-  topic its schema versions and schema changes, with the types the Postgres
-  source's status uses (`postgressource_types.go:268-397`).
-- **Finalizer** `changeport.io/custom-source`, held until the user, its
-  rights and its registry rights are gone.
+  a reason (`Ready`, `WaitingForUser`, `RotatingPassword`, `TopicRefused`,
+  `Unreachable`, `Deleting`), `user` (the Kafka user's name),
+  `passwordRotation` and `passwordRotatedAt`, and the topics that joined,
+  each with `joinedAt`. Per topic schema versions and changes come with the
+  warnings (#285).
+- **Finalizer** `changeport.io/custom-source`, held until the source's
+  KafkaUser is gone, and with it its rights. Its registry rights go with
+  the gateway's user list (#278).
+
+**The custom source controller** (`internal/controller/customsource.go`, in
+the provisioner) lets each topic of `spec.topics` join once it checks it,
+as [Topics that already hold data](#the-console) says: the topic exists,
+isn't compacted, isn't under a Postgres source's prefix, and its subjects
+meet the rules. It then records `joinedAt`, sets the value subject's
+compatibility (see [The registry](#the-registry)), and doesn't check the
+topic again; a topic taken off the spec leaves the status. The source is
+Ready once its user's Secret exists and every topic joined; otherwise the
+`Ready` condition names each refused topic and why, and the controller
+looks again every 10 seconds. It reads topics as its own user,
+`changeport-sources`, on the internal mTLS listener, with Describe and
+DescribeConfigs on topics and Describe on the cluster only.
 
 The customer controller lists custom sources into the `Spec` as it lists
 Postgres sources (including ones being deleted, so the template keeps
@@ -207,6 +224,10 @@ names apart), SCRAM-SHA-512 on the external listener:
 | cluster | | IdempotentWrite, Describe |
 
 - No group or read rights: a source writes.
+- **Not a Postgres source's topics:** a topic under a Postgres source's
+  `<source>.` prefix gets no right, even when listed: the console refuses it,
+  and the controller refuses it to join, but a Postgres source made meanwhile
+  may still take the prefix.
 - **Only sources write a source's topics:** the template denies `admin`
   Write on each topic in any custom source, as it denies the `<source>.`
   prefix of a Postgres source. Several sources may still write one topic.
@@ -224,19 +245,31 @@ names apart), SCRAM-SHA-512 on the external listener:
   no telemetry. The spike (#276) found the series:
   `kafka_server_produce_byte_rate{user="<user>", client_id=""}`, in bytes
   per second over the quota's window, 0 once the user stops writing, and
-  `kafka_server_produce_throttle_time`. Users without a quota have none,
-  `admin` included, so the bound is one series of each per source. The
+  `kafka_server_produce_throttle_time`. Once any user has a quota, every
+  user that writes has the series, `admin` and the registry's included
+  (found on kind in #277, correcting the spike), and a deleted user's stays
+  until Kafka drops its idle sensors; the allow list admits only the byte
+  rate, so the bound is one series per source and broker, plus a few for
+  the platform's users and `admin`. The
   brokers' metrics allowList gains `kafka_server_produce_byte_rate`; changing
   the allowList rolls no broker. Record the bound in
   [metrics-labels.md](metrics-labels.md).
 
 **Rotating the password:** an admin asks in the console; it sets an
-annotation, `changeport.io/rotate-password`, with the time. The custom
-source controller deletes the user's Secret when it is older than the
-request; the User Operator writes a new password, and the controller records
-`passwordRotatedAt`. The old password stops working at once, which the
-console says before the admin confirms. Overlapping passwords are not
-offered.
+annotation, `changeport.io/rotate-password`, with the time (RFC 3339). The
+custom source controller deletes the user's Secret when it was made before
+the request (by UID, so it never deletes a newer one it hasn't seen yet);
+the User Operator writes a new password, and the controller records
+`passwordRotatedAt`, the new Secret's creation. A request in the future
+waits for its time. New connections with the old password fail at once,
+which the console says before the admin confirms. Overlapping passwords are
+not offered.
+
+**Within a minute:** the brokers make SASL connections log in again every
+minute (`connections.max.reauth.ms` 60000), so a program that keeps a
+connection open stops within a minute of its password rotating or its
+source going, rather than whenever it reconnects. Rolling this setting out
+rolls every customer's brokers once.
 
 ### The registry
 

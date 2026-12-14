@@ -153,6 +153,7 @@ func run(ctx context.Context, args []string) error {
 		Clusters:      console.KubeClusters{Client: kube, Kafka: kafka},
 		Metrics:       metricsClient,
 		Sources:       console.KubeSources{Client: kube},
+		CustomSources: console.KubeCustomSources{Client: kube},
 		Databases:     cdc.Checker{Guard: cdc.Guard{AllowPrivate: *allowPrivateDatabases}},
 		Destinations:  console.KubeDestinations{Client: kube},
 		Alerts: console.AlertmanagerAlerts{

@@ -209,3 +209,14 @@ func TestSourceOfTransactionalID(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceOfTopic(t *testing.T) {
+	sources := []string{"app", "app-db"}
+	for topic, want := range map[string]string{
+		"app.public.orders": "app", "app-db.public.orders": "app-db", "app": "", "apps.orders": "", "orders": "", "App.public.orders": "",
+	} {
+		if got := SourceOfTopic(topic, sources); got != want {
+			t.Errorf("SourceOfTopic(%q) = %q, want %q", topic, got, want)
+		}
+	}
+}

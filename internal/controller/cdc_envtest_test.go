@@ -49,7 +49,7 @@ func TestCustomerSourcesBringTheCDCRuntime(t *testing.T) {
 		}}}
 	})
 	readyReason(t, c, name, "KafkaPending")
-	cdcReady(t, c, name, metav1.ConditionTrue, "No Postgres CDC sources")
+	cdcReady(t, c, name, metav1.ConditionTrue, "No sources")
 
 	source := validSource(namespace, "app")
 	if err := c.Create(t.Context(), source); err != nil {
@@ -77,7 +77,7 @@ func TestCustomerSourcesBringTheCDCRuntime(t *testing.T) {
 			return apierrors.IsNotFound(err), fmt.Sprint(err)
 		})
 	}
-	cdcReady(t, c, name, metav1.ConditionTrue, "No Postgres CDC sources")
+	cdcReady(t, c, name, metav1.ConditionTrue, "No sources")
 
 	if err := c.Delete(t.Context(), customer); err != nil {
 		t.Fatal(err)

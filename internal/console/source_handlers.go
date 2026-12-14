@@ -215,7 +215,8 @@ func (s *Server) GetSetupSQL(ctx context.Context, request api.GetSetupSQLRequest
 }
 
 // newSourceName checks the name of a new source: valid, not another
-// source's, and no existing topic under its prefix.
+// source's of either kind, and no topic under its prefix, existing or a
+// custom source's.
 func (s *Server) newSourceName(ctx context.Context, caller *customerContext, name string) (*api.Problem, error) {
 	if err := cdc.ValidateName(name); err != nil {
 		p := invalidSource("name", capitalizeFirst(err.Error())+".")
@@ -228,6 +229,23 @@ func (s *Server) newSourceName(ctx context.Context, caller *customerContext, nam
 	if existing != nil {
 		p := invalidSource("name", fmt.Sprintf("A source named %s exists.", name))
 		return &p, nil
+	}
+	// A custom source's topic may not exist yet, and its name is taken too.
+	customSources, err := s.customSources.List(ctx, caller.id())
+	if err != nil {
+		return nil, err
+	}
+	for _, custom := range customSources {
+		if custom.Name == name {
+			p := invalidSource("name", fmt.Sprintf("A custom source named %s exists.", name))
+			return &p, nil
+		}
+		for _, topic := range custom.Spec.Topics {
+			if cdc.SourceOfTopic(topic, []string{name}) != "" {
+				p := invalidSource("name", fmt.Sprintf("Custom source %s writes topic %s, and the source's topics would start with %s. like it. Choose another name.", custom.Name, topic, name))
+				return &p, nil
+			}
+		}
 	}
 	names, err := s.topicNames(ctx, caller.id())
 	if err != nil {
