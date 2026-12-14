@@ -544,6 +544,12 @@ func TestRenderConnector(t *testing.T) {
 	if worker["exactly.once.source.support"] != "enabled" {
 		t.Errorf("exactly.once.source.support = %q, want enabled", worker["exactly.once.source.support"])
 	}
+	// The one worker gets back the tasks it lost at once: there is no
+	// other to wait for.
+	if replicas, _, _ := unstructured.NestedFieldNoCopy(objectOfKind(t, renderSpec(t, spec), "KafkaConnect").Object, "spec", "replicas"); replicas != float64(1) ||
+		worker["scheduled.rebalance.max.delay.ms"] != "0" {
+		t.Errorf("replicas = %v, scheduled.rebalance.max.delay.ms = %q; want 1 worker that waits for no other", replicas, worker["scheduled.rebalance.max.delay.ms"])
+	}
 
 	// A week's retention keeps the brokers' local day, and a source without
 	// a CA trusts the public authorities; a stopped source stops.

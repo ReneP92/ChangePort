@@ -172,6 +172,14 @@ include, so `Ready` keeps meaning that clients can connect.
   - New workers start with it enabled, without KIP-618's `preparing` step:
     no worker ran without it outside kind. A kind worker gets it once the
     provisioner re-renders it, which restarts the worker.
+- **One worker, no rebalance delay:** a customer's Connect runs one worker.
+  When it can't reach its group's coordinator for 3 seconds, as while the
+  broker restarts, it gives up its connectors and tasks and rejoins as a
+  new member. The group would then hold the lost ones back for their old
+  member to return, 5 minutes by default; with one worker none returns,
+  so the worker sets `scheduled.rebalance.max.delay.ms: 0` and gets them
+  back at once. Found on kind, where about one broker crash in twelve left
+  a source unassigned for minutes.
 - **The customer's user:** it may do everything on the customer's cluster
   but touch the platform's or change a source's topics.
   - It is denied every topic and group starting `changeport.`: Kafka
