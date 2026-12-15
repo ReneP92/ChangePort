@@ -1533,8 +1533,12 @@ spec:
 ---
 # The registry gateway (cmd/registry-gateway): customers' clients reach their
 # schema registry through it from the internet, at {{ .Host }}, over TLS
-# on the cluster's certificate, with their Kafka credentials. It refuses
-# changes to the sources' schemas.
+# on the cluster's certificate, with their Kafka credentials, and custom
+# sources' programs with their sources' (docs/custom-sources.md). It refuses
+# changes to the sources' schemas. A new custom source rolls it, as its pod
+# mounts the source's Secret: two replicas, rolled a new one at a time, keep
+# registrations answered, while a stopping one stays not ready but serving
+# for a while.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1544,7 +1548,11 @@ metadata:
     app.kubernetes.io/name: {{ .Name }}
 {{- template "runtime-labels" $ }}
 spec:
-  replicas: 1
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ .Name }}
@@ -1560,6 +1568,15 @@ spec:
         seccompProfile:
           type: RuntimeDefault
 {{- template "cdc-placement" $ }}
+      # On different nodes where the cluster has them, so that losing a node
+      # leaves a replica.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .Name }}
       containers:
         - name: gateway
           image: {{ .Image }}
@@ -1567,6 +1584,9 @@ spec:
             - "-upstream=http://{{ $.Runtime.Registry }}:{{ $.Runtime.RegistryPort }}/apis/ccompat/v7"
             - "-username={{ $.AdminUser }}"
             - "-sources={{ .Sources }}"
+{{- range .CustomSources }}
+            - "-custom-source={{ .Flag }}"
+{{- end }}
           ports:
             - name: https
               containerPort: 8443
@@ -1574,9 +1594,12 @@ spec:
               containerPort: 8080
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: health
-            periodSeconds: 10
+            # Out within 4 seconds of stopping, well inside its 10 seconds of
+            # serving, while one slow answer keeps it in.
+            periodSeconds: 2
+            failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /healthz
@@ -1600,17 +1623,45 @@ spec:
             - name: tls
               mountPath: /etc/changeport/tls
               readOnly: true
+{{- range .CustomSources }}
+            - name: custom-source-{{ .Name }}
+              mountPath: {{ .Directory }}
+              readOnly: true
+{{- end }}
       volumes:
         # The customer's Kafka user's password, which the gateway checks.
         - name: kafka-user
           secret:
             secretName: {{ $.AdminUser }}
             items: [{key: password, path: password}]
+{{- range .CustomSources }}
+        # Custom source {{ .Name }}'s password, once Strimzi has made its
+        # user.
+        - name: custom-source-{{ .Name }}
+          secret:
+            secretName: {{ .User }}
+            optional: true
+            items: [{key: password, path: password}]
+{{- end }}
         # The public listener's certificate, whose wildcard name covers the
         # gateway's.
         - name: tls
           secret:
             secretName: {{ $.ExternalListenerSecret }}
+---
+# Evicting gateway pods, as draining a node does, takes one at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+{{- template "runtime-labels" $ }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Name }}
 ---
 apiVersion: v1
 kind: Service

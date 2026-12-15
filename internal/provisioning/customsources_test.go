@@ -34,10 +34,98 @@ func TestRenderRegistryWithOnlyCustomSources(t *testing.T) {
 	want := []string{
 		"KafkaUser source-shop", "KafkaUser source-pos", "KafkaUser changeport-sources", "KafkaUser changeport-registry",
 		"Deployment changeport-registry", "Service changeport-registry", "NetworkPolicy changeport-registry",
-		"Deployment changeport-registry-gateway", "Service changeport-registry-gateway", "NetworkPolicy changeport-registry-gateway",
+		"Deployment changeport-registry-gateway", "PodDisruptionBudget changeport-registry-gateway", "Service changeport-registry-gateway",
+		"NetworkPolicy changeport-registry-gateway",
 	}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("optional objects = %v, want %v", kinds, want)
+	}
+}
+
+// The registry gateway lets each custom source's user in, with the password
+// Strimzi writes to its Secret once it has made the user: until then the
+// mount is empty, and the gateway starts without it. A source being
+// deleted has no user.
+func TestRenderRegistryGatewayKnowsCustomSources(t *testing.T) {
+	spec := acme
+	spec.CustomSources = customSources
+	deployment := objectNamed(t, renderSpec(t, spec), "Deployment", RegistryGateway)
+	podSpec, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template", "spec")
+	containers, _, _ := unstructured.NestedSlice(podSpec, "containers")
+	container := containers[0].(map[string]any)
+	args, _, _ := unstructured.NestedStringSlice(container, "args")
+	var custom []string
+	for _, arg := range args {
+		if value, ok := strings.CutPrefix(arg, "-custom-source="); ok {
+			custom = append(custom, value)
+		}
+	}
+	want := []string{
+		"shop:source-shop:/etc/changeport/custom-sources/shop/password:orders,payments",
+		"pos:source-pos:/etc/changeport/custom-sources/pos/password:orders",
+	}
+	if !slices.Equal(custom, want) {
+		t.Errorf("custom sources = %v, want %v", custom, want)
+	}
+	volumes, _, _ := unstructured.NestedSlice(podSpec, "volumes")
+	mounts, _, _ := unstructured.NestedSlice(container, "volumeMounts")
+	for _, source := range []string{"shop", "pos"} {
+		name := "custom-source-" + source
+		volume := slices.IndexFunc(volumes, func(v any) bool { return v.(map[string]any)["name"] == name })
+		if volume < 0 {
+			t.Errorf("no volume %s", name)
+			continue
+		}
+		secret, _, _ := unstructured.NestedMap(volumes[volume].(map[string]any), "secret")
+		if secret["secretName"] != "source-"+source || secret["optional"] != true {
+			t.Errorf("volume %s = %v, want source-%s's Secret, optional", name, secret, source)
+		}
+		if !slices.ContainsFunc(mounts, func(m any) bool {
+			mount := m.(map[string]any)
+			return mount["name"] == name && mount["mountPath"] == "/etc/changeport/custom-sources/"+source && mount["readOnly"] == true
+		}) {
+			t.Errorf("volume %s is not mounted at /etc/changeport/custom-sources/%s: %v", name, source, mounts)
+		}
+	}
+	if strings.Contains(strings.Join(args, " "), "old") {
+		t.Errorf("the gateway knows source old, which is being deleted: %v", args)
+	}
+}
+
+// A new custom source rolls the gateway, as its pod mounts the source's
+// Secret: registrations keep an answer through the roll from the other
+// replica, while the stopping one, no longer ready, still serves what the
+// load balancer sends it.
+func TestRenderRegistryGatewayRollsWithoutDroppingRegistrations(t *testing.T) {
+	spec := acme
+	spec.CustomSources = customSources
+	objects := renderSpec(t, spec)
+	deployment := objectNamed(t, objects, "Deployment", RegistryGateway)
+	replicas, _, _ := unstructured.NestedFloat64(deployment.Object, "spec", "replicas")
+	unavailable, _, _ := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "strategy", "rollingUpdate", "maxUnavailable")
+	if replicas != 2 || unavailable != float64(0) {
+		t.Errorf("replicas = %v, maxUnavailable = %v; want 2 rolled one new pod at a time", replicas, unavailable)
+	}
+	containers, _, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "containers")
+	if path, _, _ := unstructured.NestedString(containers[0].(map[string]any), "readinessProbe", "httpGet", "path"); path != "/readyz" {
+		t.Errorf("readiness path = %q, want /readyz, which fails once the gateway stops", path)
+	}
+	// One slow answer, as from a busy node, does not take a pod out.
+	if failures, _, _ := unstructured.NestedFloat64(containers[0].(map[string]any), "readinessProbe", "failureThreshold"); failures < 2 {
+		t.Errorf("readiness fails after %v failed probes, want 2 or more", failures)
+	}
+	// The replicas run on different nodes where they can, so that losing a
+	// node leaves one.
+	spread, _, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "topologySpreadConstraints")
+	if len(spread) != 1 || spread[0].(map[string]any)["topologyKey"] != "kubernetes.io/hostname" || spread[0].(map[string]any)["whenUnsatisfiable"] != "ScheduleAnyway" {
+		t.Errorf("the gateway's replicas spread by %v, want across nodes where they can", spread)
+	}
+	budget := objectNamed(t, objects, "PodDisruptionBudget", RegistryGateway)
+	if unavailable, _, _ := unstructured.NestedFieldNoCopy(budget.Object, "spec", "maxUnavailable"); unavailable != float64(1) {
+		t.Errorf("the gateway's disruption budget lets %v go at once, want 1", unavailable)
+	}
+	if labels := budget.GetLabels(); labels[PartLabel] != PartCDC && labels[PartLabel] != PartCustomSource {
+		t.Errorf("the gateway's disruption budget is not pruned with it: %v", labels)
 	}
 }
 

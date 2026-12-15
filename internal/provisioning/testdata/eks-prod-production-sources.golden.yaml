@@ -1497,8 +1497,12 @@ spec:
 ---
 # The registry gateway (cmd/registry-gateway): customers' clients reach their
 # schema registry through it from the internet, at registry.acme.kafka.changeport.app, over TLS
-# on the cluster's certificate, with their Kafka credentials. It refuses
-# changes to the sources' schemas.
+# on the cluster's certificate, with their Kafka credentials, and custom
+# sources' programs with their sources' (docs/custom-sources.md). It refuses
+# changes to the sources' schemas. A new custom source rolls it, as its pod
+# mounts the source's Secret: two replicas, rolled a new one at a time, keep
+# registrations answered, while a stopping one stays not ready but serving
+# for a while.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1510,7 +1514,11 @@ metadata:
     app.kubernetes.io/managed-by: changeport-provisioner
     changeport.io/tenant: "acme"
 spec:
-  replicas: 1
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: changeport-registry-gateway
@@ -1532,6 +1540,15 @@ spec:
             - topologyKey: kubernetes.io/hostname
               labelSelector: {matchLabels: {strimzi.io/cluster: "acme", strimzi.io/pool-name: dual-role}}
       tolerations: [{key: changeport.io/tenant, operator: Equal, value: "acme", effect: NoSchedule}]
+      # On different nodes where the cluster has them, so that losing a node
+      # leaves a replica.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: changeport-registry-gateway
       containers:
         - name: gateway
           image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/changeport/registry-gateway@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
@@ -1539,6 +1556,8 @@ spec:
             - "-upstream=http://changeport-registry:8080/apis/ccompat/v7"
             - "-username=admin"
             - "-sources=app,billing"
+            - "-custom-source=shop:source-shop:/etc/changeport/custom-sources/shop/password:orders,payments"
+            - "-custom-source=pos:source-pos:/etc/changeport/custom-sources/pos/password:orders"
           ports:
             - name: https
               containerPort: 8443
@@ -1546,9 +1565,12 @@ spec:
               containerPort: 8080
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: health
-            periodSeconds: 10
+            # Out within 4 seconds of stopping, well inside its 10 seconds of
+            # serving, while one slow answer keeps it in.
+            periodSeconds: 2
+            failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /healthz
@@ -1572,17 +1594,53 @@ spec:
             - name: tls
               mountPath: /etc/changeport/tls
               readOnly: true
+            - name: custom-source-shop
+              mountPath: /etc/changeport/custom-sources/shop
+              readOnly: true
+            - name: custom-source-pos
+              mountPath: /etc/changeport/custom-sources/pos
+              readOnly: true
       volumes:
         # The customer's Kafka user's password, which the gateway checks.
         - name: kafka-user
           secret:
             secretName: admin
             items: [{key: password, path: password}]
+        # Custom source shop's password, once Strimzi has made its
+        # user.
+        - name: custom-source-shop
+          secret:
+            secretName: source-shop
+            optional: true
+            items: [{key: password, path: password}]
+        # Custom source pos's password, once Strimzi has made its
+        # user.
+        - name: custom-source-pos
+          secret:
+            secretName: source-pos
+            optional: true
+            items: [{key: password, path: password}]
         # The public listener's certificate, whose wildcard name covers the
         # gateway's.
         - name: tls
           secret:
             secretName: external-listener-tls
+---
+# Evicting gateway pods, as draining a node does, takes one at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: changeport-registry-gateway
+  namespace: customer-acme
+  labels:
+    changeport.io/part: cdc
+    app.kubernetes.io/managed-by: changeport-provisioner
+    changeport.io/tenant: "acme"
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: changeport-registry-gateway
 ---
 apiVersion: v1
 kind: Service

@@ -409,20 +409,52 @@ transaction open there, as `kafka-transactions.sh find-hanging` does.
     that it serves the path they decided on: a `;`, which Apicurio would
     take as the start of parameters and drop, stays part of a subject.
     Apicurio refuses dot and empty segments too, but the rules don't rest on
-    it (#275).
+    it (#275). Only the API's methods are served, by their exact names, as
+    Apicurio takes `post` for POST: any other answers 405.
   - TLS uses the cluster's wildcard certificate, which it reloads when
     cert-manager renews it. It has its own load balancer, which keeps
     clients' addresses.
-  - It takes the customer's Kafka user and password (basic auth), compared
-    as digests in constant time. The password is read from the user's Secret
-    for every check, so a new one takes effect at once.
+  - It takes the customer's Kafka user and password (basic auth), and each
+    custom source's ([custom-sources.md](custom-sources.md#the-gateway)),
+    compared as digests in constant time. A password is read from its
+    user's Secret, mounted in the pod, for every check, so a new one takes
+    effect once the kubelet updates the mount, within about a minute. A
+    custom source's Secret is mounted as optional: until Strimzi writes it,
+    the source's user cannot sign in, and the gateway still starts.
   - After ten failures within five minutes, a client address is refused for
     the rest of those five minutes, even with the right password.
   - It refuses changing the schemas of the customer's sources: their new
     versions, deletions, compatibility and mode. It also refuses the
-    registry's global compatibility and mode. Reading and looking schemas up
-    stay open.
-  - It hides the platform's own subjects (`changeport.*`).
+    registry's global compatibility and mode. Reading, looking schemas up
+    and checking their compatibility stay open.
+  - What each user may change:
+    - `admin` registers any subject but a Postgres source's or the
+      platform's, and changes the config of and deletes any subject but a
+      source's of either kind or the platform's.
+    - A custom source's user registers only `<topic>-key` and
+      `<topic>-value` of its own topics, and changes nothing else. A record
+      name subject, such as `com.acme.Order`, is refused with a message
+      naming the topic name strategy.
+    - Nobody registers a new version of a custom source topic's key
+      ([custom-sources.md](custom-sources.md#the-registry)): 409.
+  - It runs two replicas, rolled a new one at a time, with a disruption
+    budget of one, on different nodes where the cluster has them. Asked to
+    stop, it fails its readiness (`/readyz`, out after two failed probes 2
+    seconds apart) and keeps serving for 10 seconds while the load balancer
+    stops sending it connections, closing each connection after its
+    answer, so that a roll, which every new source brings, drops no
+    registration. Only kind has shown 10 seconds is enough; an NLB's
+    deregistration on EKS may need longer.
+  - It passes on no `X-Registry-*` header, with which Apicurio would file a
+    subject in a group of the client's choosing, outside the rules.
+  - It hides the platform's own subjects (`changeport.*`). It asks the
+    registry for the list uncompressed, whatever the client accepts, and
+    answers 502 rather than pass on a list it cannot read.
+  - A Postgres source's subjects are its topics', `<source>.…-key` and
+    `-value`, and its records', whose Avro names have the source's dashes
+    as underscores and hold no dash. A subject under the underscored name
+    with a dash, such as `shop_db.orders-value`, is a topic's of the
+    customer's own.
   - Only the gateway, the Connect worker and the source controller reach the
     registry; the gateway reaches only the registry.
   - A platform without the gateway's image, such as EKS until it is first

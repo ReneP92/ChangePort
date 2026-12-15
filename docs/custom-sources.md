@@ -291,10 +291,35 @@ rolls every customer's brokers once.
 - **The key never changes:** a key's fields are the warehouse table's merge
   key, and a changed key would merge rows wrongly. The gateway refuses a new
   version of `<topic>-key` once it has one: before passing a registration it
-  looks the schema up under the subject (`POST /subjects/<subject>`): 200,
-  an existing schema, passes; 404 with error code 40401, a missing subject,
-  passes (the first version); 404 with 40403, any other schema, is refused
-  with "A topic's key can't change. Write to a new topic."
+  looks the schema up under the subject (`POST /subjects/<subject>`):
+  - 200, a schema the subject has, passes, adding no version. A topic that
+    joined with a key of two versions keeps both, as its producer registers
+    its current one as it starts.
+  - 404 with error code 40401, a missing subject, passes (the first
+    version), and so does 40403 for a subject whose versions were all
+    deleted.
+  - 404 with 40403, any other schema, is refused with 409 and "The key of
+    topic orders, of custom source shop, can't change: its fields are what
+    destinations merge rows by. Write to a new topic.", naming the source
+    that registers when two write the topic. A schema that is no Avro is
+    refused the same way once the subject has a key: the lookup doesn't
+    parse it.
+  - The registry's refusal of a first version, such as of a schema that is
+    no Avro, reaches the client as it is; a lookup the registry doesn't
+    answer gets 502, rather than letting the registration through.
+- **The key rule holds against races and tricks:** two first versions may
+  register at once, through either replica, both looking up an empty
+  subject. So after registering a first version, the gateway looks its
+  schema up again; if it isn't the subject's first live version, it takes
+  back the version it added, softly, then for good, and answers 409. It
+  does so even if the client went away meanwhile; only the pod stopping
+  between the two could leave the second key. Another loser with the same
+  schema may take it back first, which is as good. The lookup and the
+  registration carry only `normalize` of the client's query, as
+  `deleted=true` makes the lookup find a deleted old key, which registering
+  would bring back as the latest. On kind, two sources registering
+  different first keys of a shared topic at once got one 200 and one 409,
+  and the subject one version.
 - **Rules hold for everyone:** a topic's compatibility is the platform's to
   set, so the gateway refuses `admin` changing the config of a custom
   source's subjects too; `admin`'s registrations go through the same rules.
@@ -302,7 +327,9 @@ rolls every customer's brokers once.
   record with different whitespace or attribute order. The registry's
   lookup finds such a schema, and one with docs added, as the same (the
   spike, #276); registering it again adds no version. An added property,
-  such as `connect.name`, makes it another schema.
+  such as `connect.name`, makes it another schema. On kind, the same key
+  from Python's serializer, written by hand over several lines, and from
+  Java's, as Avro prints it, registers once (`hack/custom-source-test.sh`).
 - **When a topic leaves every custom source,** its subjects keep their
   versions and rules; the console says so. Deleting a topic doesn't delete
   its subjects, as today.
@@ -318,9 +345,12 @@ rolls every customer's brokers once.
   password file and its rights. `admin` keeps today's; each custom source's
   user may read everything the customer may, and change only its topics'
   `-key` and `-value` subjects, within the rules above. The template renders
-  the list from the `Spec` and mounts each user's Secret as optional, so a
-  source whose Secret isn't written yet has no user rather than blocking the
-  pod.
+  the list from the `Spec`, one `-custom-source=<name>:<user>:<password
+  file>:<topic>,<topic>` argument per source not being deleted, and mounts
+  each user's Secret as optional, so a source whose Secret isn't written
+  yet has no user rather than blocking the pod. Its topics are the source's
+  even then: the rules above hold for them from the moment the source is
+  added. Two sources may write a topic, and each registers its schemas.
 - **New users roll the gateway:** a new source changes its pod spec. The
   spike (#276) found that a roll drops connections today: of 438
   registrations sent every 0.2 seconds while the one replica rolled, 2 got
@@ -329,7 +359,11 @@ rolls every customer's brokers once.
   gateway keeps serving for a few seconds after SIGTERM, failing its
   readiness first, and runs two replicas with a disruption budget, so that
   registrations keep answering through a roll. Postgres sources roll it
-  today too, as its sources argument changes.
+  today too, as its sources argument changes. On kind, a source's program
+  registering its key and value every 0.2 seconds got an answer to every
+  registration, 145 and 190 in two runs, while a new source rolled the
+  gateway and a `kubectl rollout restart` rolled it again; without the
+  delay after SIGTERM, 2 of 120 got none (`hack/custom-source-test.sh`).
 - **Its messages** name the source and the topic, in the console's plain
   words, as today's do.
 

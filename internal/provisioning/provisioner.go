@@ -27,6 +27,7 @@ var (
 	connectGVK     = schema.GroupVersionKind{Group: "kafka.strimzi.io", Version: "v1", Kind: "KafkaConnect"}
 	serviceGVK     = schema.GroupVersionKind{Version: "v1", Kind: "Service"}
 	policyGVK      = schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}
+	budgetGVK      = schema.GroupVersionKind{Group: "policy", Version: "v1", Kind: "PodDisruptionBudget"}
 	sliceGVK       = schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}
 	accountGVK     = schema.GroupVersionKind{Version: "v1", Kind: "ServiceAccount"}
 	roleGVK        = schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}
@@ -40,7 +41,7 @@ var (
 // prunedKinds are the kinds of the template's optional parts
 // (PartLabel): Reconcile deletes such objects of a customer that the
 // template no longer renders.
-var prunedKinds = []schema.GroupVersionKind{kafkaUserGVK, connectGVK, connectorGVK, topicGVK, deploymentGVK, serviceGVK, policyGVK, configMapGVK, accountGVK, roleGVK, bindingGVK}
+var prunedKinds = []schema.GroupVersionKind{kafkaUserGVK, connectGVK, connectorGVK, topicGVK, deploymentGVK, budgetGVK, serviceGVK, policyGVK, configMapGVK, accountGVK, roleGVK, bindingGVK}
 
 // The marks Deprovision leaves on a customer's volumes. Where the storage
 // class retains volumes, as in production, they outlive the namespace, and
