@@ -206,7 +206,22 @@ type gatewayValues struct {
 	// Sources are the customer's sources, comma-separated, whose schemas
 	// customers may not change.
 	Sources string
+	// CustomSources are the custom sources whose users the gateway lets in.
+	CustomSources []gatewayCustomSource
 }
+
+// gatewayCustomSource is a custom source the registry gateway lets in: its
+// user's Secret is mounted at Directory, and Flag tells the gateway of it.
+type gatewayCustomSource struct {
+	Name      string
+	User      string
+	Directory string
+	Flag      string
+}
+
+// customSourceMounts holds the gateway's mounts of the custom sources'
+// passwords, one directory per source.
+const customSourceMounts = "/etc/changeport/custom-sources"
 
 // apiEndpoint is an address of the Kubernetes API server.
 type apiEndpoint struct {
@@ -267,6 +282,16 @@ func RenderYAML(spec Spec) ([]byte, error) {
 			runtime.Gateway = &gatewayValues{
 				Name: RegistryGateway, Image: image, Host: spec.RegistryHost(), Annotations: annotations,
 				Sources: strings.Join(names, ","),
+			}
+			for _, source := range spec.CustomSources {
+				if source.Deleting {
+					continue
+				}
+				directory := customSourceMounts + "/" + source.Name
+				runtime.Gateway.CustomSources = append(runtime.Gateway.CustomSources, gatewayCustomSource{
+					Name: source.Name, User: CustomSourceUser(source.Name), Directory: directory,
+					Flag: strings.Join([]string{source.Name, CustomSourceUser(source.Name), directory + "/password", strings.Join(spec.customSourceWrites(source), ",")}, ":"),
+				})
 			}
 		}
 		if spec.Sink() {

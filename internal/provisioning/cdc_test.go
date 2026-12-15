@@ -58,7 +58,8 @@ func TestRenderCDCRuntimeOnlyWithSources(t *testing.T) {
 		"KafkaTopic changeport.cdc.signals.billing", "KafkaTopic changeport.cdc.notifications.billing", "KafkaTopic changeport.cdc.heartbeat.billing",
 		"Deployment changeport-registry", "Service changeport-registry",
 		"NetworkPolicy changeport-connect-egress", "NetworkPolicy changeport-registry",
-		"Deployment changeport-registry-gateway", "Service changeport-registry-gateway", "NetworkPolicy changeport-registry-gateway",
+		"Deployment changeport-registry-gateway", "PodDisruptionBudget changeport-registry-gateway", "Service changeport-registry-gateway",
+		"NetworkPolicy changeport-registry-gateway",
 	}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("CDC objects = %v, want %v", kinds, want)
@@ -293,7 +294,7 @@ func TestProvisionerMayPruneTheCDCRuntime(t *testing.T) {
 			}
 		}
 	}
-	resources := map[string]string{"KafkaUser": "kafkausers", "KafkaConnect": "kafkaconnects", "KafkaConnector": "kafkaconnectors", "KafkaTopic": "kafkatopics", "Deployment": "deployments", "Service": "services", "NetworkPolicy": "networkpolicies", "ConfigMap": "configmaps", "ServiceAccount": "serviceaccounts", "Role": "roles", "RoleBinding": "rolebindings"}
+	resources := map[string]string{"KafkaUser": "kafkausers", "KafkaConnect": "kafkaconnects", "KafkaConnector": "kafkaconnectors", "KafkaTopic": "kafkatopics", "Deployment": "deployments", "PodDisruptionBudget": "poddisruptionbudgets", "Service": "services", "NetworkPolicy": "networkpolicies", "ConfigMap": "configmaps", "ServiceAccount": "serviceaccounts", "Role": "roles", "RoleBinding": "rolebindings"}
 	for _, kind := range prunedKinds {
 		resource, ok := resources[kind.Kind]
 		if !ok {
@@ -520,7 +521,7 @@ func TestReconcilePrunesTheCDCRuntime(t *testing.T) {
 		"KafkaTopic:customer-acme/changeport.cdc.heartbeat.app", "KafkaTopic:customer-acme/changeport.cdc.notifications.app", "KafkaTopic:customer-acme/changeport.cdc.signals.app",
 		"KafkaUser:customer-acme/changeport-connect", "KafkaUser:customer-acme/changeport-registry", "KafkaUser:customer-acme/changeport-transactions",
 		"NetworkPolicy:customer-acme/changeport-connect-egress", "NetworkPolicy:customer-acme/changeport-registry",
-		"NetworkPolicy:customer-acme/changeport-registry-gateway",
+		"NetworkPolicy:customer-acme/changeport-registry-gateway", "PodDisruptionBudget:customer-acme/changeport-registry-gateway",
 		"Service:customer-acme/changeport-registry", "Service:customer-acme/changeport-registry-gateway",
 	}
 	if !slices.Equal(cluster.deleted, want) {
@@ -669,6 +670,12 @@ func TestRenderRegistryGateway(t *testing.T) {
 	objects := renderSpec(t, eks)
 	service := objectNamed(t, objects, "Service", RegistryGateway)
 	annotations := service.GetAnnotations()
+	// A client's connections may go to either replica: on kind, session
+	// affinity held new connections to a stopping replica through a roll,
+	// and 2 of 51 requests got no answer.
+	if affinity, _, _ := unstructured.NestedString(service.Object, "spec", "sessionAffinity"); affinity == "ClientIP" {
+		t.Error("gateway Service keeps a client's connections on one replica")
+	}
 	if annotations[externalDNSHostname] != "registry.acme.kafka.changeport.app" ||
 		annotations["service.beta.kubernetes.io/aws-load-balancer-target-group-attributes"] != "preserve_client_ip.enabled=true" ||
 		annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"] != "internet-facing" {

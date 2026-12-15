@@ -85,6 +85,14 @@ KIND_PRELOAD_IMAGES=(
 PYTHON_IMAGE=python:3.13-slim@sha256:d98cc29d3266e535dd9da1099688d9cb3ca4753813571e071763d17725460962
 # shellcheck disable=SC2034
 CONFLUENT_KAFKA_PYTHON=2.16.0
+# The Maven image, and Confluent's Java serializer and Avro, that tests run
+# Java clients with as customers would.
+# shellcheck disable=SC2034
+MAVEN_IMAGE=maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d237
+# shellcheck disable=SC2034
+CONFLUENT_SERIALIZER=8.3.3
+# shellcheck disable=SC2034
+AVRO=1.12.1
 
 # What runs on the kind control-plane node, apart from customers' brokers on
 # the workers (deploy/overlays/kind): the metrics and alerting pipeline, with
@@ -112,12 +120,15 @@ log() { printf '\033[1m==> %s\033[0m\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # Keeps a Mac from idle sleep until the calling script exits: a sleep pauses
-# kind, and outlasts the timeouts of the tests that run on it.
+# kind, and outlasts the timeouts of the tests that run on it, as a consumer
+# group that waited 11 minutes to form did while the Mac slept. Every script
+# that sources this file stays awake, a test run on its own too.
 stay_awake() {
   if command -v caffeinate >/dev/null; then
     caffeinate -i -w $$ &
   fi
 }
+stay_awake
 
 # Runs a command that downloads over the network up to three times, as
 # registries and mirrors fail now and then: quay.io answering 503 for a

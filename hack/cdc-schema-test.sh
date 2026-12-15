@@ -16,10 +16,6 @@
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-MAVEN_IMAGE=maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d237
-CONFLUENT_SERIALIZER=8.3.3
-AVRO=1.12.1
-
 customer=${1:-demo}
 namespace=customer-$customer
 source_name="schema-$RANDOM"

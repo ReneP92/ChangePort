@@ -341,10 +341,11 @@ checks = [
     ("the registry's own API", send("GET", "/registry/v3/groups", f"{user}:{password}"), (404, unserved)),
     ("a wrong password", call("GET", "/subjects", f"{user}:wrong"), 401),
 ]
-# Ten failures lock the client out for a while, even with the right password.
-for _ in range(9):
-    call("GET", "/subjects", f"{user}:wrong")
-checks.append(("the right password after ten failures", call("GET", "/subjects", f"{user}:{password}"), 429))
+# Each of the gateway's two replicas locks a client out after ten failures,
+# whichever replica the load balancer sends each attempt to: of 25 wrong
+# guesses, at most 20 are checked, and the rest refused.
+guesses = [call("GET", "/subjects", f"{user}:wrong") for _ in range(25)]
+checks.append(("wrong guesses checked of 25", sum(g == 401 for g in guesses) <= 20 and set(guesses) <= {401, 429}, True))
 for name, got, want in checks:
     if got != want:
         sys.exit(f"{name}: the gateway answered {got}, want {want}")

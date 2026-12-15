@@ -113,6 +113,10 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, create, patch, list, delete]
+  # The registry gateway's disruption budget.
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, create, patch, list, delete]
   # The Kafka Connect worker's metrics configuration, and Alertmanager's base
   # configuration, which the alert routing controller watches.
   - apiGroups: [""]

@@ -5,7 +5,11 @@
 # that writes only its topics, which the customer's own user may read but
 # not write; a topic's values are held fully compatible from before their
 # first version; a compacted topic and one whose key has two versions don't
-# join, and the status says why; rotating a source's password stops its
+# join, and the status says why; through the registry gateway, a source's
+# Python and Java programs register its topics' schemas, the same key from
+# both, while a source registers no other subject, nobody changes a topic's
+# key or a source's rules, and registering keeps working while a new source
+# rolls the gateway and while it restarts; rotating a source's password stops its
 # running producer within a minute while the other source's keeps writing,
 # and the new password from a fresh client.properties works; deleting a
 # source stops its credentials within a minute, keeps the customer's user
@@ -25,17 +29,35 @@ payments="payments-$run"
 compacted="compacted-$run"
 keyed="keyed-$run"
 other="other-$run"
+late="late-$run"
 work=$(mktemp -d)
 
 ensure_kubectl
 field() { kubectl -n "$namespace" get customsource "$1" -o jsonpath="{$2}" 2>/dev/null; }
 ready_message() { field "$1" '.status.conditions[?(@.type=="Ready")].message'; }
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }
-# Calls the registry gateway as the customer's own user, as a client outside
-# the cluster does.
-gateway() {
+# Calls the registry gateway as a user, as a client outside the cluster
+# does, and prints its answer and status.
+# Usage: gateway_as <user> <password> <path> [curl arguments]
+gateway_as() {
   docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint curl "$KAFKA_IMAGE" -s -m 10 --cacert /config/ca.crt \
-    -u "$admin_user:$admin_password" -H 'Content-Type: application/vnd.schemaregistry.v1+json' -w ' %{http_code}' "https://$REGISTRY_HOST$1" "${@:2}"
+    -u "$1:$2" -H 'Content-Type: application/vnd.schemaregistry.v1+json' -w ' %{http_code}' "https://$REGISTRY_HOST$3" "${@:4}"
+}
+# Calls the registry gateway as the customer's own user.
+gateway() { gateway_as "$admin_user" "$admin_password" "$@"; }
+# Checks that the gateway answers a call with a status and a message.
+# Usage: gateway_refuses <user> <password> <status> <message> <path> [curl arguments]
+gateway_refuses() {
+  local answer
+  answer=$(gateway_as "$1" "$2" "${@:5}")
+  [[ $answer == *" $3" && $(jq -r .message <<<"${answer% *}" 2>/dev/null) == "$4" ]] ||
+    die "$1: ${*:5} = $answer, want $3 saying \"$4\""
+}
+# Calls the registry itself, in its pod, which the gateway keeps custom
+# sources' schemas from.
+registry() {
+  kubectl -n "$namespace" exec deploy/changeport-registry -- curl -s -m 10 -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+    "http://localhost:8080/apis/ccompat/v7$1" "${@:2}"
 }
 schema() { jq -nc --arg s "$1" '{schema: $s}'; }
 # Waits until a source's Ready condition has a reason, within 3 minutes.
@@ -48,10 +70,11 @@ wait_reason() {
   done
   die "source $1's Ready reason is \"$reason\", not $2: $(ready_message "$1")"
 }
+source_password() { kubectl -n "$namespace" get secret "source-$1" -o jsonpath='{.data.password}' 2>/dev/null | base64 -d; }
 # Writes the client.properties of a source's user, with its password now.
 source_properties() {
   local password
-  password=$(kubectl -n "$namespace" get secret "source-$1" -o jsonpath='{.data.password}' | base64 -d)
+  password=$(source_password "$1")
   [[ -n $password ]] || die "source $1's user has no password"
   sed -E "s/username=\"[^\"]+\" password=\"[^\"]+\"/username=\"source-$1\" password=\"$password\"/" "$work/client.properties" >"$work/$2"
   grep -q "username=\"source-$1\"" "$work/$2" || die "could not write source $1's client.properties"
@@ -85,23 +108,38 @@ start_producer() {
     --producer-props "bootstrap.servers=$bootstrap" delivery.timeout.ms=20000 request.timeout.ms=10000 >/dev/null
 }
 producer_failed() { docker logs "$1" 2>&1 | grep -qE "SaslAuthenticationException|Authentication failed"; }
+# Starts registering a source's key and value schemas of payments through
+# the gateway in the background, five times a second, as a source's program
+# that starts often would, printing each answer's status.
+start_registering() {
+  local args=() arg
+  for arg in "${KAFKA_CLIENT[@]}"; do [[ $arg == --rm ]] || args+=("$arg"); done
+  docker run -d --name "$1" "${args[@]}" "${REGISTRY_CLIENT[@]}" -e "AUTH=source-$2:$(source_password "$2")" \
+    -e "URL=https://$REGISTRY_HOST/subjects/$payments" --entrypoint sh "$KAFKA_IMAGE" -c '
+      while :; do
+        for part in key value; do
+          curl -s -m 10 --cacert /config/ca.crt -u "$AUTH" -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+            -o /dev/null -w "%{http_code}\n" -X POST --data-binary "@/config/payments-$part.json" "$URL-$part/versions"
+        done
+        sleep 0.2
+      done' >/dev/null
+}
 # Deletes the test's subjects, and prints those the registry still lists.
 # They go while a source keeps the registry up: deleting the last source
 # removes the registry, whose subjects would stay.
 delete_test_subjects() {
   local subject listed
-  for subject in "$payments-value" "$keyed-key"; do
-    gateway "/subjects/$subject" -X DELETE >/dev/null 2>&1 || true
-    gateway "/subjects/$subject?permanent=true" -X DELETE >/dev/null 2>&1 || true
+  for subject in "$payments-key" "$payments-value" "$orders-key" "$other-key" "$keyed-key"; do
+    registry "/subjects/$subject" -X DELETE >/dev/null 2>&1 || true
+    registry "/subjects/$subject?permanent=true" -X DELETE >/dev/null 2>&1 || true
   done
-  listed=$(gateway /subjects)
-  [[ $listed == *" 200" ]] || { echo "(the registry's list of subjects: $listed)"; return; }
-  jq -r '.[]' <<<"${listed% 200}" | grep -E -- "-$run-(key|value)$" || true
+  listed=$(registry /subjects) || { echo "(the registry did not list its subjects)"; return; }
+  jq -r '.[]' <<<"$listed" | grep -E -- "-$run-(key|value)$" || true
 }
 cleanup() {
-  docker rm -f "$shop-producer" "$pos-producer" >/dev/null 2>&1 || true
-  [[ -z ${REGISTRY_HOST:-} ]] || delete_test_subjects >/dev/null 2>&1 || true
-  kubectl -n "$namespace" delete customsource "$shop" "$pos" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
+  docker rm -f "$shop-producer" "$pos-producer" "$shop-registering" >/dev/null 2>&1 || true
+  delete_test_subjects >/dev/null 2>&1 || true
+  kubectl -n "$namespace" delete customsource "$shop" "$pos" "$late" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   for topic in "$orders" "$payments" "$compacted" "$keyed" "$other"; do
     for _ in $(seq 20); do
       kafka kafka-topics.sh --command-config /config/client.properties --delete --if-exists --topic "$topic" >/dev/null 2>&1 && break
@@ -190,14 +228,208 @@ refused_writing shop.properties "$other"
 refused_writing pos.properties "$payments"
 refused_writing client.properties "$orders"
 refused_writing client.properties "$payments"
-read=$(kafka kafka-console-consumer.sh --consumer.config /config/client.properties --topic "$orders" --from-beginning --max-messages 5 --timeout-ms 30000 2>/dev/null | wc -l)
-[[ $read -ge 5 ]] || die "the customer's user read $read messages of $orders, want 5"
+read=$(kafka kafka-console-consumer.sh --consumer.config /config/client.properties --topic "$orders" --from-beginning --max-messages 5 --timeout-ms 30000 2>&1) ||
+  die "the customer's user could not read $orders: $read"
+# The tool prints its own notices among the messages, each of which is the
+# run's number.
+[[ $(grep -cx "$run" <<<"$read") == 5 ]] || die "the customer's user read $(grep -cx "$run" <<<"$read") messages of $orders, want 5:"$'\n'"$read"
 # Each source's writes have a series of their own on the brokers it wrote to.
 metrics=""
 for broker in $(kubectl -n "$namespace" get pods -l "strimzi.io/cluster=$customer,strimzi.io/broker-role=true" -o name); do
   metrics+=$(kubectl get --raw "/api/v1/namespaces/$namespace/pods/${broker#pod/}:9404/proxy/metrics")$'\n'
 done
 grep -q "kafka_server_produce_byte_rate{.*user=\"source-$shop\"" <<<"$metrics" || die "no broker reports a produce rate of user source-$shop"
+
+log "Source $shop's Python and Java programs register its schemas through the gateway, the same key from both"
+shop_password=$(source_password "$shop")
+pos_password=$(source_password "$pos")
+# Python's schema is as a person writes it, Java's as Avro prints it.
+cat >"$work/register.py" <<'PYTHON'
+# Writes a message to a custom source's topic as its program would, its Avro
+# key and value registered by Confluent's serializer through the registry
+# gateway, then checks that a value under its record name is refused.
+import os, sys
+from confluent_kafka import Producer
+from confluent_kafka.schema_registry import SchemaRegistryClient, record_subject_name_strategy
+from confluent_kafka.schema_registry.avro import AvroSerializer
+from confluent_kafka.schema_registry.error import SchemaRegistryError
+from confluent_kafka.serialization import MessageField, SerializationContext
+
+KEY = """{
+  "type": "record",
+  "name": "Key",
+  "fields": [
+    {"name": "id", "type": "long"}
+  ]
+}"""
+user, password, topic = os.environ["KAFKA_USERNAME"], os.environ["KAFKA_PASSWORD"], os.environ["TOPIC"]
+registry = SchemaRegistryClient({"url": os.environ["REGISTRY"], "basic.auth.user.info": f"{user}:{password}", "ssl.ca.location": "/config/ca.crt", "timeout": 30})
+key, value = AvroSerializer(registry, KEY), AvroSerializer(registry, os.environ["VALUE_SCHEMA"])
+producer = Producer({
+    "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"], "security.protocol": "SASL_SSL", "sasl.mechanisms": "SCRAM-SHA-512",
+    "sasl.username": user, "sasl.password": password, "ssl.ca.location": "/config/ca.crt",
+})
+failed = []
+producer.produce(topic, key=key({"id": 1}, SerializationContext(topic, MessageField.KEY)),
+                 value=value({"id": 1, "note": "python"}, SerializationContext(topic, MessageField.VALUE)),
+                 on_delivery=lambda error, _: error and failed.append(error))
+if producer.flush(30) or failed:
+    sys.exit(f"the message was not written: {failed}")
+print("PYTHON WROTE")
+record_name = AvroSerializer(registry, os.environ["VALUE_SCHEMA"], conf={"subject.name.strategy": record_subject_name_strategy})
+try:
+    record_name({"id": 2, "note": ""}, SerializationContext(topic, MessageField.VALUE))
+    sys.exit("a value was registered under its record name")
+except SchemaRegistryError as error:
+    print("RECORD NAME REFUSED:", error)
+PYTHON
+mkdir -p "$work/writer/src/main/java"
+cat >"$work/writer/pom.xml" <<POM
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test</groupId>
+  <artifactId>source-writer</artifactId>
+  <version>1</version>
+  <properties>
+    <maven.compiler.release>21</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <repositories>
+    <repository><id>confluent</id><url>https://packages.confluent.io/maven/</url></repository>
+  </repositories>
+  <dependencies>
+    <dependency><groupId>io.confluent</groupId><artifactId>kafka-avro-serializer</artifactId><version>$CONFLUENT_SERIALIZER</version></dependency>
+    <dependency><groupId>org.apache.avro</groupId><artifactId>avro</artifactId><version>$AVRO</version></dependency>
+  </dependencies>
+</project>
+POM
+cat >"$work/writer/src/main/java/Writer.java" <<'JAVA'
+import io.confluent.kafka.serializers.KafkaAvroSerializer;
+import java.io.FileInputStream;
+import java.util.Properties;
+import org.apache.avro.Schema;
+import org.apache.avro.generic.GenericData;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+
+// Writes a message to a custom source's topic as its program would, its Avro
+// key and value registered by Confluent's serializer through the registry
+// gateway.
+public class Writer {
+  public static void main(String[] args) throws Exception {
+    Properties config = new Properties();
+    try (var in = new FileInputStream("/config/" + System.getenv("PROPERTIES"))) {
+      config.load(in);
+    }
+    config.put("key.serializer", KafkaAvroSerializer.class.getName());
+    config.put("value.serializer", KafkaAvroSerializer.class.getName());
+    config.put("schema.registry.url", System.getenv("REGISTRY"));
+    config.put("basic.auth.credentials.source", "USER_INFO");
+    config.put("basic.auth.user.info", System.getenv("KAFKA_USERNAME") + ":" + System.getenv("KAFKA_PASSWORD"));
+    config.put("schema.registry.ssl.truststore.type", "PEM");
+    config.put("schema.registry.ssl.truststore.location", "/config/ca.crt");
+    var key = new GenericData.Record(new Schema.Parser().parse(
+        "{\"type\":\"record\",\"name\":\"Key\",\"fields\":[{\"name\":\"id\",\"type\":\"long\"}]}"));
+    key.put("id", 2L);
+    var value = new GenericData.Record(new Schema.Parser().parse(System.getenv("VALUE_SCHEMA")));
+    value.put("id", 2L);
+    value.put("note", "java");
+    try (var producer = new KafkaProducer<Object, Object>(config)) {
+      producer.send(new ProducerRecord<>(System.getenv("TOPIC"), key, value)).get();
+    }
+    System.out.println("JAVA WROTE");
+  }
+}
+JAVA
+clients=(-e "REGISTRY=https://$REGISTRY_HOST" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=source-$shop" -e "KAFKA_PASSWORD=$shop_password"
+  -e "TOPIC=$payments" -e "VALUE_SCHEMA=$v2" -e PROPERTIES=shop.properties)
+wrote=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${clients[@]}" "$PYTHON_IMAGE" sh -c \
+  "pip install -q --root-user-action=ignore --disable-pip-version-check 'confluent-kafka[avro]==$CONFLUENT_KAFKA_PYTHON' && python /config/register.py" 2>&1) ||
+  die "source $shop's Python program failed:"$'\n'"$wrote"
+grep -q "^PYTHON WROTE" <<<"$wrote" || die "source $shop's Python program wrote nothing:"$'\n'"$wrote"
+grep -q "^RECORD NAME REFUSED: .*TopicNameStrategy" <<<"$wrote" || die "a record name subject was not refused for the topic name strategy:"$'\n'"$wrote"
+wrote=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${clients[@]}" "$MAVEN_IMAGE" bash -c 'set -eo pipefail
+  cp -R /config/writer /tmp/writer && cd /tmp/writer
+  mvn -q -B dependency:build-classpath -Dmdep.outputFile=classpath compile
+  java -cp "target/classes:$(cat classpath)" Writer' 2>&1) || die "source $shop's Java program failed:"$'\n'"$wrote"
+grep -q "^JAVA WROTE" <<<"$wrote" || die "source $shop's Java program wrote nothing:"$'\n'"$wrote"
+[[ $(gateway "/subjects/$payments-key/versions") == "[1] 200" ]] || die "the keys of $payments: $(gateway "/subjects/$payments-key/versions")"
+[[ $(gateway "/subjects/$payments-value/versions") == "[1,2] 200" ]] || die "the values of $payments: $(gateway "/subjects/$payments-value/versions")"
+
+log "Nobody changes the key of $payments or $shop's rules, and $shop registers no other subject"
+key_changed="The key of topic $payments, of custom source $shop, can't change: its fields are what destinations merge rows by. Write to a new topic."
+for user in "$admin_user:$admin_password" "source-$shop:$shop_password"; do
+  gateway_refuses "${user%%:*}" "${user#*:}" 409 "$key_changed" "/subjects/$payments-key/versions" -X POST -d "$(schema "$key2")"
+  gateway_refuses "${user%%:*}" "${user#*:}" 403 \
+    "The compatibility of $payments-value is the platform's to set, for custom source $shop: every version must read, and be read by, every other." \
+    "/config/$payments-value" -X PUT -d '{"compatibility":"NONE"}'
+  gateway_refuses "${user%%:*}" "${user#*:}" 403 \
+    "The schemas of $payments-value belong to custom source $shop, whose topic's consumers may still read them, and cannot be deleted." \
+    "/subjects/$payments-value/versions/1" -X DELETE
+done
+strategy() {
+  echo "Custom source $1 registers schemas only under its topics' subjects, <topic>-key and <topic>-value, as the serializers' default subject name strategy, TopicNameStrategy, names them."
+}
+gateway_refuses "source-$shop" "$shop_password" 403 "$(strategy "$shop")" "/subjects/$other-value/versions" -X POST -d "$(schema "$v1")"
+gateway_refuses "source-$shop" "$shop_password" 403 "$(strategy "$shop")" "/subjects/Payment/versions" -X POST -d "$(schema "$v1")"
+gateway_refuses "source-$pos" "$pos_password" 403 "$(strategy "$pos")" "/subjects/$payments-value/versions" -X POST -d "$(schema "$v2")"
+gateway_refuses "source-$shop" "$shop_password" 403 "Custom source $shop may only register its topics' schemas; an admin's credentials change the rest." \
+  "/subjects/$other-value" -X DELETE
+gateway_refuses "source-$shop" "$shop_password" 403 "The registry's global compatibility is the platform's to set." /config -X PUT -d '{"compatibility":"NONE"}'
+[[ $(gateway_as "source-$shop" wrong /subjects) == *" 401" ]] || die "source $shop's user signs in with a wrong password"
+# The registry takes post as POST, which the rules must see as one.
+[[ $(gateway "/subjects/$payments-key/versions" -X post -d "$(schema "$key2")") == *" 405" ]] || die "the gateway passed on a lowercase post"
+# Looking deleted versions up would find an old key.
+gateway_refuses "$admin_user" "$admin_password" 409 "$key_changed" "/subjects/$payments-key/versions?deleted=true" -X POST -d "$(schema "$key2")"
+# Both sources write $orders, which has no key yet: registering two keys at
+# once leaves one, whichever lands first.
+gateway_as "source-$shop" "$shop_password" "/subjects/$orders-key/versions" -X POST -d "$(schema "$key1")" >"$work/shop-key" &
+shop_registering=$!
+gateway_as "source-$pos" "$pos_password" "/subjects/$orders-key/versions" -X POST -d "$(schema "$key2")" >"$work/pos-key" &
+# Only these two: lib.sh keeps the Mac awake in the background too.
+wait "$shop_registering" $!
+answers="$(<"$work/shop-key") / $(<"$work/pos-key")"
+[[ $(gateway "/subjects/$orders-key/versions") == "[1] 200" ]] || die "two keys of $orders registered at once ($answers): $(gateway "/subjects/$orders-key/versions")"
+statuses=$(for answer in shop-key pos-key; do grep -o '[0-9]*$' "$work/$answer"; done | sort | tr '\n' ' ')
+[[ $statuses == "200 409 " ]] || die "two keys of $orders registered at once were answered $answers, want one 200 and one 409"
+
+log "Registering keeps working while source $late rolls the gateway, and while it restarts"
+schema "$key1" >"$work/payments-key.json"
+schema "$v2" >"$work/payments-value.json"
+start_registering "$shop-registering" "$shop"
+# A key subject whose versions were all deleted before its topic joins has
+# no key.
+[[ $(gateway "/subjects/$other-key/versions" -X POST -d "$(schema "$key1")") == *" 200" ]] || die "could not register a key of $other"
+[[ $(gateway "/subjects/$other-key" -X DELETE) == "[1] 200" ]] || die "could not delete the key of $other"
+kubectl apply -f - >/dev/null <<SOURCE
+apiVersion: changeport.io/v1alpha1
+kind: CustomSource
+metadata: {name: $late, namespace: $namespace}
+spec: {id: $(random_string a-z0-9 6), topics: [$other]}
+SOURCE
+wait_reason "$late" Ready
+added=$(date +%s)
+kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+# The gateway's pods may start before Strimzi writes the source's Secret,
+# which the kubelet then mounts within its sync period.
+until [[ $(gateway_as "source-$late" "$(source_password "$late")" /subjects) == *" 200" ]]; do
+  (($(date +%s) < added + 180)) || die "source $late's user cannot sign in to the gateway 3 minutes after the source was ready"
+  sleep 5
+done
+log "Source $late's user signed in to the gateway $(($(date +%s) - added)) seconds after the source was ready"
+[[ $(gateway_as "source-$late" "$(source_password "$late")" "/subjects/$other-key/versions" -X POST -d "$(schema "$key2")") == *" 200" ]] ||
+  die "source $late could not register a key of $other, whose old key was deleted"
+kubectl -n "$namespace" rollout restart deploy/changeport-registry-gateway >/dev/null
+kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+sleep 5
+statuses=$(docker logs "$shop-registering" 2>&1)
+docker rm -f "$shop-registering" >/dev/null
+registered=$(grep -c '^200$' <<<"$statuses" || true)
+failures=$(grep -v '^200$' <<<"$statuses" | sort | uniq -c | tr '\n' ' ' || true)
+[[ -z $failures ]] || die "registrations failed while the gateway rolled, of $(wc -l <<<"$statuses" | tr -d ' '): $failures"
+((registered >= 100)) || die "only $registered registrations went through while the gateway rolled"
+log "$registered registrations went through while the gateway rolled twice"
+kubectl -n "$namespace" delete customsource "$late" --timeout=3m >/dev/null
 
 log "Rotating $shop's password while both sources write"
 start_producer "$shop-producer" shop.properties "$payments"
