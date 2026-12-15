@@ -670,6 +670,12 @@ func TestRenderRegistryGateway(t *testing.T) {
 	objects := renderSpec(t, eks)
 	service := objectNamed(t, objects, "Service", RegistryGateway)
 	annotations := service.GetAnnotations()
+	// A client's connections may go to either replica: on kind, session
+	// affinity held new connections to a stopping replica through a roll,
+	// and 2 of 51 requests got no answer.
+	if affinity, _, _ := unstructured.NestedString(service.Object, "spec", "sessionAffinity"); affinity == "ClientIP" {
+		t.Error("gateway Service keeps a client's connections on one replica")
+	}
 	if annotations[externalDNSHostname] != "registry.acme.kafka.changeport.app" ||
 		annotations["service.beta.kubernetes.io/aws-load-balancer-target-group-attributes"] != "preserve_client_ip.enabled=true" ||
 		annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"] != "internet-facing" {

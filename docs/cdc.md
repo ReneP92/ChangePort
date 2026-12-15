@@ -421,8 +421,15 @@ transaction open there, as `kafka-transactions.sh find-hanging` does.
     effect once the kubelet updates the mount, within about a minute. A
     custom source's Secret is mounted as optional: until Strimzi writes it,
     the source's user cannot sign in, and the gateway still starts.
-  - After ten failures within five minutes, a client address is refused for
-    the rest of those five minutes, even with the right password.
+  - After ten failures within five minutes, a client address is refused by
+    that replica for the rest of those five minutes, even with the right
+    password. Each replica counts in memory, and the load balancer sends a
+    client's connections to either, so an address gets at most twenty
+    wrong guesses checked in five minutes, which against Strimzi's
+    32-character passwords changes nothing. Keeping a client on one
+    replica (session affinity) held new connections to a stopping replica
+    through a roll on kind: 2 of 51 requests got no answer, against none of
+    157 without it.
   - It refuses changing the schemas of the customer's sources: their new
     versions, deletions, compatibility and mode. It also refuses the
     registry's global compatibility and mode. Reading, looking schemas up
