@@ -77,7 +77,7 @@ function Options() {
       </Notice>
     );
   }
-  // Custom sources' topics land in Snowflake from #284 on.
+  // Custom sources' topics land in Snowflake from CHA-113 on.
   const names = sources.data.filter((s) => s.kind === "postgres" && !s.deleting).map((s) => s.name);
   return <Wizard options={options.data} sources={names} />;
 }

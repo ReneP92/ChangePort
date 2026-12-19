@@ -42,24 +42,22 @@ More on the data plane:
 
 ## Roadmap
 
-Each phase is a GitHub milestone; see the plan for the scope of each and the
-[milestones overview](https://github.com/ReneP92/changeport/milestones?direction=asc&sort=due_date)
-for progress.
+Each phase is a milestone of the [Changeport project in Linear](https://linear.app/personal-rp501/project/changeport-a238aca671f4),
+which has the issues and their progress; see the plan for the scope of each.
 
-| Milestone | Due |
-| --- | --- |
-| [Phase 0: Design partner and foundations](https://github.com/ReneP92/changeport/milestone/1) | Nov 6, 2026 |
-| [Phase 1: Single-tenant data plane](https://github.com/ReneP92/changeport/milestone/2) | Dec 25, 2026 |
-| [Phase 2: Observability](https://github.com/ReneP92/changeport/milestone/3) | Mar 5, 2027 |
-| [Postgres CDC source](https://github.com/ReneP92/changeport/milestone/11), pulled forward from Phase 7 ([docs/cdc.md](docs/cdc.md)) | No date yet |
-| [Snowflake destination](https://github.com/ReneP92/changeport/milestone/12), pulled forward from Phase 9 ([docs/snowflake.md](docs/snowflake.md)) | No date yet |
-| [Phase 3: Guidance layer](https://github.com/ReneP92/changeport/milestone/4) | Apr 16, 2027 |
-| [Phase 4: Replay, hardening and design-partner launch](https://github.com/ReneP92/changeport/milestone/5) | Jun 11, 2027 |
-| [Phase 5: Grow to 50 customers](https://github.com/ReneP92/changeport/milestone/6) | Oct 15, 2027 |
-| [Phase 6: Multi-tenancy and self-serve](https://github.com/ReneP92/changeport/milestone/7) | Dec 24, 2027 |
-| [Phase 7: Managed Connect and Debezium](https://github.com/ReneP92/changeport/milestone/8) | Mar 3, 2028 |
-| [Phase 8: Migration wizard](https://github.com/ReneP92/changeport/milestone/9) | Apr 14, 2028 |
-| [Phase 9: CDC product](https://github.com/ReneP92/changeport/milestone/10) | Jul 14, 2028 |
+- Phase 0: Design partner and foundations
+- Phase 1: Single-tenant data plane
+- Phase 2: Observability
+- Postgres CDC source, pulled forward from Phase 7 ([docs/cdc.md](docs/cdc.md))
+- Snowflake destination, pulled forward from Phase 9 ([docs/snowflake.md](docs/snowflake.md))
+- Custom sources ([docs/custom-sources.md](docs/custom-sources.md))
+- Phase 3: Guidance layer
+- Phase 4: Replay, hardening and design-partner launch
+- Phase 5: Grow to 50 customers
+- Phase 6: Multi-tenancy and self-serve
+- Phase 7: Managed Connect and Debezium
+- Phase 8: Migration wizard
+- Phase 9: CDC product
 
 ## Repository layout
 
@@ -558,13 +556,12 @@ just ui-e2e
 
 ### Snowflake
 
-The Snowflake destination's tests
-([milestone](https://github.com/ReneP92/changeport/milestone/12)) need a real
-Snowflake account, as nothing emulates Snowflake for the Go driver. Changeport's
-test account is `SYPDVTT-YQB46600`, Standard edition on AWS us-west-2; its
-region does not matter, as CI's runners are not in AWS. It holds nothing but
-the tests' objects, set up by `hack/snowflake-test-account.sql`, which an
-account admin runs in a Snowsight worksheet:
+The Snowflake destination's tests need a real Snowflake account, as nothing
+emulates Snowflake for the Go driver. Changeport's test account is
+`SYPDVTT-YQB46600`, Standard edition on AWS us-west-2; its region does not
+matter, as CI's runners are not in AWS. It holds nothing but the tests'
+objects, set up by `hack/snowflake-test-account.sql`, which an account admin
+runs in a Snowsight worksheet:
 
 - **A cap:** the resource monitor `CHANGEPORT_MONTHLY` stops the account at 20
   credits a month (about $40 to $60), warning the account admins at 75%.
@@ -644,7 +641,7 @@ just site-check   # type-check, format-check, build, test, then Lighthouse
   and uploads main's newest commit to the bucket (`hack/publish-site.sh`),
   without waiting for the rest of CI, so a merge goes live a few minutes
   after it lands.
-- **Not live yet:** the prod account is not applied (#10), so there is no
+- **Not live yet:** the prod account is not applied (CHA-10), so there is no
   bucket or distribution, and the workflow skips until the repository
   variables `SITE_DOMAIN`, `SITE_BUCKET`, `SITE_DISTRIBUTION_ID` and
   `SITE_PUBLISH_ROLE_ARN` are set from prod's `site_publishing` output.

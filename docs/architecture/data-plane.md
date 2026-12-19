@@ -118,6 +118,6 @@ only through reviewed pull requests.
 ## Not built yet
 
 - **External-dns and the Let's Encrypt ClusterIssuers** arrive with the domain
-  and the EKS environments (#8, #28).
+  and the EKS environments (CHA-8, CHA-24).
 - **NetworkPolicies:** none yet. Customers' clusters are isolated by
   namespaces, dedicated nodes, their own credentials and Kafka's ACLs.

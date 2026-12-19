@@ -10,7 +10,7 @@ because every message carries a schema the registry holds to the rules.
 
 This document is the design. Its decisions are in
 [PROJECT_PLAN.md](PROJECT_PLAN.md) ("Custom sources"), and the work in the
-[Custom sources milestone](https://github.com/ReneP92/changeport/milestone/13).
+[Custom sources milestone](https://linear.app/personal-rp501/project/changeport-a238aca671f4).
 
 ## Why
 
@@ -52,7 +52,7 @@ as a later way to run the same kind of source.
 - A destination lands a custom source's topics in Snowflake, exactly once,
   from topics of any number of partitions.
 - Schema changes the registry lets through but which still hurt consumers
-  (a decimal's scale, a rename) warn as they do for Postgres (#262).
+  (a decimal's scale, a rename) warn as they do for Postgres (CHA-103).
 
 **Non-goals (for now)**
 
@@ -107,7 +107,7 @@ The design builds on these, mapped from the code:
   segments but passed the raw path on, so `/x/../config` skipped its
   rules. Reproduced on kind, it was not reachable: Apicurio 3.3.3 answers
   404 to any path with a dot or empty segment. The gateway now refuses such
-  paths itself and forwards the path its rules checked (#275).
+  paths itself and forwards the path its rules checked (CHA-104).
 - **The sink** reads partition 0 of each topic only (`internal/sink/engine.go:399-401`,
   `:604-606`), decodes only Debezium's envelope (`internal/sink/change.go:90-129`,
   `:208-253`), skips tombstones (`:91-93`), and orders a key's changes by
@@ -130,11 +130,11 @@ The design builds on these, mapped from the code:
 
 Where the program runs:
 
-1. **The customer runs it; Changeport registers it** (#275) (chosen). A source is
+1. **The customer runs it; Changeport registers it** (chosen). A source is
    a user, its rights, its schemas and its activity. Nothing of the
    customer's runs on our nodes; the work is in rights, the registry and the
    sink.
-2. **Changeport runs it** (#276) as a connector plugin in the customer's Connect
+2. **Changeport runs it** as a connector plugin in the customer's Connect
    worker. That is Phase 7 with arbitrary code: sandboxing, egress rules,
    plugin vetting. Left for later; a custom source's resource can grow a way
    to run it.
@@ -142,14 +142,14 @@ Where the program runs:
 How the schema is known, for Snowflake:
 
 1. **Defined in the producer's code, registered in the registry, held to
-   rules there** (#275) (chosen). Standard Avro serializers register on first write.
+   rules there** (chosen). Standard Avro serializers register on first write.
    The registry refuses breaking changes to everyone, so nothing bad reaches
    a consumer or the warehouse, and the error lands in the code that can fix
    it.
-2. **Inferred from JSON messages.** (#276) Types are guessed (an integer or a
+2. **Inferred from JSON messages.** Types are guessed (an integer or a
    price, text or a date), the key can't be guessed, and one stray message
    reshapes the warehouse table.
-3. **Defined in a console form,** (#277) with producers held to it. Two copies of
+3. **Defined in a console form,** with producers held to it. Two copies of
    the schema to keep in step, and a form that can't express what Avro can.
 
 Breaking changes: **refused** by the registry for custom sources (chosen),
@@ -189,10 +189,10 @@ namespace, created by the console:
   `TopicRefused`, `Unreachable`, `Deleting`), `user` (the Kafka user's name),
   `passwordRotation` and `passwordRotatedAt`, and the topics that joined,
   each with `joinedAt`. Per topic schema versions and changes come with the
-  warnings (#285).
+  warnings (CHA-114).
 - **Finalizer** `changeport.io/custom-source`, held until the source's
   KafkaUser is gone, and with it its rights. Its registry rights go with
-  the gateway's user list (#278).
+  the gateway's user list (CHA-107).
 
 **The custom source controller** (`internal/controller/customsource.go`, in
 the provisioner) lets each topic of `spec.topics` join once it checks it,
@@ -243,12 +243,12 @@ names apart), SCRAM-SHA-512 on the external listener:
   (`producerByteRate`) far above what its cluster profile can take, so it
   never throttles; with a quota set, the brokers report each user's produce
   byte rate, which tells whether a source writes even when its client sends
-  no telemetry. The spike (#276) found the series:
+  no telemetry. The spike (CHA-105) found the series:
   `kafka_server_produce_byte_rate{user="<user>", client_id=""}`, in bytes
   per second over the quota's window, 0 once the user stops writing, and
   `kafka_server_produce_throttle_time`. Once any user has a quota, every
   user that writes has the series, `admin` and the registry's included
-  (found on kind in #277, correcting the spike), and a deleted user's stays
+  (found on kind in CHA-106, correcting the spike), and a deleted user's stays
   until Kafka drops its idle sensors; the allow list admits only the byte
   rate, so the bound is one series per source and broker, plus a few for
   the platform's users and `admin`. The
@@ -286,7 +286,7 @@ rolls every customer's brokers once.
   be registered. That lets the common change through (adding a field with a
   default) and refuses what breaks old or new readers. Apicurio's
   Confluent-compatible API takes a subject's config before its first
-  version (`PUT /config/<subject>`; the spike, #276), and refuses an
+  version (`PUT /config/<subject>`; the spike, CHA-105), and refuses an
   incompatible registration with 409, error code 409, for every caller,
   `admin` through the gateway included.
 - **The key never changes:** a key's fields are the warehouse table's merge
@@ -327,7 +327,7 @@ rolls every customer's brokers once.
 - **Comparing keys:** serializers in different languages write the same
   record with different whitespace or attribute order. The registry's
   lookup finds such a schema, and one with docs added, as the same (the
-  spike, #276); registering it again adds no version. An added property,
+  spike, CHA-105); registering it again adds no version. An added property,
   such as `connect.name`, makes it another schema. On kind, the same key
   from Python's serializer, written by hand over several lines, and from
   Java's, as Avro prints it, registers once (`hack/custom-source-test.sh`).
@@ -337,7 +337,7 @@ rolls every customer's brokers once.
 
 ### The gateway
 
-- **Clean paths** (#275, done first, standing alone): the gateway refuses
+- **Clean paths** (CHA-104, done first, standing alone): the gateway refuses
   dot and empty segments, escaped or not, serves only the Confluent API's
   parts clients use (`subjects`, `schemas`, `config`, `mode`,
   `compatibility`, the list of `contexts`), and forwards the path its rules
@@ -353,7 +353,7 @@ rolls every customer's brokers once.
   even then: the rules above hold for them from the moment the source is
   added. Two sources may write a topic, and each registers its schemas.
 - **New users roll the gateway:** a new source changes its pod spec. The
-  spike (#276) found that a roll drops connections today: of 438
+  spike (CHA-105) found that a roll drops connections today: of 438
   registrations sent every 0.2 seconds while the one replica rolled, 2 got
   no answer, as the gateway stops accepting connections the moment it is
   asked to stop, while the load balancer still sends it new ones. So the
@@ -387,11 +387,11 @@ backfill-job    Custom    Idle · 3 days      orders
 Postgres continues to today's wizard at `/sources/new/postgres`, custom to a
 short form at `/sources/new/custom`:
 
-1. **Name** (#275) (with the shared rules and the hint that its user will be
+1. **Name** (with the shared rules and the hint that its user will be
    `source-<name>`).
-2. **Topics:** (#276) pick existing topics, or create one inline with the topic
+2. **Topics:** pick existing topics, or create one inline with the topic
    form the console already has (`CreateTopicForm`).
-3. **Create:** (#277) the console creates the resource, then shows its page.
+3. **Create:** the console creates the resource, then shows its page.
 
 **Topics that already hold data** may join a source, the usual way to move a
 program that writes as `admin` today. What a topic held before it joined was
@@ -427,7 +427,7 @@ never held to the rules, so:
   record, and a delete as a null value.
 - **Topics:** each topic with its schema version, rate, records per second,
   errors and the clients writing it (from telemetry, when they report it).
-- **Schema changes:** the notices from #262, per topic.
+- **Schema changes:** the notices from CHA-103, per topic.
 - **Manage:** change topics, delete (typed name). Deleting removes the user
   at once, so its programs stop being able to write; the topics and their
   schemas stay.
@@ -558,7 +558,7 @@ The classifier (`internal/cdc/schemachange`) works on any Avro record and is
 reused as is. The custom source controller watches its topics' subjects
 and compares each new version with the one before, reading the value record
 itself rather than Debezium's referenced row record. Warnings, the
-acknowledgement, the metric and the alert follow #262, labelled with the
+acknowledgement, the metric and the alert follow CHA-103, labelled with the
 source's kind. A topic several sources write warns once, not once per
 source: where its history lives (a source's status, or a resource per
 topic) is left to the builder.
@@ -603,29 +603,29 @@ the existing checks refuse a second table of one name in one schema.
 
 Each step is an issue in the milestone, tested on kind end to end.
 
-1. **Gateway: clean paths.** (#275) Reproduced on kind (not reachable
+1. **Gateway: clean paths.** (CHA-104) Reproduced on kind (not reachable
    today), then hardened. Stands alone.
-2. **Spike:** (#276) done; its answers are above: compatibility before a
+2. **Spike:** (CHA-105) done; its answers are above: compatibility before a
    first version, the key lookup, the per-user produce metrics, and the
    gateway dropping connections while it rolls.
-3. **The resource, its user and its rights:** (#277) the CRD, the controller,
+3. **The resource, its user and its rights:** (CHA-106) the CRD, the controller,
    the template's user, rights, quota, Role and registry rendering, the
    compatibility rules, password rotation.
-4. **Gateway: several users,** (#278) their rights, the key rule.
-5. **Console: adding, viewing and deleting custom sources,** (#279) the list, the
+4. **Gateway: several users,** (CHA-107) their rights, the key rule.
+5. **Console: adding, viewing and deleting custom sources,** (CHA-108) the list, the
    connection details and `client.properties`, topic badges and guards,
    the checks on topics that already hold data.
-6. **Code samples:** (#280) the customer doc with Avro producers in four
+6. **Code samples:** (CHA-109) the customer doc with Avro producers in four
    languages, extracted into the console, run on kind.
-7. **Activity:** (#281) the per-user rate, telemetry by principal, the status, the
+7. **Activity:** (CHA-110) the per-user rate, telemetry by principal, the status, the
    topology label.
-8. **Sink: plain Avro types,** (#282) for both decoders.
-9. **Sink: every partition,** (#283) for both kinds, with the partition guard.
-10. **Sink: custom sources' topics,** (#284) the second decoder, destinations
+8. **Sink: plain Avro types,** (CHA-111) for both decoders.
+9. **Sink: every partition,** (CHA-112) for both kinds, with the partition guard.
+10. **Sink: custom sources' topics,** (CHA-113) the second decoder, destinations
     naming a custom source, landing from where a topic joined, resyncs
     from the topic, stopping at and skipping a message that breaks the
     rules, the console's destination flow.
-11. **Schema-change warnings** (#285) for custom sources.
+11. **Schema-change warnings** (CHA-114) for custom sources.
 
 Steps 1, 2 and 8 can start at once; 9 doesn't depend on the custom source
 and can run beside 3 to 7.

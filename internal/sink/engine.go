@@ -93,7 +93,7 @@ type Reporter interface {
 
 // The engine's defaults.
 const (
-	// DefaultBatchChanges is the most changes a batch holds, which #219's
+	// DefaultBatchChanges is the most changes a batch holds, which CHA-89's
 	// spike loaded and merged in seconds.
 	DefaultBatchChanges = 100_000
 	// DefaultBatchBytes is the most bytes of messages a batch holds.
