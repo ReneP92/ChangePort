@@ -38,6 +38,11 @@ expect "docs/metrics-labels.md" go
 expect "images/kafka/Dockerfile" kafka_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
 expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations
 expect "internal/console/messages.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
+# The console's destination test adds its source through the sources' API.
+for file in source_handlers.go sources.go; do
+  expect "internal/console/$file" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images console_destinations
+done
+expect "internal/console/source_handlers_test.go" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "deploy/base/alerting/rules/postgres-sources.yaml" go e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts console images
 expect "hack/cdc-test.sh" e2e_cdc
 expect "internal/snowflake/merge_test.go" go snowflake e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations

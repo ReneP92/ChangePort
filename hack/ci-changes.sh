@@ -118,6 +118,11 @@ while IFS= read -r file; do
     internal/controller/resyncs* | internal/controller/snapshot* | deploy/base/source-postgres/* | cmd/cdcsql/* | cmd/snowflakesql/*)
     mark "$file" go "${suites[@]}" e2e_destinations console images
     ;;
+  # The console's API of sources, through which its destination tests add
+  # the source they land. The destinations suite adds its own with kubectl.
+  internal/console/source_handlers.go | internal/console/sources.go)
+    mark "$file" go "${suites[@]}" console images console_destinations
+    ;;
   # What only the cdc suite's hanging transaction test runs.
   cmd/hangtxn/*) mark "$file" go e2e_cdc ;;
   # The Kafka and Connect images run in every cluster on kind, and carry
