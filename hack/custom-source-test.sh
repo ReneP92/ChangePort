@@ -350,7 +350,7 @@ grep -q "^PYTHON WROTE" <<<"$wrote" || die "source $shop's Python program wrote 
 grep -q "^RECORD NAME REFUSED: .*TopicNameStrategy" <<<"$wrote" || die "a record name subject was not refused for the topic name strategy:"$'\n'"$wrote"
 wrote=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${clients[@]}" "$MAVEN_IMAGE" bash -c 'set -eo pipefail
   cp -R /config/writer /tmp/writer && cd /tmp/writer
-  mvn -q -B dependency:build-classpath -Dmdep.outputFile=classpath compile
+  '"$MAVEN_BUILD"'
   java -cp "target/classes:$(cat classpath)" Writer' 2>&1) || die "source $shop's Java program failed:"$'\n'"$wrote"
 grep -q "^JAVA WROTE" <<<"$wrote" || die "source $shop's Java program wrote nothing:"$'\n'"$wrote"
 [[ $(gateway "/subjects/$payments-key/versions") == "[1] 200" ]] || die "the keys of $payments: $(gateway "/subjects/$payments-key/versions")"

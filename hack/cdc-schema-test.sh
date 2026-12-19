@@ -302,7 +302,7 @@ read=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" \
   "$MAVEN_IMAGE" bash -c 'set -eo pipefail
     for version in 3 4; do
       cp -R /config/app-$version /tmp/app && cd /tmp/app
-      mvn -q -B dependency:build-classpath -Dmdep.outputFile=classpath compile
+      '"$MAVEN_BUILD"'
       java -cp "target/classes:$(cat classpath)" Reader | sed "s/^READ /READ $version /"
       cd / && rm -rf /tmp/app
     done' 2>&1) || die "the Java consumers failed:"$'\n'"$read"
