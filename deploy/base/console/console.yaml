@@ -23,11 +23,11 @@ rules:
   - apiGroups: [changeport.io]
     resources: [postgressources]
     verbs: [get, list, create, update, patch, delete]
-  # Customers' custom sources, whose names and topics no new Postgres source
-  # may take.
+  # Customers' custom sources (docs/custom-sources.md), in their namespaces;
+  # an admin asks for a new password through an annotation.
   - apiGroups: [changeport.io]
     resources: [customsources]
-    verbs: [get, list]
+    verbs: [get, list, create, update, patch, delete]
   # Customers' Snowflake destinations, in their namespaces; their key
   # Secrets are the destination controller's, which the console never
   # reads (deploy/base/console/write-once-secrets.yaml).

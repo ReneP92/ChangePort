@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hamba/avro/v2"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	corev1 "k8s.io/api/core/v1"
@@ -23,32 +22,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
-	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/customsource"
 	"github.com/ReneP92/changeport/internal/provisioning"
 )
-
-// CustomTopics reads a customer's topics, for the custom source controller.
-type CustomTopics interface {
-	// Describe returns those of the named topics that exist.
-	Describe(ctx context.Context, namespace string, names []string) (map[string]TopicState, error)
-}
-
-// TopicState is what the custom source controller needs to know of a topic.
-type TopicState struct {
-	// Compacted reports whether its cleanup policy compacts it.
-	Compacted bool
-	// Ends are its partitions' end offsets.
-	Ends map[int32]int64
-}
 
 // SubjectRules reads a customer's schema registry's subjects, and sets their
 // rules.
 type SubjectRules interface {
-	// Subjects lists the registry's subjects.
-	Subjects(ctx context.Context, namespace string) ([]string, error)
-	// Schemas returns a subject's versions, oldest first; none when there
-	// is no such subject.
-	Schemas(ctx context.Context, namespace, subject string) ([]RegisteredSchema, error)
+	customsource.Registry
 	// HoldFullyCompatible makes every new version of a subject, its first
 	// one included, readable by and able to read every other.
 	HoldFullyCompatible(ctx context.Context, namespace, subject string) error
@@ -67,7 +48,7 @@ type SubjectRules interface {
 //     topics, their schemas and their rules stay.
 type CustomSourceReconciler struct {
 	Client   client.Client
-	Topics   CustomTopics
+	Topics   customsource.Topics
 	Registry SubjectRules
 	// PollInterval is how soon a source that is not ready is looked at
 	// again: neither Strimzi's Secret nor a topic's coming reconciles it.
@@ -230,62 +211,34 @@ func (r *CustomSourceReconciler) joinTopics(ctx context.Context, source *v1alpha
 	for i, other := range postgres.Items {
 		prefixes[i] = other.Name
 	}
-	var refusals, candidates []string
-	for _, topic := range pending {
-		if owner := cdc.SourceOfTopic(topic, prefixes); owner != "" {
-			refusals = append(refusals, fmt.Sprintf("Topic %s starts with %s., the prefix of Postgres source %s, and only that source writes it.", topic, owner, owner))
-		} else {
-			candidates = append(candidates, topic)
-		}
-	}
-	if problem := r.join(ctx, source, status, candidates, &refusals); problem != nil {
-		return problem, nil
-	}
-	if len(refusals) > 0 {
-		refused := notReady(v1alpha1.CustomSourceReasonTopicRefused, strings.Join(refusals, " "))
-		return &refused, nil
-	}
-	return nil, nil
-}
-
-// join checks the candidate topics, adds those that may join to the status,
-// and the reasons of those that may not to refusals.
-func (r *CustomSourceReconciler) join(ctx context.Context, source *v1alpha1.CustomSource, status *v1alpha1.CustomSourceStatus, candidates []string, refusals *[]string) *metav1.Condition {
-	if len(candidates) == 0 {
-		return nil
-	}
+	// What the customer reads says what is out of reach, in words; the
+	// error is the operators', in the log. Until a topic has joined, what is
+	// not there yet is the source starting: a customer's first source brings
+	// up Changeport's own user that reads the sources' topics, and the
+	// schema registry.
 	unreachable := func(what string, err error) *metav1.Condition {
-		condition := notReady(v1alpha1.CustomSourceReasonUnreachable, fmt.Sprintf("Changeport can't %s: %v. It keeps trying.", what, err))
+		ctrl.LoggerFrom(ctx).Info("a custom source cannot check its topics", "source", source.Name, "what", what, "error", err.Error())
+		condition := notReady(v1alpha1.CustomSourceReasonUnreachable, fmt.Sprintf("Changeport can't %s right now. It keeps trying.", what))
+		if len(status.Topics) == 0 {
+			condition = notReady(v1alpha1.CustomSourceReasonStarting, "Changeport is setting up the source's topics.")
+		}
 		return &condition
 	}
-	states, err := r.Topics.Describe(ctx, source.Namespace, candidates)
-	if err != nil {
-		return unreachable("read the source's topics", err)
+	joinable, refusals, err := customsource.Check(ctx, r.Topics, r.Registry, source.Namespace, prefixes, pending)
+	var down *customsource.UnreachableError
+	if errors.As(err, &down) {
+		return unreachable(down.What, down.Err), nil
 	}
-	subjects, err := r.Registry.Subjects(ctx, source.Namespace)
 	if err != nil {
-		return unreachable("reach the schema registry", err)
+		return nil, err
 	}
-	for _, topic := range candidates {
-		state, ok := states[topic]
+	for _, topic := range pending {
+		state, ok := joinable[topic]
 		if !ok {
-			*refusals = append(*refusals, fmt.Sprintf("Topic %s does not exist. Create it, and it joins the source.", topic))
-			continue
-		}
-		if state.Compacted {
-			*refusals = append(*refusals, fmt.Sprintf("Topic %s is compacted, and a source's topics keep every message.", topic))
-			continue
-		}
-		why, err := r.schemasRefused(ctx, source.Namespace, topic, subjects)
-		if err != nil {
-			return unreachable("reach the schema registry", err)
-		}
-		if why != "" {
-			*refusals = append(*refusals, why)
 			continue
 		}
 		if err := r.Registry.HoldFullyCompatible(ctx, source.Namespace, topic+"-value"); err != nil {
-			return unreachable("reach the schema registry", err)
+			return unreachable("reach the schema registry", err), nil
 		}
 		joined := v1alpha1.CustomSourceTopic{Name: topic, JoinedAt: []v1alpha1.PartitionOffset{}}
 		for partition, offset := range state.Ends {
@@ -297,59 +250,11 @@ func (r *CustomSourceReconciler) join(ctx context.Context, source *v1alpha1.Cust
 	slices.SortFunc(status.Topics, func(a, b v1alpha1.CustomSourceTopic) int {
 		return slices.Index(source.Spec.Topics, a.Name) - slices.Index(source.Spec.Topics, b.Name)
 	})
-	return nil
-}
-
-// schemasRefused says why a topic's schemas break a custom source's rules,
-// or "": its schemas are under <topic>-key and <topic>-value only, its key
-// has at most one version, and its values' versions each read what any
-// other wrote. Subjects of a topic whose name extends this one's, as
-// <topic>-v2-value does, are that topic's.
-func (r *CustomSourceReconciler) schemasRefused(ctx context.Context, namespace, topic string, subjects []string) (string, error) {
-	key, value := topic+"-key", topic+"-value"
-	for _, subject := range subjects {
-		rest, ok := strings.CutPrefix(subject, topic+"-")
-		if !ok || subject == key || subject == value || strings.HasSuffix(rest, "-key") || strings.HasSuffix(rest, "-value") {
-			continue
-		}
-		return fmt.Sprintf("Topic %s has schemas under %s, and a source's topic has them only under %s and %s.", topic, subject, key, value), nil
+	if len(refusals) > 0 {
+		refused := notReady(v1alpha1.CustomSourceReasonTopicRefused, strings.Join(refusals, " "))
+		return &refused, nil
 	}
-	if slices.Contains(subjects, key) {
-		versions, err := r.Registry.Schemas(ctx, namespace, key)
-		if err != nil {
-			return "", err
-		}
-		if len(versions) > 1 {
-			return fmt.Sprintf("The key of topic %s has %d schema versions, and a source's topic keeps one.", topic, len(versions)), nil
-		}
-	}
-	if !slices.Contains(subjects, value) {
-		return "", nil
-	}
-	versions, err := r.Registry.Schemas(ctx, namespace, value)
-	if err != nil {
-		return "", err
-	}
-	parsed := make([]avro.Schema, len(versions))
-	for i, version := range versions {
-		if len(version.References) > 0 {
-			return fmt.Sprintf("Version %d of %s refers to other subjects, and a source's topic has its records inline.", version.Version, value), nil
-		}
-		// Each version in a cache of its own, as they name the same records.
-		if parsed[i], err = avro.ParseWithCache(version.Schema, "", &avro.SchemaCache{}); err != nil {
-			return fmt.Sprintf("Version %d of %s is no Avro schema: %v.", version.Version, value, err), nil
-		}
-	}
-	compatibility := avro.NewSchemaCompatibility()
-	for i := range parsed {
-		for j := i + 1; j < len(parsed); j++ {
-			if compatibility.Compatible(parsed[i], parsed[j]) != nil || compatibility.Compatible(parsed[j], parsed[i]) != nil {
-				return fmt.Sprintf("Versions %d and %d of %s can't each read what the other wrote, and a source's topic keeps every version readable both ways.",
-					versions[i].Version, versions[j].Version, value), nil
-			}
-		}
-	}
-	return "", nil
+	return nil, nil
 }
 
 // finalize lets a deleted source go once its user is: the customer
@@ -406,7 +311,7 @@ func (r *CustomSourceReconciler) now() time.Time {
 	return time.Now()
 }
 
-// KafkaTopics is the CustomTopics of a customer's Kafka cluster, which it
+// KafkaTopics is the customsource.Topics of a customer's Kafka cluster, which it
 // reads as the custom source controller's user.
 type KafkaTopics struct {
 	Client client.Client
@@ -415,10 +320,10 @@ type KafkaTopics struct {
 	Bootstrap func(spec provisioning.Spec) string
 }
 
-var _ CustomTopics = (*KafkaTopics)(nil)
+var _ customsource.Topics = (*KafkaTopics)(nil)
 
-// Describe implements CustomTopics.
-func (k *KafkaTopics) Describe(ctx context.Context, namespace string, names []string) (map[string]TopicState, error) {
+// Describe implements customsource.Topics.
+func (k *KafkaTopics) Describe(ctx context.Context, namespace string, names []string) (map[string]customsource.TopicState, error) {
 	kafka, err := internalKafka(ctx, k.Client, namespace, provisioning.SourcesUser, k.Bootstrap, "changeport-custom-source-controller")
 	if err != nil {
 		return nil, err
@@ -438,8 +343,8 @@ func (k *KafkaTopics) Describe(ctx context.Context, namespace string, names []st
 
 // topicStates are the states of the topics that exist, from their end
 // offsets and their settings.
-func topicStates(ends kadm.ListedOffsets, configs kadm.ResourceConfigs) (map[string]TopicState, error) {
-	states := map[string]TopicState{}
+func topicStates(ends kadm.ListedOffsets, configs kadm.ResourceConfigs) (map[string]customsource.TopicState, error) {
+	states := map[string]customsource.TopicState{}
 	var failed error
 	ends.Each(func(offset kadm.ListedOffset) {
 		switch {

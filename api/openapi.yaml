@@ -356,7 +356,7 @@ paths:
   /api/customer/sources:
     get:
       operationId: listSources
-      summary: The customer's Postgres CDC sources
+      summary: The customer's sources, Postgres CDC sources and custom ones
       responses:
         "200":
           description: The sources, by name
@@ -374,7 +374,7 @@ paths:
           $ref: "#/components/responses/NotConfigured"
     post:
       operationId: createSource
-      summary: Creates a source once its database passes the checks, for organization admins
+      summary: Creates a source, for organization admins; a Postgres one once its database passes the checks, a custom one once its topics meet the rules
       requestBody:
         required: true
         content:
@@ -492,7 +492,7 @@ paths:
       - $ref: "#/components/parameters/SourceName"
     get:
       operationId: getSource
-      summary: A source, with each table's progress and its slot's health
+      summary: A source; a Postgres one with each table's progress and its slot's health
       responses:
         "200":
           description: The source
@@ -510,7 +510,7 @@ paths:
           $ref: "#/components/responses/NotConfigured"
     patch:
       operationId: changeSource
-      summary: Changes a source's tables, retention or state, for organization admins
+      summary: Changes a Postgres source's tables, retention or state, or a custom source's topics, for organization admins
       requestBody:
         required: true
         content:
@@ -538,7 +538,7 @@ paths:
           $ref: "#/components/responses/NotConfigured"
     delete:
       operationId: deleteSource
-      summary: Deletes a source, which drops its slot; for organization admins
+      summary: Deletes a source, for organization admins; a Postgres one drops its slot, a custom one's user goes at once
       parameters:
         - name: confirm
           in: query
@@ -615,6 +615,52 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/NotConfigured"
+  /api/customer/sources/{source}/client-properties:
+    parameters:
+      - $ref: "#/components/parameters/SourceName"
+    get:
+      operationId: getSourceClientProperties
+      summary: A client.properties with a custom source's user's credentials, for organization admins
+      responses:
+        "200":
+          description: A Java client.properties
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /api/customer/sources/{source}/rotate-password:
+    parameters:
+      - $ref: "#/components/parameters/SourceName"
+    post:
+      operationId: rotateSourcePassword
+      summary: Gives a custom source's user a new password, which stops the old one at once; for organization admins
+      responses:
+        "200":
+          description: The source, whose new password is being made
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Source"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
   /api/customer/sources/{source}/slot-dropped:
     parameters:
       - $ref: "#/components/parameters/SourceName"
@@ -652,7 +698,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Source"
+                $ref: "#/components/schemas/PostgresSource"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -2361,7 +2407,7 @@ components:
             $ref: "#/components/schemas/Topic"
     Topic:
       type: object
-      required: [name, partitions, replicationFactor, tiered, cleanupPolicy]
+      required: [name, partitions, replicationFactor, tiered, cleanupPolicy, sources]
       properties:
         health:
           $ref: "#/components/schemas/HealthStatus"
@@ -2390,9 +2436,22 @@ components:
           type: number
         bytesOutPerSecond:
           type: number
-        source:
+        sources:
+          type: array
+          description: The sources that write the topic, which keep it from being deleted
+          items:
+            $ref: "#/components/schemas/TopicSource"
+    TopicSource:
+      type: object
+      required: [name, kind]
+      properties:
+        name:
           type: string
-          description: The Postgres source that writes the topic, which keeps it from being deleted
+        kind:
+          $ref: "#/components/schemas/SourceKind"
+    SourceKind:
+      type: string
+      enum: [postgres, custom]
     TeamRole:
       type: string
       enum: [admin, member]
@@ -2520,8 +2579,11 @@ components:
           description: Whether the customer brings the role's password, made in the provider's own console
     SourceOptions:
       type: object
-      required: [providers, egressAddresses, maxTables, maxNameLength, retentionPresets, defaultRetentionMs]
+      required: [providers, egressAddresses, maxTables, maxCustomTopics, maxNameLength, retentionPresets, defaultRetentionMs]
       properties:
+        maxCustomTopics:
+          type: integer
+          description: How many topics a custom source may write
         providers:
           type: array
           items:
@@ -2716,9 +2778,35 @@ components:
           type: string
           description: Why the tables could not be listed
     NewSource:
+      oneOf:
+        - $ref: "#/components/schemas/NewPostgresSource"
+        - $ref: "#/components/schemas/NewCustomSource"
+      discriminator:
+        propertyName: kind
+        mapping:
+          postgres: "#/components/schemas/NewPostgresSource"
+          custom: "#/components/schemas/NewCustomSource"
+    NewCustomSource:
       type: object
-      required: [name, id, provider, connection, tables, retentionMs]
+      required: [kind, name, topics]
       properties:
+        kind:
+          type: string
+          enum: [custom]
+        name:
+          type: string
+        topics:
+          type: array
+          description: The topics the source's programs write
+          items:
+            type: string
+    NewPostgresSource:
+      type: object
+      required: [kind, name, id, provider, connection, tables, retentionMs]
+      properties:
+        kind:
+          type: string
+          enum: [postgres]
         name:
           type: string
         id:
@@ -2736,7 +2824,12 @@ components:
           format: int64
     SourceChange:
       type: object
+      description: A Postgres source's tables, retention and state, or a custom source's topics
       properties:
+        topics:
+          type: array
+          items:
+            type: string
         tables:
           type: array
           items:
@@ -2847,9 +2940,73 @@ components:
           type: string
           format: date-time
     Source:
+      oneOf:
+        - $ref: "#/components/schemas/PostgresSource"
+        - $ref: "#/components/schemas/CustomSource"
+      discriminator:
+        propertyName: kind
+        mapping:
+          postgres: "#/components/schemas/PostgresSource"
+          custom: "#/components/schemas/CustomSource"
+    CustomSource:
       type: object
-      required: [name, id, provider, role, host, port, database, tlsMode, tables, retentionMs, state, phase, ready, reason, message, createdAt]
+      description: A customer's own program that writes topics, with a Kafka user of its own
+      required: [kind, name, id, user, topics, phase, ready, reason, message, createdAt]
       properties:
+        kind:
+          type: string
+          enum: [custom]
+        name:
+          type: string
+        id:
+          type: string
+        user:
+          type: string
+          description: The source's Kafka user, source-<name>
+        topics:
+          type: array
+          items:
+            $ref: "#/components/schemas/CustomSourceTopic"
+        phase:
+          type: string
+          description: Pending, Ready or Deleting
+        ready:
+          type: boolean
+        reason:
+          type: string
+          description: Pending, Starting, Ready, WaitingForUser, RotatingPassword, TopicRefused, Unreachable or Deleting
+        message:
+          type: string
+        credentialsReady:
+          type: boolean
+          description: Whether the user's password is made, and no new one asked for
+        passwordRotatedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        deleting:
+          type: boolean
+    CustomSourceTopic:
+      type: object
+      required: [name, joined, heldData]
+      properties:
+        name:
+          type: string
+        joined:
+          type: boolean
+          description: Whether the topic met the rules and joined the source
+        heldData:
+          type: boolean
+          description: Whether the topic held messages when it joined, which land nowhere
+    PostgresSource:
+      type: object
+      required: [kind, name, id, provider, role, host, port, database, tlsMode, tables, retentionMs, state, phase, ready, reason, message, createdAt]
+      properties:
+        kind:
+          type: string
+          enum: [postgres]
         name:
           type: string
         id:

@@ -20,13 +20,14 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/events"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
 // fakeRegistry holds subjects' versions, as Apicurio's converter registers
 // a table's: the envelope under <topic>-value, which refers to the row
 // record, a subject of its own, and the key under <topic>-key.
 type fakeRegistry struct {
-	subjects map[string][]RegisteredSchema
+	subjects map[string][]schemaregistry.RegisteredSchema
 	err      error
 	// unreadable are versions, as subject#version, the registry fails to
 	// return.
@@ -53,27 +54,27 @@ func (f *fakeRegistry) Versions(ctx context.Context, _ *v1alpha1.PostgresSource,
 	return versions, nil
 }
 
-func (f *fakeRegistry) Schema(_ context.Context, _ *v1alpha1.PostgresSource, subject string, version int) (RegisteredSchema, error) {
+func (f *fakeRegistry) Schema(_ context.Context, _ *v1alpha1.PostgresSource, subject string, version int) (schemaregistry.RegisteredSchema, error) {
 	f.calls++
 	if f.err != nil {
-		return RegisteredSchema{}, f.err
+		return schemaregistry.RegisteredSchema{}, f.err
 	}
 	if f.unreadable[fmt.Sprintf("%s#%d", subject, version)] {
-		return RegisteredSchema{}, errors.New("timeout")
+		return schemaregistry.RegisteredSchema{}, errors.New("timeout")
 	}
 	versions := f.subjects[subject]
 	if version < 1 || version > len(versions) {
-		return RegisteredSchema{}, fmt.Errorf("no version %d of %s", version, subject)
+		return schemaregistry.RegisteredSchema{}, fmt.Errorf("no version %d of %s", version, subject)
 	}
 	return versions[version-1], nil
 }
 
-func (f *fakeRegistry) register(subject, schema string, references ...SchemaReference) int {
+func (f *fakeRegistry) register(subject, schema string, references ...schemaregistry.SchemaReference) int {
 	if f.subjects == nil {
-		f.subjects = map[string][]RegisteredSchema{}
+		f.subjects = map[string][]schemaregistry.RegisteredSchema{}
 	}
 	f.ids++
-	f.subjects[subject] = append(f.subjects[subject], RegisteredSchema{ID: f.ids, Schema: schema, References: references})
+	f.subjects[subject] = append(f.subjects[subject], schemaregistry.RegisteredSchema{ID: f.ids, Schema: schema, References: references})
 	return len(f.subjects[subject])
 }
 
@@ -89,8 +90,8 @@ func (f *fakeRegistry) registerRow(columns string) {
 // change.
 func (f *fakeRegistry) registerEnvelope(row int) {
 	f.register("app.public.orders-value", `{"type":"record","name":"Envelope","namespace":"app.public.orders","fields":[]}`,
-		SchemaReference{Name: "io.debezium.connector.postgresql.Source", Subject: "io.debezium.connector.postgresql.Source", Version: 1},
-		SchemaReference{Name: "app.public.orders.Value", Subject: "app.public.orders.Value", Version: row})
+		schemaregistry.SchemaReference{Name: "io.debezium.connector.postgresql.Source", Subject: "io.debezium.connector.postgresql.Source", Version: 1},
+		schemaregistry.SchemaReference{Name: "app.public.orders.Value", Subject: "app.public.orders.Value", Version: row})
 }
 
 func (f *fakeRegistry) registerKey(columns string) {
@@ -492,7 +493,7 @@ func TestSchemaChangesOfARowRecordWithReferences(t *testing.T) {
 	registry := &fakeRegistry{}
 	point := registry.register("io.debezium.data.geometry.Point",
 		`{"type":"record","name":"Point","namespace":"io.debezium.data.geometry","fields":[{"name":"x","type":"double"},{"name":"y","type":"double"}]}`)
-	refersToPoint := SchemaReference{Name: "io.debezium.data.geometry.Point", Subject: "io.debezium.data.geometry.Point", Version: point}
+	refersToPoint := schemaregistry.SchemaReference{Name: "io.debezium.data.geometry.Point", Subject: "io.debezium.data.geometry.Point", Version: point}
 	registerRow := func(columns string) {
 		row := registry.register("app.public.orders.Value",
 			`{"type":"record","name":"Value","namespace":"app.public.orders","fields":[{"name":"id","type":"long"}`+columns+`]}`, refersToPoint)

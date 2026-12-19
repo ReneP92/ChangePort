@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { errorText, type Source, type SourceSQL, type TableRef } from "@/api/client";
+import { errorText, type PostgresSource, type SourceSQL, type TableRef } from "@/api/client";
 import { useChangeSource, useSourceCatalog, useSourceSQL } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,7 +23,7 @@ export const wideDialog = "sm:max-w-xl";
  * controller lists the database's tables, the admin picks some and runs the
  * SQL that grants and publishes them, and the source copies them.
  */
-export function AddTablesDialog({ source, max }: { source: Source; max: number }) {
+export function AddTablesDialog({ source, max }: { source: PostgresSource; max: number }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -47,7 +47,15 @@ export function AddTablesDialog({ source, max }: { source: Source; max: number }
   );
 }
 
-function AddTables({ source, max, onAdded }: { source: Source; max: number; onAdded: () => void }) {
+function AddTables({
+  source,
+  max,
+  onAdded,
+}: {
+  source: PostgresSource;
+  max: number;
+  onAdded: () => void;
+}) {
   const catalog = useSourceCatalog(source.name, true);
   const sql = useSourceSQL(source.name);
   const change = useChangeSource(source.name);

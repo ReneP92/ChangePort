@@ -62,14 +62,15 @@ function ConnectView({ customer, admin }: { customer: Customer; admin: boolean }
  * The connection guide's examples, in every language it has, for a topic
  * the customer picks: each sends a test message to it and reads it back as
  * a consumer group. None is picked for them, as the topic's own consumers
- * read that message too. Topics a Postgres source writes are left out, as
- * the message would land among the database's changes.
+ * read that message too. Topics a source writes are left out: a Postgres
+ * source's, as the message would land among the database's changes, and a
+ * custom source's, which only its own user writes.
  */
 function ExamplesCard({ customer, admin }: { customer: Customer; admin: boolean }) {
   const envPath = useEnvironmentPath();
   const connection = useConnection();
   const topics = useTopics();
-  const own = (topics.data ?? []).filter((topic) => topic.source === undefined);
+  const own = (topics.data ?? []).filter((topic) => topic.sources.length === 0);
   const [picked, setPicked] = useState<string>();
   const topic = own.find((t) => t.name === picked)?.name;
   return (

@@ -25,6 +25,7 @@ import { Destinations } from "@/pages/destinations/Destinations";
 import { NewDestination } from "@/pages/destinations/NewDestination";
 import { NewSource } from "@/pages/sources/NewSource";
 import { SourcePage } from "@/pages/sources/SourcePage";
+import { NewCustomSource, NewSourceKind } from "@/pages/sources/NewCustomSource";
 import { Sources } from "@/pages/sources/Sources";
 import { TopicPage } from "@/pages/topics/TopicPage";
 import { TrialPage } from "@/pages/trial/TrialPage";
@@ -108,7 +109,9 @@ function SignedIn() {
                   <Route path="topics/:name" element={<TopicPage />} />
                   <Route path="consumer-groups/:group" element={<ConsumerGroupPage />} />
                   <Route path="sources" element={<Sources />} />
-                  <Route path="sources/new" element={<NewSource />} />
+                  <Route path="sources/new" element={<NewSourceKind />} />
+                  <Route path="sources/new/postgres" element={<NewSource />} />
+                  <Route path="sources/new/custom" element={<NewCustomSource />} />
                   <Route path="sources/:name" element={<SourcePage />} />
                   <Route path="destinations" element={<Destinations />} />
                   <Route path="destinations/new" element={<NewDestination />} />
@@ -125,6 +128,8 @@ function SignedIn() {
                   "/consumer-groups/:group",
                   "/sources",
                   "/sources/new",
+                  "/sources/new/postgres",
+                  "/sources/new/custom",
                   "/sources/:name",
                 ].map((path) => (
                   <Route key={path} path={path} element={<ToEnvironment />} />

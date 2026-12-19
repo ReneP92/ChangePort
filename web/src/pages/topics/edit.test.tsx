@@ -43,6 +43,7 @@ const orders: Topic = {
   tiered: true,
   cleanupPolicy: "delete",
   retentionMs: week,
+  sources: [],
 };
 
 const billing: ConsumerGroupLag = {

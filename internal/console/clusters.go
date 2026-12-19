@@ -40,6 +40,10 @@ type Clusters interface {
 	// AdminCredentials returns the admin user's sasl.jaas.config, or an
 	// error satisfying errors.Is(err, clusters.ErrNotReady).
 	AdminCredentials(ctx context.Context, customerID string) (string, error)
+	// UserCredentials returns a Kafka user's sasl.jaas.config, such as a
+	// custom source's, or an error satisfying
+	// errors.Is(err, clusters.ErrNotReady) before Strimzi has written it.
+	UserCredentials(ctx context.Context, customerID, user string) (string, error)
 	// ListenerCA returns the PEM certificate of the CA of the public
 	// listener's certificate, or "" when clients trust it by default or it
 	// is not issued yet.
@@ -272,12 +276,17 @@ func (k KubeClusters) Topics(ctx context.Context, customerID string) ([]TopicSet
 
 // AdminCredentials implements Clusters.
 func (k KubeClusters) AdminCredentials(ctx context.Context, customerID string) (string, error) {
-	jaas, err := k.secretValue(ctx, customerID, provisioning.AdminUser, "sasl.jaas.config")
+	return k.UserCredentials(ctx, customerID, provisioning.AdminUser)
+}
+
+// UserCredentials implements Clusters.
+func (k KubeClusters) UserCredentials(ctx context.Context, customerID, user string) (string, error) {
+	jaas, err := k.secretValue(ctx, customerID, user, "sasl.jaas.config")
 	if err != nil {
 		return "", err
 	}
 	if jaas == "" {
-		return "", fmt.Errorf("customer %s: the admin user has no credentials yet: %w", customerID, clusters.ErrNotReady)
+		return "", fmt.Errorf("customer %s: user %s has no credentials yet: %w", customerID, user, clusters.ErrNotReady)
 	}
 	return jaas, nil
 }

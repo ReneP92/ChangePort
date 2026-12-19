@@ -19,6 +19,7 @@ import (
 	"github.com/ReneP92/changeport/internal/cdc/schemachange"
 	"github.com/ReneP92/changeport/internal/events"
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
 // errNoRowRecord is a value schema that refers to no row record, which
@@ -217,7 +218,7 @@ type newVersion struct {
 // as it got. The first look at a table takes the latest versions as its
 // baseline; a table that had none yet compares from its first.
 func (r *PostgresSourceReconciler) checkTable(ctx context.Context, source *v1alpha1.PostgresSource, table *v1alpha1.TableStatus) ([]newVersion, error) {
-	reader := schemaReader{registry: r.Registry, source: source, read: map[string]RegisteredSchema{}}
+	reader := schemaReader{registry: r.Registry, source: source, read: map[string]schemaregistry.RegisteredSchema{}}
 	valueSubject, keySubject := table.Topic+"-value", table.Topic+"-key"
 	values, err := r.Registry.Versions(ctx, source, valueSubject)
 	if err != nil {
@@ -366,17 +367,17 @@ func severityName(s schemachange.Severity) string {
 type schemaReader struct {
 	registry SchemaRegistry
 	source   *v1alpha1.PostgresSource
-	read     map[string]RegisteredSchema
+	read     map[string]schemaregistry.RegisteredSchema
 }
 
-func (s *schemaReader) schema(ctx context.Context, subject string, version int) (RegisteredSchema, error) {
+func (s *schemaReader) schema(ctx context.Context, subject string, version int) (schemaregistry.RegisteredSchema, error) {
 	key := fmt.Sprintf("%s#%d", subject, version)
 	if schema, ok := s.read[key]; ok {
 		return schema, nil
 	}
 	schema, err := s.registry.Schema(ctx, s.source, subject, version)
 	if err != nil {
-		return RegisteredSchema{}, err
+		return schemaregistry.RegisteredSchema{}, err
 	}
 	s.read[key] = schema
 	return schema, nil
@@ -401,7 +402,7 @@ func (s *schemaReader) record(ctx context.Context, subject string, version int) 
 
 // references appends the schemas references name to out, each after those
 // it refers to itself, once.
-func (s *schemaReader) references(ctx context.Context, references []SchemaReference, seen map[string]bool, out *[]string) error {
+func (s *schemaReader) references(ctx context.Context, references []schemaregistry.SchemaReference, seen map[string]bool, out *[]string) error {
 	for _, reference := range references {
 		key := fmt.Sprintf("%s#%d", reference.Subject, reference.Version)
 		if seen[key] {

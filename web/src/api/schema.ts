@@ -234,10 +234,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The customer's Postgres CDC sources */
+        /** The customer's sources, Postgres CDC sources and custom ones */
         get: operations["listSources"];
         put?: never;
-        /** Creates a source once its database passes the checks, for organization admins */
+        /** Creates a source, for organization admins; a Postgres one once its database passes the checks, a custom one once its topics meet the rules */
         post: operations["createSource"];
         delete?: never;
         options?: never;
@@ -311,15 +311,15 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** A source, with each table's progress and its slot's health */
+        /** A source; a Postgres one with each table's progress and its slot's health */
         get: operations["getSource"];
         put?: never;
         post?: never;
-        /** Deletes a source, which drops its slot; for organization admins */
+        /** Deletes a source, for organization admins; a Postgres one drops its slot, a custom one's user goes at once */
         delete: operations["deleteSource"];
         options?: never;
         head?: never;
-        /** Changes a source's tables, retention or state, for organization admins */
+        /** Changes a Postgres source's tables, retention or state, or a custom source's topics, for organization admins */
         patch: operations["changeSource"];
         trace?: never;
     };
@@ -357,6 +357,46 @@ export interface paths {
         /** Gives a source the role's new password, once it logs in; for organization admins */
         put: operations["setSourcePassword"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customer/sources/{source}/client-properties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        /** A client.properties with a custom source's user's credentials, for organization admins */
+        get: operations["getSourceClientProperties"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customer/sources/{source}/rotate-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gives a custom source's user a new password, which stops the old one at once; for organization admins */
+        post: operations["rotateSourcePassword"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1351,9 +1391,15 @@ export interface components {
             remoteBytes?: number;
             bytesInPerSecond?: number;
             bytesOutPerSecond?: number;
-            /** @description The Postgres source that writes the topic, which keeps it from being deleted */
-            source?: string;
+            /** @description The sources that write the topic, which keep it from being deleted */
+            sources: components["schemas"]["TopicSource"][];
         };
+        TopicSource: {
+            name: string;
+            kind: components["schemas"]["SourceKind"];
+        };
+        /** @enum {string} */
+        SourceKind: "postgres" | "custom";
         /**
          * @description Admins manage the cluster, its credentials and the team; members use the cluster
          * @enum {string}
@@ -1419,6 +1465,8 @@ export interface components {
             passwordFromCustomer: boolean;
         };
         SourceOptions: {
+            /** @description How many topics a custom source may write */
+            maxCustomTopics: number;
             providers: components["schemas"]["ProviderOption"][];
             /** @description The addresses Changeport connects to databases from, which they allowlist */
             egressAddresses: string[];
@@ -1519,7 +1567,23 @@ export interface components {
             /** @description Why the tables could not be listed */
             message?: string;
         };
-        NewSource: {
+        NewSource: components["schemas"]["NewPostgresSource"] | components["schemas"]["NewCustomSource"];
+        NewCustomSource: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "custom";
+            name: string;
+            /** @description The topics the source's programs write */
+            topics: string[];
+        };
+        NewPostgresSource: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "postgres";
             name: string;
             id: string;
             provider: components["schemas"]["Provider"];
@@ -1528,7 +1592,9 @@ export interface components {
             /** Format: int64 */
             retentionMs: number;
         };
+        /** @description A Postgres source's tables, retention and state, or a custom source's topics */
         SourceChange: {
+            topics?: string[];
             tables?: components["schemas"]["TableRef"][];
             /** Format: int64 */
             retentionMs?: number;
@@ -1589,7 +1655,46 @@ export interface components {
             /** Format: date-time */
             checkedAt: string;
         };
-        Source: {
+        Source: components["schemas"]["PostgresSource"] | components["schemas"]["CustomSource"];
+        /** @description A customer's own program that writes topics, with a Kafka user of its own */
+        CustomSource: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "custom";
+            name: string;
+            id: string;
+            /** @description The source's Kafka user, source-<name> */
+            user: string;
+            topics: components["schemas"]["CustomSourceTopic"][];
+            /** @description Pending, Ready or Deleting */
+            phase: string;
+            ready: boolean;
+            /** @description Pending, Starting, Ready, WaitingForUser, RotatingPassword, TopicRefused, Unreachable or Deleting */
+            reason: string;
+            message: string;
+            /** @description Whether the user's password is made, and no new one asked for */
+            credentialsReady?: boolean;
+            /** Format: date-time */
+            passwordRotatedAt?: string;
+            /** Format: date-time */
+            createdAt: string;
+            deleting?: boolean;
+        };
+        CustomSourceTopic: {
+            name: string;
+            /** @description Whether the topic met the rules and joined the source */
+            joined: boolean;
+            /** @description Whether the topic held messages when it joined, which land nowhere */
+            heldData: boolean;
+        };
+        PostgresSource: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "postgres";
             name: string;
             id: string;
             provider: components["schemas"]["Provider"];
@@ -3254,6 +3359,62 @@ export interface operations {
             503: components["responses"]["NotConfigured"];
         };
     };
+    getSourceClientProperties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A Java client.properties */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    rotateSourcePassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The source, whose new password is being made */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Source"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
     confirmSlotDropped: {
         parameters: {
             query?: never;
@@ -3302,7 +3463,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Source"];
+                    "application/json": components["schemas"]["PostgresSource"];
                 };
             };
             400: components["responses"]["BadRequest"];

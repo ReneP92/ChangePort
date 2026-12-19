@@ -298,8 +298,10 @@ type fixture struct {
 	// sources and databases are the customers' Postgres sources and their
 	// databases.
 	sources *fakeSources
-	// customSources are the customers' custom sources.
+	// customSources are the customers' custom sources, and subjects their
+	// schema registries' subjects.
 	customSources *fakeCustomSources
+	subjects      *fakeSubjects
 	databases     *fakeDatabases
 	// destinations are the customers' Snowflake destinations.
 	destinations *fakeDestinations
@@ -335,6 +337,7 @@ func newFixture(t *testing.T) *fixture {
 		clusters:      newFakeClusters(),
 		sources:       newFakeSources(),
 		customSources: &fakeCustomSources{sources: map[string][]v1alpha1.CustomSource{}},
+		subjects:      &fakeSubjects{},
 		databases:     &fakeDatabases{},
 		destinations:  newFakeDestinations(),
 		alerts:        newFakeAlerts(),
@@ -363,6 +366,7 @@ func newFixture(t *testing.T) *fixture {
 		Metrics:       fakeMetrics{},
 		Sources:       f.sources,
 		CustomSources: f.customSources,
+		Subjects:      f.subjects,
 		Databases:     f.databases,
 		Destinations:  f.destinations,
 		KeyWait:       time.Second,
@@ -803,12 +807,15 @@ type fakeClusters struct {
 	// partition only, then fail as this.
 	committed   map[string][]PartitionPosition
 	commitFails error
+	// users are the passwords of Kafka users other than admin, by
+	// customer/user.
+	users map[string]string
 }
 
 func newFakeClusters() *fakeClusters {
 	return &fakeClusters{
 		notReady: map[string]bool{}, topics: map[string][]topics.Topic{}, groups: map[string][]string{}, altered: map[string]topics.Alteration{},
-		positions: map[string][]PartitionPosition{}, committed: map[string][]PartitionPosition{},
+		positions: map[string][]PartitionPosition{}, committed: map[string][]PartitionPosition{}, users: map[string]string{},
 	}
 }
 
@@ -938,6 +945,14 @@ func (f *fakeClusters) AdminCredentials(_ context.Context, id string) (string, e
 		return "", fmt.Errorf("no password yet: %w", clusters.ErrNotReady)
 	}
 	return `org.apache.kafka.common.security.scram.ScramLoginModule required username="admin" password="` + id + `-secret";`, nil
+}
+
+func (f *fakeClusters) UserCredentials(_ context.Context, id, user string) (string, error) {
+	password, ok := f.users[id+"/"+user]
+	if !ok {
+		return "", fmt.Errorf("user %s has no password yet: %w", user, clusters.ErrNotReady)
+	}
+	return `org.apache.kafka.common.security.scram.ScramLoginModule required username="` + user + `" password="` + password + `";`, nil
 }
 
 func (f *fakeClusters) ListenerCA(context.Context, string) (string, error) {

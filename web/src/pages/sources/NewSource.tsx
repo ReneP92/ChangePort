@@ -24,6 +24,7 @@ import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Choice, Field, StepCard, WizardSteps } from "@/components/Wizard";
+import { sourceNameProblem } from "@/lib/sourceName";
 import { Input } from "@/components/ui/input";
 import { RadioGroup } from "@/components/ui/radio-group";
 import {
@@ -55,8 +56,6 @@ const steps = [
 
 /** The checks a connection passes before Changeport's role exists. */
 const connectionChecks = new Set(["reachable", "tls", "certificate"]);
-
-const sourceName = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 
 /** The wizard that adds a Postgres source, for admins. */
 export function NewSource() {
@@ -248,6 +247,7 @@ function Wizard({ options }: { options: SourceOptions }) {
           if (!role) return;
           const r = request(role.sql, true);
           const source = await create.mutateAsync({
+            kind: "postgres",
             name: draft.name,
             id: role.sql.id,
             provider: draft.provider,
@@ -267,14 +267,7 @@ function Wizard({ options }: { options: SourceOptions }) {
   const fieldProblem = (field: string) =>
     problem?.field === field ? (problem.detail ?? problem.title) : null;
   const connectProblems = {
-    name:
-      draft.name === ""
-        ? null
-        : draft.name.length > options.maxNameLength
-          ? `Use at most ${String(options.maxNameLength)} characters.`
-          : sourceName.test(draft.name)
-            ? null
-            : "Use lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit.",
+    name: sourceNameProblem(draft.name, options.maxNameLength),
     port:
       Number.isInteger(draft.port) && draft.port >= 1 && draft.port <= 65535
         ? null
@@ -302,7 +295,11 @@ function Wizard({ options }: { options: SourceOptions }) {
 
   return (
     <Page
-      crumbs={[...crumbs, { label: "Sources", to: envPath("/sources") }]}
+      crumbs={[
+        ...crumbs,
+        { label: "Sources", to: envPath("/sources") },
+        { label: "Add a source", to: envPath("/sources/new") },
+      ]}
       title="Add a Postgres source"
       className="[&>*]:max-w-3xl"
     >

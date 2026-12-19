@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,24 +15,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/customsource"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
 type fakeTopics struct {
-	topics map[string]TopicState
+	topics map[string]customsource.TopicState
 	err    error
 }
 
-func (f *fakeTopics) Describe(_ context.Context, _ string, names []string) (map[string]TopicState, error) {
+func (f *fakeTopics) Describe(_ context.Context, _ string, names []string) (map[string]customsource.TopicState, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	found := map[string]TopicState{}
+	found := map[string]customsource.TopicState{}
 	for _, name := range names {
 		if state, ok := f.topics[name]; ok {
 			found[name] = state
@@ -42,7 +46,7 @@ func (f *fakeTopics) Describe(_ context.Context, _ string, names []string) (map[
 
 type fakeSubjects struct {
 	// versions are each subject's schemas, oldest first.
-	versions map[string][]RegisteredSchema
+	versions map[string][]schemaregistry.RegisteredSchema
 	held     []string
 	err      error
 }
@@ -59,7 +63,7 @@ func (f *fakeSubjects) Subjects(context.Context, string) ([]string, error) {
 	return subjects, nil
 }
 
-func (f *fakeSubjects) Schemas(_ context.Context, _ string, subject string) ([]RegisteredSchema, error) {
+func (f *fakeSubjects) Schemas(_ context.Context, _ string, subject string) ([]schemaregistry.RegisteredSchema, error) {
 	return f.versions[subject], f.err
 }
 
@@ -95,7 +99,7 @@ func sourceUser() *unstructured.Unstructured {
 	return user
 }
 
-var freshTopics = map[string]TopicState{"orders": {Ends: map[int32]int64{0: 12, 1: 7}}, "payments": {Ends: map[int32]int64{0: 0}}}
+var freshTopics = map[string]customsource.TopicState{"orders": {Ends: map[int32]int64{0: 12, 1: 7}}, "payments": {Ends: map[int32]int64{0: 0}}}
 
 func newCustomSourceReconciler(t *testing.T, topics *fakeTopics, subjects *fakeSubjects, objects ...client.Object) (*CustomSourceReconciler, client.Client) {
 	t.Helper()
@@ -214,29 +218,29 @@ const (
 )
 
 func TestCustomSourceRefusesTopics(t *testing.T) {
-	key := RegisteredSchema{ID: 1, Version: 1, Schema: `{"type": "record", "name": "Key", "fields": [{"name": "id", "type": "long"}]}`}
-	otherKey := RegisteredSchema{ID: 2, Version: 2, Schema: `{"type": "record", "name": "Key", "fields": [{"name": "id", "type": "string"}]}`}
+	key := schemaregistry.RegisteredSchema{ID: 1, Version: 1, Schema: `{"type": "record", "name": "Key", "fields": [{"name": "id", "type": "long"}]}`}
+	otherKey := schemaregistry.RegisteredSchema{ID: 2, Version: 2, Schema: `{"type": "record", "name": "Key", "fields": [{"name": "id", "type": "string"}]}`}
 	for _, test := range []struct {
 		name     string
-		topics   map[string]TopicState
-		versions map[string][]RegisteredSchema
+		topics   map[string]customsource.TopicState
+		versions map[string][]schemaregistry.RegisteredSchema
 		postgres string
 		want     string
 	}{
-		{name: "a topic that does not exist", topics: map[string]TopicState{"payments": {}}, want: "Topic orders does not exist. Create it, and it joins the source."},
-		{name: "a compacted topic", topics: map[string]TopicState{"orders": {Compacted: true}, "payments": {}}, want: "Topic orders is compacted, and a source's topics keep every message."},
+		{name: "a topic that does not exist", topics: map[string]customsource.TopicState{"payments": {}}, want: "Topic orders does not exist. Create it, and it joins the source."},
+		{name: "a compacted topic", topics: map[string]customsource.TopicState{"orders": {Compacted: true}, "payments": {}}, want: "Topic orders is compacted, and a source's topics keep every message."},
 		{name: "a Postgres source's topic", topics: freshTopics, postgres: "orders", want: ""},
 		{
-			name: "a key with two versions", topics: freshTopics, versions: map[string][]RegisteredSchema{"orders-key": {key, otherKey}},
+			name: "a key with two versions", topics: freshTopics, versions: map[string][]schemaregistry.RegisteredSchema{"orders-key": {key, otherKey}},
 			want: "The key of topic orders has 2 schema versions, and a source's topic keeps one.",
 		},
 		{
-			name: "a subject of another naming", topics: freshTopics, versions: map[string][]RegisteredSchema{"orders-shop.Order": {key}},
+			name: "a subject of another naming", topics: freshTopics, versions: map[string][]schemaregistry.RegisteredSchema{"orders-shop.Order": {key}},
 			want: "Topic orders has schemas under orders-shop.Order, and a source's topic has them only under orders-key and orders-value.",
 		},
 		{
 			name: "values that break each other", topics: freshTopics,
-			versions: map[string][]RegisteredSchema{"orders-value": {{ID: 3, Version: 1, Schema: orderV1}, {ID: 4, Version: 2, Schema: orderV2}, {ID: 5, Version: 4, Schema: orderV2Breaking}}},
+			versions: map[string][]schemaregistry.RegisteredSchema{"orders-value": {{ID: 3, Version: 1, Schema: orderV1}, {ID: 4, Version: 2, Schema: orderV2}, {ID: 5, Version: 4, Schema: orderV2Breaking}}},
 			want:     "Versions 1 and 4 of orders-value can't each read what the other wrote, and a source's topic keeps every version readable both ways.",
 		},
 	} {
@@ -245,7 +249,7 @@ func TestCustomSourceRefusesTopics(t *testing.T) {
 			objects := []client.Object{newCustomSource(), userSecret(testNow.Add(-time.Hour))}
 			if test.postgres != "" {
 				objects = append(objects, &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: sourcesNamespaceName, Name: test.postgres}})
-				test.topics = map[string]TopicState{"orders.public.items": {}, "payments": {}}
+				test.topics = map[string]customsource.TopicState{"orders.public.items": {}, "payments": {}}
 				source := objects[0].(*v1alpha1.CustomSource)
 				source.Spec.Topics = []string{"orders.public.items", "payments"}
 				test.want = "Topic orders.public.items starts with orders., the prefix of Postgres source orders, and only that source writes it."
@@ -267,7 +271,7 @@ func TestCustomSourceRefusesTopics(t *testing.T) {
 	}
 
 	// Values that read each other's data, and one key version, join.
-	subjects := &fakeSubjects{versions: map[string][]RegisteredSchema{"orders-key": {key}, "orders-value": {{ID: 3, Version: 1, Schema: orderV1}, {ID: 4, Version: 2, Schema: orderV2}}, "orders.v2-value": {{ID: 6, Version: 1, Schema: orderV1}}}}
+	subjects := &fakeSubjects{versions: map[string][]schemaregistry.RegisteredSchema{"orders-key": {key}, "orders-value": {{ID: 3, Version: 1, Schema: orderV1}, {ID: 4, Version: 2, Schema: orderV2}}, "orders.v2-value": {{ID: 6, Version: 1, Schema: orderV1}}}}
 	r, c := newCustomSourceReconciler(t, &fakeTopics{topics: freshTopics}, subjects, newCustomSource(), userSecret(testNow.Add(-time.Hour)))
 	reconcileCustomSource(t, r)
 	if got := getCustomSource(t, c); got.Status.Phase != v1alpha1.CustomSourceReady {
@@ -275,20 +279,52 @@ func TestCustomSourceRefusesTopics(t *testing.T) {
 	}
 }
 
+// A source with a topic joined, that cannot check another, says what it
+// cannot reach, in words: the error is the operators', in the log.
 func TestCustomSourceSaysWhatItCannotReach(t *testing.T) {
-	r, c := newCustomSourceReconciler(t, &fakeTopics{err: errors.New("dial tcp: i/o timeout")}, &fakeSubjects{}, newCustomSource(), userSecret(testNow.Add(-time.Hour)))
+	joined := func() *v1alpha1.CustomSource {
+		source := newCustomSource()
+		source.Status.Topics = []v1alpha1.CustomSourceTopic{{Name: "orders", JoinedAt: []v1alpha1.PartitionOffset{{Partition: 0, Offset: 0}}}}
+		return source
+	}
+	r, c := newCustomSourceReconciler(t, &fakeTopics{err: errors.New("dial tcp: i/o timeout")}, &fakeSubjects{}, joined(), userSecret(testNow.Add(-time.Hour)))
 	if result := reconcileCustomSource(t, r); result.RequeueAfter != pollInterval {
 		t.Errorf("requeue after %v", result.RequeueAfter)
 	}
 	if ready := customSourceReady(t, getCustomSource(t, c)); ready.Reason != v1alpha1.CustomSourceReasonUnreachable ||
-		ready.Message != "Changeport can't read the source's topics: dial tcp: i/o timeout. It keeps trying." {
+		ready.Message != "Changeport can't read the source's topics right now. It keeps trying." {
 		t.Errorf("Ready = %s %q", ready.Reason, ready.Message)
 	}
-	r, c = newCustomSourceReconciler(t, &fakeTopics{topics: freshTopics}, &fakeSubjects{err: errors.New("connection refused")}, newCustomSource(), userSecret(testNow.Add(-time.Hour)))
+	r, c = newCustomSourceReconciler(t, &fakeTopics{topics: freshTopics}, &fakeSubjects{err: errors.New("connection refused")}, joined(), userSecret(testNow.Add(-time.Hour)))
 	reconcileCustomSource(t, r)
 	if ready := customSourceReady(t, getCustomSource(t, c)); ready.Reason != v1alpha1.CustomSourceReasonUnreachable ||
-		ready.Message != "Changeport can't reach the schema registry: connection refused. It keeps trying." {
+		ready.Message != "Changeport can't reach the schema registry right now. It keeps trying." {
 		t.Errorf("Ready = %s %q", ready.Reason, ready.Message)
+	}
+}
+
+// A customer's first source brings up Changeport's own user that reads the
+// sources' topics, and the schema registry: until a topic has joined, what
+// is not there yet is the source starting, not out of reach.
+func TestCustomSourceStartsWhileItsRuntimeStarts(t *testing.T) {
+	missing := fmt.Errorf("get the certificate of user changeport-sources: %w",
+		apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "changeport-sources"))
+	for _, c := range []struct {
+		name     string
+		topics   *fakeTopics
+		subjects *fakeSubjects
+	}{
+		{"Changeport's own user", &fakeTopics{err: missing}, &fakeSubjects{}},
+		{"the schema registry", &fakeTopics{topics: freshTopics}, &fakeSubjects{err: errors.New("dial tcp 10.96.0.12:8080: connection refused")}},
+	} {
+		r, client := newCustomSourceReconciler(t, c.topics, c.subjects, newCustomSource(), userSecret(testNow.Add(-time.Hour)))
+		if result := reconcileCustomSource(t, r); result.RequeueAfter != pollInterval {
+			t.Errorf("%s: requeue after %v", c.name, result.RequeueAfter)
+		}
+		if ready := customSourceReady(t, getCustomSource(t, client)); ready.Reason != v1alpha1.CustomSourceReasonStarting ||
+			ready.Message != "Changeport is setting up the source's topics." {
+			t.Errorf("%s: Ready = %s %q", c.name, ready.Reason, ready.Message)
+		}
 	}
 }
 

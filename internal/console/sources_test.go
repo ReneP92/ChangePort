@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -282,4 +283,82 @@ func passwordSecret(t *testing.T, admin client.Client, name string) *corev1.Secr
 		t.Errorf("the password Secret %s is %s, immutable %v, with %d keys", name, secret.Type, secret.Immutable, len(secret.Data))
 	}
 	return secret
+}
+
+// TestKubeCustomSourcesAsTheConsole runs KubeCustomSources as the console's
+// service account.
+func TestKubeCustomSourcesAsTheConsole(t *testing.T) {
+	admin, console := startAPIServer(t)
+	ctx := t.Context()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "customer-acme"}}); err != nil {
+		t.Fatal(err)
+	}
+	sources := KubeCustomSources{Client: console}
+	source := &v1alpha1.CustomSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-app"},
+		Spec:       v1alpha1.CustomSourceSpec{ID: "p4m7x1", Topics: []string{"orders"}},
+	}
+	if err := sources.Create(ctx, "acme", source); err != nil {
+		t.Fatal(err)
+	}
+	if err := sources.Create(ctx, "acme", &v1alpha1.CustomSource{ObjectMeta: metav1.ObjectMeta{Name: "shop-app"}, Spec: source.Spec}); !errors.Is(err, ErrSourceExists) {
+		t.Errorf("creating the source again = %v, want ErrSourceExists", err)
+	}
+	got, err := sources.Get(ctx, "acme", "shop-app")
+	if err != nil || got == nil || got.Spec.ID != "p4m7x1" {
+		t.Fatalf("Get() = %+v, %v", got, err)
+	}
+	if list, err := sources.List(ctx, "acme"); err != nil || len(list) != 1 {
+		t.Errorf("List() = %d sources, %v", len(list), err)
+	}
+	if missing, err := sources.Get(ctx, "acme", "Not_A_Name"); missing != nil || err != nil {
+		t.Errorf("Get() of an invalid name = %v, %v", missing, err)
+	}
+
+	stale := got.DeepCopy()
+	got.Spec.Topics = []string{"orders", "refunds"}
+	if err := sources.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	stale.Spec.Topics = []string{"payments"}
+	if err := sources.Update(ctx, stale); !errors.Is(err, ErrSourceChanged) {
+		t.Errorf("updating a stale source = %v, want ErrSourceChanged", err)
+	}
+	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
+	if err := sources.RotatePassword(ctx, got, at); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, _ := sources.Get(ctx, "acme", "shop-app"); rotated.Annotations[v1alpha1.RotatePasswordAnnotation] != "2026-12-18T09:30:00Z" {
+		t.Errorf("annotations %v, want the rotation asked for", rotated.Annotations)
+	}
+	// The rotation is one annotation, which a change meanwhile, such as the
+	// controller's status, leaves alone.
+	later := at.Add(time.Minute)
+	if err := sources.RotatePassword(ctx, stale, later); err != nil {
+		t.Errorf("rotating on a source read before a change = %v", err)
+	}
+	if rotated, _ := sources.Get(ctx, "acme", "shop-app"); rotated.Annotations[v1alpha1.RotatePasswordAnnotation] != "2026-12-18T09:31:00Z" ||
+		!slices.Equal(rotated.Spec.Topics, []string{"orders", "refunds"}) {
+		t.Errorf("after rotating on a stale source: annotations %v, topics %v", rotated.Annotations, rotated.Spec.Topics)
+	}
+
+	deleting, err := sources.Get(ctx, "acme", "shop-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The custom source controller's finalizer keeps a deleted source until
+	// its user is gone.
+	deleting.Finalizers = []string{v1alpha1.CustomSourceFinalizer}
+	if err := admin.Update(ctx, deleting); err != nil {
+		t.Fatal(err)
+	}
+	if err := sources.Delete(ctx, deleting); err != nil {
+		t.Fatal(err)
+	}
+	if deleting, err = sources.Get(ctx, "acme", "shop-app"); err != nil || deleting == nil || deleting.DeletionTimestamp == nil {
+		t.Fatalf("after Delete(), Get() = %+v, %v", deleting, err)
+	}
+	if err := sources.Delete(ctx, deleting); err != nil {
+		t.Errorf("deleting the source again = %v", err)
+	}
 }

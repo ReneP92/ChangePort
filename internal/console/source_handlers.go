@@ -30,7 +30,7 @@ type Databases interface {
 
 var _ Databases = cdc.Checker{}
 
-var sourceAdminsOnly = problem(http.StatusForbidden, "Admins only", "Ask an admin of your organization to change Postgres sources.")
+var sourceAdminsOnly = problem(http.StatusForbidden, "Admins only", "Ask an admin of your organization to change sources or get their credentials.")
 
 // sourceCaller returns the caller's customer for the sources' routes, or the
 // problem why there is none; admin asks for an organization admin.
@@ -70,6 +70,7 @@ func (s *Server) GetSourceOptions(ctx context.Context, _ api.GetSourceOptionsReq
 	options := api.GetSourceOptions200JSONResponse{
 		EgressAddresses:    append([]string{}, s.egress...),
 		MaxTables:          cdc.MaxTables,
+		MaxCustomTopics:    v1alpha1.MaxCustomSourceTopics,
 		MaxNameLength:      cdc.MaxSourceNameLength,
 		DefaultRetentionMs: topics.DefaultRetention.Milliseconds(),
 	}
@@ -114,9 +115,25 @@ func (s *Server) ListSources(ctx context.Context, _ api.ListSourcesRequestObject
 	if err != nil {
 		return nil, err
 	}
-	list := api.ListSources200JSONResponse{Sources: make([]api.Source, 0, len(sources))}
+	custom, err := s.customSources.List(ctx, caller.id())
+	if err != nil {
+		return nil, err
+	}
+	type named struct {
+		name   string
+		source api.Source
+	}
+	all := make([]named, 0, len(sources)+len(custom))
 	for i := range sources {
-		list.Sources = append(list.Sources, toAPISource(&sources[i]))
+		all = append(all, named{sources[i].Name, sourceOf(toAPISource(&sources[i]))})
+	}
+	for i := range custom {
+		all = append(all, named{custom[i].Name, customSourceOf(toAPICustomSource(&custom[i], nil))})
+	}
+	slices.SortFunc(all, func(a, b named) int { return strings.Compare(a.name, b.name) })
+	list := api.ListSources200JSONResponse{Sources: make([]api.Source, len(all))}
+	for i, n := range all {
+		list.Sources[i] = n.source
 	}
 	return list, nil
 }
@@ -136,14 +153,44 @@ func (s *Server) GetSource(ctx context.Context, request api.GetSourceRequestObje
 	if err != nil {
 		return nil, err
 	}
-	if source == nil {
-		return api.GetSource404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(noSuchSource(request.Source))}, nil
+	if source != nil {
+		return api.GetSource200JSONResponse(sourceOf(toAPISource(source))), nil
 	}
-	return api.GetSource200JSONResponse(toAPISource(source)), nil
+	custom, err := s.customSources.Get(ctx, caller.id(), request.Source)
+	if err != nil {
+		return nil, err
+	}
+	if custom == nil {
+		return api.GetSource404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(noSourceNamed(request.Source))}, nil
+	}
+	return api.GetSource200JSONResponse(customSourceOf(s.customSourceView(ctx, caller, custom))), nil
 }
 
+// noSuchSource is the problem of a request for a Postgres source's own
+// action that names none.
 func noSuchSource(name string) api.Problem {
 	return problem(http.StatusNotFound, "No such source", fmt.Sprintf("There is no Postgres source %s.", name))
+}
+
+// noSourceNamed is the problem of a request that names no source of either
+// kind.
+func noSourceNamed(name string) api.Problem {
+	return problem(http.StatusNotFound, "No such source", fmt.Sprintf("There is no source %s.", name))
+}
+
+// sourceOf is a Postgres source as a source of either kind.
+func sourceOf(source api.PostgresSource) api.Source {
+	var out api.Source
+	// Marshaling a struct of the API's own types does not fail.
+	_ = out.FromPostgresSource(source)
+	return out
+}
+
+// customSourceOf is a custom source as a source of either kind.
+func customSourceOf(source api.CustomSource) api.Source {
+	var out api.Source
+	_ = out.FromCustomSource(source)
+	return out
 }
 
 func invalidSource(field, detail string) api.Problem {
@@ -214,32 +261,18 @@ func (s *Server) GetSetupSQL(ctx context.Context, request api.GetSetupSQLRequest
 	return api.GetSetupSQL200JSONResponse(toAPISQL(names, script, password)), nil
 }
 
-// newSourceName checks the name of a new source: valid, not another
-// source's of either kind, and no topic under its prefix, existing or a
-// custom source's.
+// newSourceName checks the name of a new Postgres source: free, and no
+// topic under its prefix, existing or a custom source's.
 func (s *Server) newSourceName(ctx context.Context, caller *customerContext, name string) (*api.Problem, error) {
-	if err := cdc.ValidateName(name); err != nil {
-		p := invalidSource("name", capitalizeFirst(err.Error())+".")
-		return &p, nil
+	if p, err := s.freeSourceName(ctx, caller, name); p != nil || err != nil {
+		return p, err
 	}
-	existing, err := s.sources.Get(ctx, caller.id(), name)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		p := invalidSource("name", fmt.Sprintf("A source named %s exists.", name))
-		return &p, nil
-	}
-	// A custom source's topic may not exist yet, and its name is taken too.
+	// A custom source's topic may not exist yet.
 	customSources, err := s.customSources.List(ctx, caller.id())
 	if err != nil {
 		return nil, err
 	}
 	for _, custom := range customSources {
-		if custom.Name == name {
-			p := invalidSource("name", fmt.Sprintf("A custom source named %s exists.", name))
-			return &p, nil
-		}
 		for _, topic := range custom.Spec.Topics {
 			if cdc.SourceOfTopic(topic, []string{name}) != "" {
 				p := invalidSource("name", fmt.Sprintf("Custom source %s writes topic %s, and the source's topics would start with %s. like it. Choose another name.", custom.Name, topic, name))
@@ -253,6 +286,36 @@ func (s *Server) newSourceName(ctx context.Context, caller *customerContext, nam
 	}
 	if i := slices.IndexFunc(names, func(topic string) bool { return strings.HasPrefix(topic, name+".") }); i >= 0 {
 		p := invalidSource("name", fmt.Sprintf("Topic %s exists, and the source's topics would start with %s. like it. Choose another name.", names[i], name))
+		return &p, nil
+	}
+	return nil, nil
+}
+
+// freeSourceName checks the name of a new source of either kind: valid, and
+// not another source's of either kind.
+func (s *Server) freeSourceName(ctx context.Context, caller *customerContext, name string) (*api.Problem, error) {
+	if err := cdc.ValidateName(name); err != nil {
+		p := invalidSource("name", capitalizeFirst(err.Error())+".")
+		return &p, nil
+	}
+	if name == "new" {
+		p := invalidSource("name", "The console adds sources at /sources/new: choose another name.")
+		return &p, nil
+	}
+	existing, err := s.sources.Get(ctx, caller.id(), name)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		p := invalidSource("name", fmt.Sprintf("A source named %s exists.", name))
+		return &p, nil
+	}
+	custom, err := s.customSources.Get(ctx, caller.id(), name)
+	if err != nil {
+		return nil, err
+	}
+	if custom != nil {
+		p := invalidSource("name", fmt.Sprintf("A custom source named %s exists.", name))
 		return &p, nil
 	}
 	return nil, nil
@@ -538,7 +601,7 @@ func (s *Server) tablesProblem(ctx context.Context, caller *customerContext, sou
 	// budget counts each table's topic, of this source and the others, that
 	// does not exist yet; each has one partition.
 	pending := 0
-	for topic, owner := range owned {
+	for topic, owner := range postgresTopics(owned) {
 		if owner != source && !exists[topic] {
 			pending++
 		}
@@ -561,8 +624,9 @@ func (s *Server) tablesProblem(ctx context.Context, caller *customerContext, sou
 	return nil, nil
 }
 
-// CreateSource implements api.StrictServerInterface: it creates a source
-// once its database passes every check with its tables.
+// CreateSource implements api.StrictServerInterface: it creates a Postgres
+// source once its database passes every check with its tables, or a custom
+// source once its topics meet the rules.
 func (s *Server) CreateSource(ctx context.Context, request api.CreateSourceRequestObject) (api.CreateSourceResponseObject, error) {
 	caller, refused, err := s.sourceCaller(ctx, true)
 	switch {
@@ -575,13 +639,40 @@ func (s *Server) CreateSource(ctx context.Context, request api.CreateSourceReque
 	case request.Body == nil:
 		return api.CreateSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(invalidSource("name", "Describe the source."))}, nil
 	}
-	body := *request.Body
-	answer := func(p api.Problem) (api.CreateSourceResponseObject, error) {
-		if p.Status == http.StatusConflict {
-			return api.CreateSource409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(p)}, nil
+	kind, _ := request.Body.Discriminator()
+	switch kind {
+	case string(api.SourceKindPostgres):
+		body, err := request.Body.AsNewPostgresSource()
+		if err != nil {
+			return api.CreateSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(malformedSource)}, nil
 		}
-		return api.CreateSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
+		return s.createPostgresSource(ctx, caller, body)
+	case string(api.SourceKindCustom):
+		body, err := request.Body.AsNewCustomSource()
+		if err != nil {
+			return api.CreateSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(malformedSource)}, nil
+		}
+		return s.createCustomSource(ctx, caller, body)
 	}
+	return api.CreateSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(invalidSource("kind", "Choose a Postgres or a custom source."))}, nil
+}
+
+// malformedSource is the problem of a source the request does not describe
+// in the API's shape.
+var malformedSource = problem(http.StatusBadRequest, "Invalid source", "Describe the source as the API's schema does.")
+
+// createSourceAnswer answers a request to create a source with a problem.
+func createSourceAnswer(p api.Problem) (api.CreateSourceResponseObject, error) {
+	if p.Status == http.StatusConflict {
+		return api.CreateSource409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(p)}, nil
+	}
+	return api.CreateSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
+}
+
+// createPostgresSource creates a Postgres source once its database passes
+// every check with its tables.
+func (s *Server) createPostgresSource(ctx context.Context, caller *customerContext, body api.NewPostgresSource) (api.CreateSourceResponseObject, error) {
+	answer := createSourceAnswer
 	if p, err := s.newSourceName(ctx, caller, body.Name); err != nil {
 		return nil, err
 	} else if p != nil {
@@ -623,10 +714,20 @@ func (s *Server) CreateSource(ctx context.Context, request api.CreateSourceReque
 	} else if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, caller.principal, caller.id(), "source created", "source", source.Name, "provider", source.Spec.Provider,
+	// A custom source of the name may have been made meanwhile: the name is
+	// one kind's, so this one goes again.
+	if custom, err := s.customSources.Get(ctx, caller.id(), source.Name); err != nil {
+		return nil, err
+	} else if custom != nil {
+		if err := s.sources.Delete(ctx, source); err != nil {
+			return nil, err
+		}
+		return answer(invalidSource("name", fmt.Sprintf("A custom source named %s exists.", body.Name)))
+	}
+	s.audit(ctx, caller.principal, caller.id(), "source created", "source", source.Name, "kind", api.SourceKindPostgres, "provider", source.Spec.Provider,
 		"host", source.Spec.Connection.Host, "database", source.Spec.Connection.Database, "tables", len(source.Spec.Tables),
 		"retention_ms", body.RetentionMs)
-	return api.CreateSource201JSONResponse(toAPISource(source)), nil
+	return api.CreateSource201JSONResponse(sourceOf(toAPISource(source))), nil
 }
 
 // firstFailure is the message of a report's first failed check.
@@ -686,22 +787,28 @@ func (s *Server) ChangeSource(ctx context.Context, request api.ChangeSourceReque
 	case request.Body == nil:
 		return api.ChangeSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(invalidSource("tables", "Describe the change."))}, nil
 	}
-	source, p, err := s.existingSource(ctx, caller, request.Source)
-	switch {
-	case err != nil:
+	source, err := s.sources.Get(ctx, caller.id(), request.Source)
+	if err != nil {
 		return nil, err
-	case p != nil:
-		return api.ChangeSource404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
-	case source.DeletionTimestamp != nil:
+	}
+	if source == nil {
+		custom, err := s.customSources.Get(ctx, caller.id(), request.Source)
+		switch {
+		case err != nil:
+			return nil, err
+		case custom == nil:
+			return api.ChangeSource404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(noSourceNamed(request.Source))}, nil
+		}
+		return s.changeCustomSource(ctx, caller, custom, *request.Body)
+	}
+	if source.DeletionTimestamp != nil {
 		return api.ChangeSource409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(sourceDeleting)}, nil
 	}
-	answer := func(p api.Problem) (api.ChangeSourceResponseObject, error) {
-		if p.Status == http.StatusConflict {
-			return api.ChangeSource409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(p)}, nil
-		}
-		return api.ChangeSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
-	}
+	answer := changeSourceAnswer
 	body := *request.Body
+	if body.Topics != nil {
+		return answer(invalidSource("topics", "A Postgres source has tables, not topics."))
+	}
 	var changes []any
 	if body.Tables != nil {
 		tables := toTables(body.Tables)
@@ -732,8 +839,16 @@ func (s *Server) ChangeSource(ctx context.Context, request api.ChangeSourceReque
 	} else if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, caller.principal, caller.id(), "source changed", append([]any{"source", source.Name}, changes...)...)
-	return api.ChangeSource200JSONResponse(toAPISource(source)), nil
+	s.audit(ctx, caller.principal, caller.id(), "source changed", append([]any{"source", source.Name, "kind", api.SourceKindPostgres}, changes...)...)
+	return api.ChangeSource200JSONResponse(sourceOf(toAPISource(source))), nil
+}
+
+// changeSourceAnswer answers a request to change a source with a problem.
+func changeSourceAnswer(p api.Problem) (api.ChangeSourceResponseObject, error) {
+	if p.Status == http.StatusConflict {
+		return api.ChangeSource409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(p)}, nil
+	}
+	return api.ChangeSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
 }
 
 // DeleteSource implements api.StrictServerInterface.
@@ -750,17 +865,28 @@ func (s *Server) DeleteSource(ctx context.Context, request api.DeleteSourceReque
 		return api.DeleteSource400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(invalidSource("confirm",
 			"Type the source's name to delete it."))}, nil
 	}
-	source, p, err := s.existingSource(ctx, caller, request.Source)
+	source, err := s.sources.Get(ctx, caller.id(), request.Source)
+	if err != nil {
+		return nil, err
+	}
+	if source != nil {
+		if err := s.sources.Delete(ctx, source); err != nil {
+			return nil, err
+		}
+		s.audit(ctx, caller.principal, caller.id(), "source deleted", "source", source.Name, "kind", api.SourceKindPostgres)
+		return api.DeleteSource204Response{}, nil
+	}
+	custom, err := s.customSources.Get(ctx, caller.id(), request.Source)
 	switch {
 	case err != nil:
 		return nil, err
-	case p != nil:
-		return api.DeleteSource404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
+	case custom == nil:
+		return api.DeleteSource404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(noSourceNamed(request.Source))}, nil
 	}
-	if err := s.sources.Delete(ctx, source); err != nil {
+	if err := s.customSources.Delete(ctx, custom); err != nil {
 		return nil, err
 	}
-	s.audit(ctx, caller.principal, caller.id(), "source deleted", "source", source.Name)
+	s.audit(ctx, caller.principal, caller.id(), "source deleted", "source", custom.Name, "kind", api.SourceKindCustom)
 	return api.DeleteSource204Response{}, nil
 }
 
@@ -997,14 +1123,14 @@ func schemaChangeNotices(table v1alpha1.TableStatus, pending []v1alpha1.SchemaCh
 	return notices
 }
 
-// toAPISource describes a source for the API.
-func toAPISource(source *v1alpha1.PostgresSource) api.Source {
+// toAPISource describes a Postgres source for the API.
+func toAPISource(source *v1alpha1.PostgresSource) api.PostgresSource {
 	names, _ := cdc.NamesFor(source.Name, source.Spec.ID)
 	c := source.Spec.Connection
-	out := api.Source{
-		Name: source.Name, Id: source.Spec.ID, Provider: api.Provider(source.Spec.Provider), Role: names.Role,
+	out := api.PostgresSource{
+		Kind: api.PostgresSourceKindPostgres, Name: source.Name, Id: source.Spec.ID, Provider: api.Provider(source.Spec.Provider), Role: names.Role,
 		Host: c.Host, Port: int(c.Port), Database: c.Database, TlsMode: cmp.Or(c.TLS.Mode, v1alpha1.TLSVerifyFull),
-		RetentionMs: source.Spec.RetentionMs, State: api.SourceState(cmp.Or(source.Spec.State, v1alpha1.StateRunning)),
+		RetentionMs: source.Spec.RetentionMs, State: api.PostgresSourceState(cmp.Or(source.Spec.State, v1alpha1.StateRunning)),
 		Phase: cmp.Or(source.Status.Phase, v1alpha1.PhasePending), Reason: v1alpha1.PhasePending,
 		Message: "Waiting for the source controller.", CreatedAt: source.CreationTimestamp.UTC(),
 		Tables: make([]api.SourceTableStatus, 0, len(source.Spec.Tables)),
@@ -1053,23 +1179,60 @@ func toAPISource(source *v1alpha1.PostgresSource) api.Source {
 	return out
 }
 
-// sourceTopics maps each topic of the customer's sources' tables to its
-// source.
-func (s *Server) sourceTopics(ctx context.Context, customerID string) (map[string]string, []v1alpha1.PostgresSource, error) {
+// sourceTopics maps each topic the customer's sources write to its sources,
+// by name: a Postgres source's tables' topics, and the topics of the custom
+// sources. It returns the Postgres sources too.
+func (s *Server) sourceTopics(ctx context.Context, customerID string) (map[string][]api.TopicSource, []v1alpha1.PostgresSource, error) {
+	owned := map[string][]api.TopicSource{}
 	if s.sources == nil {
-		return map[string]string{}, nil, nil
+		return owned, nil, nil
 	}
 	sources, err := s.sources.List(ctx, customerID)
 	if err != nil {
 		return nil, nil, err
 	}
-	owned := map[string]string{}
 	for i := range sources {
 		for _, t := range specTables(&sources[i]) {
-			owned[cdc.TopicName(sources[i].Name, t)] = sources[i].Name
+			topic := cdc.TopicName(sources[i].Name, t)
+			owned[topic] = append(owned[topic], api.TopicSource{Name: sources[i].Name, Kind: api.SourceKindPostgres})
 		}
 	}
+	if s.customSources != nil {
+		custom, err := s.customSources.List(ctx, customerID)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, source := range custom {
+			for _, topic := range source.Spec.Topics {
+				owned[topic] = append(owned[topic], api.TopicSource{Name: source.Name, Kind: api.SourceKindCustom})
+			}
+		}
+	}
+	for topic := range owned {
+		slices.SortFunc(owned[topic], func(a, b api.TopicSource) int { return strings.Compare(a.Name, b.Name) })
+	}
 	return owned, sources, nil
+}
+
+// postgresTopics maps each topic a Postgres source writes to that source.
+func postgresTopics(owned map[string][]api.TopicSource) map[string]string {
+	topics := map[string]string{}
+	for topic, sources := range owned {
+		if source := postgresSourceOf(sources); source != "" {
+			topics[topic] = source
+		}
+	}
+	return topics
+}
+
+// postgresSourceOf returns the Postgres source of a topic's sources, or "".
+func postgresSourceOf(sources []api.TopicSource) string {
+	for _, source := range sources {
+		if source.Kind == api.SourceKindPostgres {
+			return source.Name
+		}
+	}
+	return ""
 }
 
 // platformGroup reports whether a consumer group is the platform's own,

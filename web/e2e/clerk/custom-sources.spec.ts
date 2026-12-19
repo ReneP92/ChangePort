@@ -1,0 +1,391 @@
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import { kubectl, readFixtures } from "./fixtures";
+import {
+  callAPI,
+  connect,
+  downloadClientProperties,
+  expectNoSidewaysScroll,
+  kafka,
+  openOverview,
+  signedIn,
+} from "./helpers";
+
+// A custom source of customer A (docs/custom-sources.md), added in the
+// console with a topic that holds messages and one it creates on the way,
+// written to with the client.properties it downloads, looked at by a member,
+// its password rotated, its topics changed, and deleted, as its admin
+// would; with every refusal the form shows on the way, and its pages looked
+// at with a long name and many topics, narrow and dark.
+
+let fixtures: ReturnType<typeof readFixtures>;
+let namespace: string;
+let name: string;
+// A source with a long name and many topics, for the pages' layout.
+let wide: string;
+let orders: string;
+let refunds: string;
+let state: string;
+let keyed: string;
+let many: string[];
+let adminProperties: string;
+
+test.beforeAll(() => {
+  fixtures = readFixtures();
+  namespace = `customer-${fixtures.customers.a.id}`;
+  name = `app-${fixtures.run}`;
+  wide = `${"warehouse-ingest-backfill-job".slice(0, 30)}-${fixtures.run}`.slice(0, 40);
+  orders = `cs-orders-${fixtures.run}`;
+  refunds = `cs-refunds-${fixtures.run}`;
+  state = `cs-state-${fixtures.run}`;
+  keyed = `cs-keyed-${fixtures.run}`;
+  many = Array.from({ length: 12 }, (_, i) => `cs-events-${fixtures.run}-${String(i)}`);
+});
+
+/** Calls the schema registry itself, in its pod, which keeps no rules on its subjects. */
+function registry(path: string, ...args: string[]): string {
+  return kubectl([
+    "-n",
+    namespace,
+    "exec",
+    "deploy/changeport-registry",
+    "--",
+    "curl",
+    "-sf",
+    "-H",
+    "Content-Type: application/vnd.schemaregistry.v1+json",
+    `http://localhost:8080/apis/ccompat/v7${path}`,
+    ...args,
+  ]);
+}
+
+test.afterAll(() => {
+  // The subjects go while a source keeps the registry up.
+  for (const subject of [`${orders}-key`, `${orders}-value`, `${keyed}-key`]) {
+    try {
+      registry(`/subjects/${subject}`, "-X", "DELETE");
+      registry(`/subjects/${subject}?permanent=true`, "-X", "DELETE");
+    } catch {
+      // It was never registered.
+    }
+  }
+  kubectl([
+    "-n",
+    namespace,
+    "delete",
+    "customsource",
+    name,
+    wide,
+    "--ignore-not-found",
+    "--wait=false",
+  ]);
+  for (const source of [name, wide]) {
+    kubectl(["-n", namespace, "wait", "--for=delete", `customsource/${source}`, "--timeout=3m"]);
+  }
+  for (const topic of [orders, refunds, state, keyed, ...many]) {
+    try {
+      kafka(fixtures.customers.a.id, adminProperties, "kafka-topics.sh", [
+        ...connect(fixtures.customers.a.id),
+        "--delete",
+        "--if-exists",
+        "--topic",
+        topic,
+      ]);
+    } catch {
+      // The test may not have got to create it.
+    }
+  }
+});
+
+/** The source page's status badge. */
+function status(page: Page, text: string) {
+  return page
+    .getByRole("main")
+    .locator("header [data-slot=badge]")
+    .filter({ hasText: new RegExp(`^${text}$`) });
+}
+
+/** Switches dark mode on or off, from the help menu. */
+async function darkMode(page: Page) {
+  await page.getByRole("button", { name: "Help" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Dark mode" }).click();
+  await page.keyboard.press("Escape");
+}
+
+/** The checkbox of a topic in the topic picker. */
+function topicBox(page: Page, topic: string) {
+  return page
+    .getByRole("list", { name: "Topics" })
+    .getByRole("checkbox", { name: new RegExp(`^${topic}`) });
+}
+
+function createTopic(properties: string, topic: string, ...config: string[]) {
+  const a = fixtures.customers.a.id;
+  kafka(a, properties, "kafka-topics.sh", [
+    ...connect(a),
+    "--create",
+    "--topic",
+    topic,
+    "--partitions",
+    "1",
+    ...config.flatMap((c) => ["--config", c]),
+  ]);
+}
+
+function produce(properties: string, topic: string, lines: string): string {
+  const a = fixtures.customers.a.id;
+  return kafka(
+    a,
+    properties,
+    "kafka-console-producer.sh",
+    [
+      ...connect(a).slice(0, 2),
+      "--producer.config",
+      "/config/client.properties",
+      "--topic",
+      topic,
+      "--producer-property",
+      "max.block.ms=15000",
+    ],
+    lines,
+  );
+}
+
+test("an admin adds a custom source, writes with it, changes it and deletes it", async ({
+  page,
+  browser,
+  request,
+}, testInfo) => {
+  test.setTimeout(15 * 60_000);
+  const a = fixtures.customers.a;
+  /** Keeps a screenshot of the page, in the report and as a file. */
+  const shot = async (title: string) => {
+    const body = await page.screenshot({
+      fullPage: true,
+      path: testInfo.outputPath(`${title}.png`),
+    });
+    await testInfo.attach(title, { body, contentType: "image/png" });
+  };
+  await openOverview(page, fixtures.users.adminA);
+  const main = page.getByRole("main");
+  adminProperties = testInfo.outputPath("admin.properties");
+  await downloadClientProperties(page, adminProperties);
+  // A topic the customer wrote before the source, and one that is compacted.
+  createTopic(adminProperties, orders);
+  produce(adminProperties, orders, "before-1\nbefore-2\n");
+  createTopic(adminProperties, state, "cleanup.policy=compact");
+  createTopic(adminProperties, keyed);
+
+  // The choice of kind, from the sources page.
+  await page
+    .getByRole("navigation", { name: "Console" })
+    .getByRole("link", { name: "Sources" })
+    .click();
+  await expect(main.getByRole("heading", { name: "Sources", level: 1 })).toBeVisible();
+  await main.getByRole("link", { name: "Add source" }).click();
+  await expect(main.getByRole("heading", { name: "Add a source" })).toBeVisible();
+  await main.getByRole("link", { name: /^Your own program/ }).click();
+  await expect(main.getByRole("heading", { name: "Add a custom source" })).toBeVisible();
+
+  // The form: the name says its user, and a compacted topic can't join.
+  await main.getByLabel("Source name").fill(name);
+  await expect(main.getByText(`Its Kafka user is source-${name}.`)).toBeVisible();
+  await expect(topicBox(page, state)).toBeDisabled();
+  await expect(
+    main
+      .getByRole("listitem")
+      .filter({ hasText: state })
+      .getByText("It is compacted, and a source's topics keep every message."),
+  ).toBeVisible();
+  await topicBox(page, orders).click();
+  // A topic made on the way is chosen.
+  await main.getByRole("button", { name: "Create topic" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill(refunds);
+  await dialog.getByRole("button", { name: "Create topic" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(topicBox(page, refunds)).toBeChecked();
+  await expectNoSidewaysScroll(page);
+  await main.getByRole("button", { name: "Add source" }).click();
+
+  // Its page: Starting until its user's password is made, which the
+  // download waits for, then ready.
+  await expect(main.getByRole("heading", { name, level: 1 })).toBeVisible();
+  const download = main.getByRole("button", { name: "Download client.properties" });
+  if (await status(page, "Starting").isVisible()) {
+    await expect(download).toBeDisabled();
+    await expect(main.getByText("Its password is being made.", { exact: false })).toBeVisible();
+  }
+  await expect(status(page, "Ready")).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(download).toBeEnabled({ timeout: 2 * 60_000 });
+  await expect(main.getByText(`source-${name}`, { exact: true })).toBeVisible();
+  const topics = main.getByRole("list", { name: "Topics" });
+  await expect(
+    topics.getByRole("listitem").filter({ hasText: orders }).getByText("Joined", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    topics
+      .getByRole("listitem")
+      .filter({ hasText: orders })
+      .getByText(/what came before won.t land/),
+  ).toBeVisible();
+  await expect(
+    topics
+      .getByRole("listitem")
+      .filter({ hasText: refunds })
+      .getByText(/what came before/),
+  ).toHaveCount(0);
+  await shot("custom source, 1280 px, light");
+
+  // Its client.properties writes its topics, as its user: that it writes
+  // no other topic, hack/custom-source-test.sh checks.
+  const sourceProperties = testInfo.outputPath("source.properties");
+  const downloading = page.waitForEvent("download");
+  await download.click();
+  await (await downloading).saveAs(sourceProperties);
+  expect(readFileSync(sourceProperties, "utf8")).toContain(`username="source-${name}"`);
+  produce(sourceProperties, orders, "from-the-source\n");
+  expect(
+    kafka(a.id, adminProperties, "kafka-console-consumer.sh", [
+      ...connect(a.id).slice(0, 2),
+      "--consumer.config",
+      "/config/client.properties",
+      "--topic",
+      orders,
+      "--from-beginning",
+      "--max-messages",
+      "3",
+      "--timeout-ms",
+      "30000",
+    ]),
+  ).toContain("from-the-source");
+
+  // A name taken is refused, by the name.
+  await page.goto(`/e/production/sources/new/custom`);
+  await main.getByLabel("Source name").fill(name);
+  await topicBox(page, keyed).click();
+  await main.getByRole("button", { name: "Add source" }).click();
+  await expect(main.getByText(`A custom source named ${name} exists.`)).toBeVisible();
+
+  // A topic whose key has two versions is refused, with the reason.
+  const key = (type: string) =>
+    JSON.stringify({
+      schema: JSON.stringify({ type: "record", name: "Key", fields: [{ name: "id", type }] }),
+    });
+  registry(`/subjects/${keyed}-key/versions`, "-X", "POST", "-d", key("long"));
+  registry(`/subjects/${keyed}-key/versions`, "-X", "POST", "-d", key("string"));
+  await page.goto(`/e/production/sources/${name}`);
+  await main.getByRole("button", { name: "Change topics" }).click();
+  await dialog
+    .getByRole("list", { name: "Topics" })
+    .getByRole("checkbox", { name: new RegExp(`^${keyed}`) })
+    .click();
+  await dialog.getByRole("button", { name: "Save topics" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    `The key of topic ${keyed} has 2 schema versions, and a source's topic keeps one.`,
+  );
+  // It leaves a topic, which stays the customer's.
+  await dialog
+    .getByRole("list", { name: "Topics" })
+    .getByRole("checkbox", { name: new RegExp(`^${keyed}`) })
+    .click();
+  await dialog
+    .getByRole("list", { name: "Topics" })
+    .getByRole("checkbox", { name: new RegExp(`^${refunds}`) })
+    .click();
+  await dialog.getByRole("button", { name: "Save topics" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(topics.getByRole("listitem")).toHaveCount(1);
+
+  // A member sees the source, and neither its credentials nor its buttons.
+  const member = await (await browser.newContext()).newPage();
+  await openOverview(member, fixtures.users.memberA);
+  await member.goto(`/e/production/sources/${name}`);
+  const memberMain = member.getByRole("main");
+  await expect(memberMain.getByRole("heading", { name, level: 1 })).toBeVisible();
+  await expect(memberMain.getByRole("list", { name: "Topics" }).getByText(orders)).toBeVisible();
+  for (const button of [
+    "Download client.properties",
+    "Rotate password",
+    "Change topics",
+    "Delete source",
+  ]) {
+    await expect(memberMain.getByRole("button", { name: button })).toHaveCount(0);
+  }
+  await expect(
+    memberMain.getByText("Ask an admin of your organization for the source's client.properties."),
+  ).toBeVisible();
+  await member.goto("/e/production/sources/new/custom");
+  await expect(member.getByRole("heading", { name: "Admins only" })).toBeVisible();
+  await member.context().close();
+
+  // A new password, after the admin confirms the old one stops at once.
+  await main.getByRole("button", { name: "Rotate password" }).click();
+  await expect(dialog.getByText(/The old password stops working at once/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Rotate password" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(download).toBeEnabled({ timeout: 3 * 60_000 });
+  const rotated = testInfo.outputPath("rotated.properties");
+  const downloadingAgain = page.waitForEvent("download");
+  await download.click();
+  await (await downloadingAgain).saveAs(rotated);
+  const password = (file: string) => /password="([^"]+)"/.exec(readFileSync(file, "utf8"))?.[1];
+  expect(password(rotated)).toBeTruthy();
+  expect(password(rotated)).not.toBe(password(sourceProperties));
+
+  // A long name and many topics, on the list and the page, wide and narrow,
+  // light and dark.
+  for (const topic of many) {
+    createTopic(adminProperties, topic);
+  }
+  const admin = await signedIn(browser, fixtures.users.adminA);
+  const created = await callAPI(request, "POST", "/api/customer/sources", admin, {
+    kind: "custom",
+    name: wide,
+    topics: many,
+  });
+  await admin.close();
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  await page.goto("/e/production/sources");
+  await expect(main.getByRole("link", { name: wide })).toBeVisible();
+  await expect(main.getByRole("row").filter({ hasText: name }).getByText("Custom")).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await shot("sources, 1280 px");
+  await page.goto(`/e/production/sources/${wide}`);
+  await expect(main.getByRole("list", { name: "Topics" }).getByRole("listitem")).toHaveCount(
+    many.length,
+  );
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot("long source, 390 px, light");
+  // Dark mode, from the help menu, which the sidebar has at this width.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await darkMode(page);
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await shot("long source, 1280 px, dark");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot("long source, 390 px, dark");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await darkMode(page);
+
+  // The topics show every source that writes them, and no source's topic
+  // is deleted.
+  await page.goto(`/e/production/topics/${orders}`);
+  await expect(main.getByRole("link", { name: `Source ${name}` })).toBeVisible();
+
+  // Deleting takes the source's name; its user goes, its topics stay.
+  await page.goto(`/e/production/sources/${name}`);
+  await main.getByRole("button", { name: "Delete source" }).click();
+  await expect(
+    dialog.getByText(`Its user source-${name} goes at once`, { exact: false }),
+  ).toBeVisible();
+  await dialog.getByLabel(/^Type/).fill(name);
+  await dialog.getByRole("button", { name: "Delete source" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(main.getByRole("heading", { name: `There is no source ${name}` })).toBeVisible({
+    timeout: 3 * 60_000,
+  });
+  expect(kafka(a.id, adminProperties, "kafka-topics.sh", [...connect(a.id), "--list"])).toContain(
+    orders,
+  );
+});

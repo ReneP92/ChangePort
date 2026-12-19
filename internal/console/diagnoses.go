@@ -179,7 +179,7 @@ func (s *Server) snapshot(ctx context.Context, customerID string) (diagnosis.Sna
 	snapshot := buildSnapshot(settings, described, values, changes)
 	snapshot.Window = window
 	for i := range snapshot.Topics {
-		_, snapshot.Topics[i].Source = sources[snapshot.Topics[i].Name]
+		snapshot.Topics[i].Source = postgresSourceOf(sources[snapshot.Topics[i].Name]) != ""
 	}
 	s.addTransactions(ctx, customerID, &snapshot, now)
 	return snapshot, nil

@@ -4,7 +4,7 @@ import {
   errorText,
   ApiError,
   type SchemaChangeRef,
-  type Source,
+  type PostgresSource,
   type SourceOptions,
 } from "@/api/client";
 import {
@@ -37,9 +37,14 @@ import { PasswordDialog } from "@/pages/sources/PasswordDialog";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
 import { RemoveTablesDialog } from "@/pages/sources/RemoveTablesDialog";
 import { CodeBlock } from "@/components/CodeBlock";
+import { CustomSourceView } from "@/pages/sources/CustomSourcePage";
+import { detailsGrid } from "@/pages/sources/layout";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 
-/** One Postgres source: its tables' progress, its slot, and for admins its changes. */
+/**
+ * One source: a Postgres one's tables' progress, its slot, and for admins its
+ * changes; or a custom one's page.
+ */
 export function SourcePage() {
   return <CustomerArea>{(_, admin) => <SourceDetails admin={admin} />}</CustomerArea>;
 }
@@ -70,6 +75,9 @@ function SourceDetails({ admin }: { admin: boolean }) {
     );
   }
   const s = source.data;
+  if (s.kind === "custom") {
+    return <CustomSourceView source={s} admin={admin} crumbs={crumbs} />;
+  }
   const deleting = s.deleting ?? false;
   return (
     <Page
@@ -93,7 +101,7 @@ function SourceDetails({ admin }: { admin: boolean }) {
 }
 
 /** What the source is doing, or waits for, in words. */
-export function StatusNote({ source }: { source: Source }) {
+export function StatusNote({ source }: { source: PostgresSource }) {
   const failed = source.phase === "Failed";
   const paused = source.state === "Stopped" && !source.deleting;
   return (
@@ -113,7 +121,7 @@ export function StatusNote({ source }: { source: Source }) {
   );
 }
 
-function DeletingCard({ source, admin }: { source: Source; admin: boolean }) {
+function DeletingCard({ source, admin }: { source: PostgresSource; admin: boolean }) {
   const confirm = useConfirmSlotDropped(source.name);
   return (
     <Card>
@@ -159,7 +167,7 @@ function TablesCard({
   options,
   admin,
 }: {
-  source: Source;
+  source: PostgresSource;
   options: SourceOptions;
   admin: boolean;
 }) {
@@ -233,7 +241,7 @@ function TableSchemaChanges({
   admin,
 }: {
   source: string;
-  table: Source["tables"][number];
+  table: PostgresSource["tables"][number];
   readers: { group: string; href: string }[] | undefined;
   readersError: string | undefined;
   admin: boolean;
@@ -271,7 +279,7 @@ export function SchemaChangeNotices({
   acknowledging = false,
   error,
 }: {
-  table: Source["tables"][number];
+  table: PostgresSource["tables"][number];
   /** The groups that read the table's topic, or undefined while loading. */
   readers: { group: string; href: string }[] | undefined;
   /** Why the groups could not be listed. */
@@ -372,7 +380,7 @@ export function SchemaChangeNotices({
 }
 
 /** How far copying a table's existing rows is. */
-export function SnapshotState({ table }: { table: Source["tables"][number] }) {
+export function SnapshotState({ table }: { table: PostgresSource["tables"][number] }) {
   const copied = table.rowsCopied ?? 0;
   const estimated = table.rowsEstimated ?? 0;
   let state: ReactNode;
@@ -440,7 +448,7 @@ const walStatuses: Record<string, string> = {
   lost: "Lost: the database removed WAL the slot needed",
 };
 
-function SlotCard({ source }: { source: Source }) {
+function SlotCard({ source }: { source: PostgresSource }) {
   const slot = source.slot;
   return (
     <Card>
@@ -495,15 +503,12 @@ function SlotCard({ source }: { source: Source }) {
   );
 }
 
-const detailsGrid =
-  "grid grid-cols-1 gap-y-1 sm:grid-cols-[max-content_1fr] sm:gap-x-6 sm:gap-y-2 [&>dd]:min-w-0 [&>dd]:break-words max-sm:[&>dd]:mb-2";
-
 function DetailsCard({
   source,
   options,
   admin,
 }: {
-  source: Source;
+  source: PostgresSource;
   options: SourceOptions;
   admin: boolean;
 }) {
@@ -587,7 +592,7 @@ function DetailsCard({
   );
 }
 
-function ManageCard({ source, options }: { source: Source; options: SourceOptions }) {
+function ManageCard({ source, options }: { source: PostgresSource; options: SourceOptions }) {
   const change = useChangeSource(source.name);
   const paused = source.state === "Stopped";
   const provider = options.providers.find((p) => p.id === source.provider);

@@ -18,6 +18,7 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/console/api"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 	"github.com/ReneP92/changeport/internal/topics"
 )
 
@@ -36,15 +37,137 @@ type fakeSources struct {
 	// acknowledgeConflicts fail that many acknowledgements, as if the
 	// source controller changed the source meanwhile.
 	acknowledgeConflicts int
+	// onCreate runs as a source is created, as another admin's request may
+	// meanwhile.
+	onCreate func()
 }
 
 // fakeCustomSources keeps custom sources in memory, by customer.
 type fakeCustomSources struct {
 	sources map[string][]v1alpha1.CustomSource
+	// changed makes the next update fail, as if the source changed
+	// meanwhile.
+	changed bool
+	// deleted records the sources deleted, as customer/source.
+	deleted []string
+	// onCreate runs as a source is created, as another admin's request may
+	// meanwhile.
+	onCreate func()
+}
+
+func (f *fakeCustomSources) index(customerID, name string) int {
+	return slices.IndexFunc(f.sources[customerID], func(s v1alpha1.CustomSource) bool { return s.Name == name })
 }
 
 func (f *fakeCustomSources) List(_ context.Context, customerID string) ([]v1alpha1.CustomSource, error) {
-	return slices.Clone(f.sources[customerID]), nil
+	var list []v1alpha1.CustomSource
+	for _, s := range f.sources[customerID] {
+		list = append(list, *s.DeepCopy())
+	}
+	return list, nil
+}
+
+func (f *fakeCustomSources) Get(_ context.Context, customerID, name string) (*v1alpha1.CustomSource, error) {
+	if i := f.index(customerID, name); i >= 0 {
+		return f.sources[customerID][i].DeepCopy(), nil
+	}
+	return nil, nil
+}
+
+func (f *fakeCustomSources) Create(_ context.Context, customerID string, source *v1alpha1.CustomSource) error {
+	if f.index(customerID, source.Name) >= 0 {
+		return ErrSourceExists
+	}
+	if f.onCreate != nil {
+		f.onCreate()
+	}
+	source.Namespace = "customer-" + customerID
+	source.UID = types.UID("uid-" + source.Name)
+	source.Generation = 1
+	source.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	f.sources[customerID] = append(f.sources[customerID], *source.DeepCopy())
+	return nil
+}
+
+func (f *fakeCustomSources) Update(_ context.Context, source *v1alpha1.CustomSource) error {
+	if f.changed {
+		f.changed = false
+		return ErrSourceChanged
+	}
+	customerID := strings.TrimPrefix(source.Namespace, "customer-")
+	i := f.index(customerID, source.Name)
+	if i < 0 {
+		return errors.New("no such source")
+	}
+	f.sources[customerID][i] = *source.DeepCopy()
+	return nil
+}
+
+func (f *fakeCustomSources) RotatePassword(_ context.Context, source *v1alpha1.CustomSource, at time.Time) error {
+	i := f.index(strings.TrimPrefix(source.Namespace, "customer-"), source.Name)
+	if i < 0 {
+		return errors.New("no such source")
+	}
+	stored := &f.sources[strings.TrimPrefix(source.Namespace, "customer-")][i]
+	if stored.Annotations == nil {
+		stored.Annotations = map[string]string{}
+	}
+	stored.Annotations[v1alpha1.RotatePasswordAnnotation] = at.UTC().Format(time.RFC3339)
+	source.Annotations = stored.Annotations
+	return nil
+}
+
+func (f *fakeCustomSources) Delete(_ context.Context, source *v1alpha1.CustomSource) error {
+	f.deleted = append(f.deleted, strings.TrimPrefix(source.Namespace, "customer-")+"/"+source.Name)
+	return nil
+}
+
+// addShop puts custom source shop-app in acme, which writes the topics, with
+// its user's password made, and the topics joined.
+func (f *fakeCustomSources) addShop(topics ...string) *v1alpha1.CustomSource {
+	source := v1alpha1.CustomSource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "shop-app", Namespace: "customer-acme", UID: types.UID("uid-shop-app"), Generation: 1,
+			CreationTimestamp: metav1.NewTime(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)),
+		},
+		Spec: v1alpha1.CustomSourceSpec{ID: "p4m7x1", Topics: topics},
+		Status: v1alpha1.CustomSourceStatus{
+			ObservedGeneration: 1, Phase: v1alpha1.CustomSourceReady, User: "source-shop-app",
+			Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: v1alpha1.CustomSourceReasonReady, Message: "Writes 1 topic as user source-shop-app."}},
+		},
+	}
+	for _, topic := range topics {
+		source.Status.Topics = append(source.Status.Topics, v1alpha1.CustomSourceTopic{Name: topic, JoinedAt: []v1alpha1.PartitionOffset{{Partition: 0, Offset: 0}}})
+	}
+	f.sources["acme"] = append(f.sources["acme"], source)
+	return &f.sources["acme"][len(f.sources["acme"])-1]
+}
+
+// fakeSubjects is a schema registry's subjects, for the rules of custom
+// sources' topics.
+type fakeSubjects struct {
+	versions map[string][]schemaregistry.RegisteredSchema
+	// down makes every call fail.
+	down bool
+}
+
+func (f *fakeSubjects) Subjects(context.Context, string) ([]string, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
+	var subjects []string
+	for subject := range f.versions {
+		subjects = append(subjects, subject)
+	}
+	slices.Sort(subjects)
+	return subjects, nil
+}
+
+func (f *fakeSubjects) Schemas(_ context.Context, _ string, subject string) ([]schemaregistry.RegisteredSchema, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
+	return f.versions[subject], nil
 }
 
 func newFakeSources() *fakeSources {
@@ -73,6 +196,9 @@ func (f *fakeSources) Get(_ context.Context, customerID, name string) (*v1alpha1
 func (f *fakeSources) Create(_ context.Context, customerID string, source *v1alpha1.PostgresSource, password string) error {
 	if f.index(customerID, source.Name) >= 0 {
 		return ErrSourceExists
+	}
+	if f.onCreate != nil {
+		f.onCreate()
 	}
 	source.Namespace = "customer-" + customerID
 	source.UID = types.UID("uid-" + source.Name)
@@ -214,7 +340,7 @@ func (d *fakeDatabases) ListTables(context.Context, cdc.Connection) ([]cdc.Table
 
 const (
 	connection = `{"host":" db.example.com ","port":5432,"database":"shop","tlsMode":"verify-full","password":"Old-p4ssword"}`
-	newSource  = `{"name":"shop","id":"k3x9q2","provider":"generic","connection":` + connection +
+	newSource  = `{"kind":"postgres","name":"shop","id":"k3x9q2","provider":"generic","connection":` + connection +
 		`,"tables":[{"schema":"public","name":"orders"},{"schema":"public","name":"customers"}],"retentionMs":604800000}`
 )
 
@@ -225,6 +351,33 @@ func role(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return names.Role
+}
+
+// postgresSource decodes a source of the API as a Postgres one.
+func postgresSource(t *testing.T, body string) api.PostgresSource {
+	t.Helper()
+	var source api.Source
+	if err := json.Unmarshal([]byte(body), &source); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if kind, err := source.Discriminator(); err != nil || kind != string(api.SourceKindPostgres) {
+		t.Fatalf("source %s is not a Postgres one: %v", body, err)
+	}
+	postgres, err := source.AsPostgresSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return postgres
+}
+
+// mustJSON encodes a value as JSON.
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func decode[T any](t *testing.T, body string) T {
@@ -288,7 +441,8 @@ func TestSourceOptions(t *testing.T) {
 	if options.RegistryURL == nil || *options.RegistryURL != "https://registry.acme.kafka.changeport.test" {
 		t.Errorf("registry URL %v, want the gateway's next to the bootstrap address", options.RegistryURL)
 	}
-	if len(options.Providers) != len(cdc.Providers) || options.MaxTables != cdc.MaxTables || options.DefaultRetentionMs != 604800000 {
+	if len(options.Providers) != len(cdc.Providers) || options.MaxTables != cdc.MaxTables || options.DefaultRetentionMs != 604800000 ||
+		options.MaxCustomTopics != v1alpha1.MaxCustomSourceTopics {
 		t.Errorf("options %+v", options)
 	}
 	neon := slices.IndexFunc(options.Providers, func(p api.ProviderOption) bool { return p.Id == api.Neon })
@@ -412,8 +566,8 @@ func TestAdminsCreateSourcesThatPassTheChecks(t *testing.T) {
 	if status != 201 {
 		t.Fatalf("creating a source = %d %s", status, body)
 	}
-	created := decode[api.Source](t, body)
-	if created.Name != "shop" || created.Role != role(t, "shop") || created.Host != "db.example.com" || created.State != api.SourceStateRunning ||
+	created := postgresSource(t, body)
+	if created.Name != "shop" || created.Role != role(t, "shop") || created.Host != "db.example.com" || created.State != api.PostgresSourceStateRunning ||
 		created.Phase != v1alpha1.PhasePending || len(created.Tables) != 2 || created.Tables[1].Topic != "shop.public.customers" ||
 		created.Tables[1].Snapshot != api.SourceTableStatusSnapshot(v1alpha1.SnapshotPending) {
 		t.Errorf("created %+v", created)
@@ -532,7 +686,7 @@ func TestReadingASourcesStatus(t *testing.T) {
 	}
 	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
 	_, body, _ := get(t, f.handler, "/api/customer/sources/app", member)
-	got := decode[api.Source](t, body)
+	got := postgresSource(t, body)
 	if !got.Ready || got.Phase != v1alpha1.PhaseSnapshotting || got.Reason != "Snapshotting" || got.Slot == nil || got.Slot.RetainedWALBytes != 4096 ||
 		got.Slot.WalStatus == nil || got.DropSlotSQL != nil {
 		t.Errorf("source %s", body)
@@ -553,8 +707,12 @@ func TestReadingASourcesStatus(t *testing.T) {
 	}
 	_, body, _ = get(t, f.handler, "/api/customer/sources", member)
 	list := decode[api.SourceList](t, body).Sources
-	if len(list) != 1 || list[0].Deleting == nil || !*list[0].Deleting || list[0].DropSlotSQL == nil ||
-		!strings.Contains(*list[0].DropSlotSQL, "slot_name = 'changeport_app_k3x9q2'") {
+	var deleting api.PostgresSource
+	if len(list) == 1 {
+		deleting = postgresSource(t, mustJSON(t, list[0]))
+	}
+	if len(list) != 1 || deleting.Deleting == nil || !*deleting.Deleting || deleting.DropSlotSQL == nil ||
+		!strings.Contains(*deleting.DropSlotSQL, "slot_name = 'changeport_app_k3x9q2'") {
 		t.Errorf("sources %s", body)
 	}
 
@@ -580,7 +738,7 @@ func TestAdminsChangeSources(t *testing.T) {
 	if len(spec.Tables) != 2 || spec.RetentionMs != 86400000 || spec.State != v1alpha1.StateStopped || spec.ID != "k3x9q2" {
 		t.Errorf("changed to %+v", spec)
 	}
-	if !strings.Contains(f.log.String(), `"msg":"source changed","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","source":"app","tables":2,"retention_ms":86400000,"state":"Stopped"`) {
+	if !strings.Contains(f.log.String(), `"msg":"source changed","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","source":"app","kind":"postgres","tables":2,"retention_ms":86400000,"state":"Stopped"`) {
 		t.Errorf("no audit line for the change in %s", f.log.String())
 	}
 
@@ -635,7 +793,7 @@ func TestDeletingASourceTakesItsName(t *testing.T) {
 	if strings.Join(f.sources.deleted, ",") != "acme/app" {
 		t.Errorf("deleted %v", f.sources.deleted)
 	}
-	if !strings.Contains(f.log.String(), `"msg":"source deleted","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","source":"app"`) {
+	if !strings.Contains(f.log.String(), `"msg":"source deleted","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","source":"app","kind":"postgres"`) {
 		t.Errorf("no audit line for the deletion in %s", f.log.String())
 	}
 }
@@ -741,10 +899,10 @@ func TestSourcesTopicsStayTheirs(t *testing.T) {
 	var names []string
 	for _, topic := range list {
 		names = append(names, topic.Name)
-		if topic.Name == "app.public.orders" && (topic.Source == nil || *topic.Source != "app") {
+		if topic.Name == "app.public.orders" && (len(topic.Sources) != 1 || topic.Sources[0] != (api.TopicSource{Name: "app", Kind: api.SourceKindPostgres})) {
 			t.Errorf("topic %+v, want it marked as source app's", topic)
 		}
-		if topic.Name == "acme-orders" && topic.Source != nil {
+		if topic.Name == "acme-orders" && len(topic.Sources) != 0 {
 			t.Errorf("topic %+v, want no source", topic)
 		}
 	}
@@ -860,7 +1018,7 @@ func TestAdminsAcknowledgeSchemaChanges(t *testing.T) {
 	}
 
 	_, body, _ := get(t, f.handler, "/api/customer/sources/app", member)
-	tables := decode[api.Source](t, body).Tables
+	tables := postgresSource(t, body).Tables
 	if len(tables) != 2 || len(*tables[0].SchemaChanges) != 3 || (*tables[0].SchemaChanges)[1].Severity != api.Dangerous ||
 		(*tables[0].SchemaChanges)[1].Part != api.SchemaChangeNoticePartKey || tables[1].SchemaChanges == nil || len(*tables[1].SchemaChanges) != 0 {
 		t.Fatalf("the source's tables = %s", body)
@@ -877,7 +1035,7 @@ func TestAdminsAcknowledgeSchemaChanges(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("acknowledging = %d %s", status, body)
 	}
-	if left := *decode[api.Source](t, body).Tables[0].SchemaChanges; len(left) != 1 || left[0].Version != 3 {
+	if left := *postgresSource(t, body).Tables[0].SchemaChanges; len(left) != 1 || left[0].Version != 3 {
 		t.Errorf("left to acknowledge: %+v, want only version 3", left)
 	}
 	if got, want := pending(), []string{"public.orders Value 2 by user_3", "public.orders Key 2 by user_3"}; !slices.Equal(got, want) {
@@ -888,7 +1046,7 @@ func TestAdminsAcknowledgeSchemaChanges(t *testing.T) {
 	}
 	// Until the source controller takes them, the source shows them
 	// acknowledged.
-	if _, body, _ := get(t, f.handler, "/api/customer/sources/app", member); len(*decode[api.Source](t, body).Tables[0].SchemaChanges) != 1 {
+	if _, body, _ := get(t, f.handler, "/api/customer/sources/app", member); len(*postgresSource(t, body).Tables[0].SchemaChanges) != 1 {
 		t.Errorf("the source shows %s, want version 3 alone", body)
 	}
 

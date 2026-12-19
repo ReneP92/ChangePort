@@ -92,7 +92,7 @@ func (s *Server) GetTopology(ctx context.Context, _ api.GetTopologyRequestObject
 	if err != nil {
 		return nil, err
 	}
-	topology := buildTopology(settings, groups, sources, values)
+	topology := buildTopology(settings, groups, postgresTopics(sources), values)
 	topology.Pipelines = buildPipelines(pipelineInputs{
 		sources: sourceList, destinations: destinations, thresholds: thresholds, values: values, merged: merged, now: now,
 	})

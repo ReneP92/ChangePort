@@ -2,7 +2,6 @@ import { Link, useParams } from "react-router";
 import { useAlerts, useConsumerGroups, useTopics } from "@/api/queries";
 import { Notice } from "@/components/Notice";
 import { Page } from "@/components/Page";
-import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardAction,
@@ -22,6 +21,7 @@ import { ThroughputCard } from "@/pages/overview/ThroughputCard";
 import { EditTopicDialog } from "@/pages/topics/EditTopicDialog";
 import { ProducersCard } from "@/pages/topics/ProducersCard";
 import { TailCard } from "@/pages/topics/TailCard";
+import { SourceBadges } from "@/pages/sources/SourceBadges";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 
 /**
@@ -57,6 +57,7 @@ function Topic({ name, admin }: { name: string; admin: boolean }) {
     );
   }
   const topicAlerts = alerts.data?.filter((alert) => alert.topic === name) ?? [];
+  const postgresSource = topic.sources.find((source) => source.kind === "postgres")?.name;
   const settings: [string, string][] = [
     ["Partitions", String(topic.partitions)],
     [
@@ -81,11 +82,7 @@ function Topic({ name, admin }: { name: string; admin: boolean }) {
         <>
           <AlertBadge alerts={alertsAbout(alerts.data, { topic: name })} />
           <HealthBadge health={topic.health} />
-          {topic.source && (
-            <Badge variant="outline" asChild>
-              <Link to={envPath(`/sources/${topic.source}`)}>Source {topic.source}</Link>
-            </Badge>
-          )}
+          <SourceBadges sources={topic.sources} />
         </>
       }
     >
@@ -103,9 +100,9 @@ function Topic({ name, admin }: { name: string; admin: boolean }) {
           <CardTitle>
             <h2>Settings</h2>
           </CardTitle>
-          {/* A source's topics keep the settings their source gives them. */}
-          {topic.source ? (
-            <CardDescription>Postgres source {topic.source} keeps its settings.</CardDescription>
+          {/* A Postgres source's topics keep the settings their source gives them. */}
+          {postgresSource ? (
+            <CardDescription>Postgres source {postgresSource} keeps its settings.</CardDescription>
           ) : (
             admin && (
               <CardAction>
