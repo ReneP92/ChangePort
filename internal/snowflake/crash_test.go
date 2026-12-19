@@ -14,7 +14,7 @@ import (
 	sf "github.com/snowflakedb/gosnowflake"
 )
 
-// The spike of a sink that dies mid-batch (#219, docs/snowflake.md): the test
+// The spike of a sink that dies mid-batch (CHA-89, docs/snowflake.md): the test
 // runs this binary again as a sink, kills it at the worst moment with
 // SIGKILL, and looks at what the warehouse holds and whether the dead sink's
 // transaction still holds its locks.

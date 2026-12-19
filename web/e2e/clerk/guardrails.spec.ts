@@ -11,7 +11,7 @@ import {
   stopKafkaTools,
 } from "./helpers";
 
-// The guardrails of #177 on customer A's cluster: changing a topic says what
+// The guardrails of CHA-78 on customer A's cluster: changing a topic says what
 // it does to its consumers first (docs/console.md), and the diagnoses find
 // partitions added and messages too large for their topic
 // (docs/diagnosis.md).

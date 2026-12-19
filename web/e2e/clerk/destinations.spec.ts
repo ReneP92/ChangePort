@@ -15,12 +15,12 @@ import {
 } from "./helpers";
 
 // A Snowflake destination of customer A, added, watched, changed and
-// deleted from the console's pages (#227), into the Snowflake test account
+// deleted from the console's pages (CHA-97), into the Snowflake test account
 // (README.md, Snowflake): the source streams from the Postgres on kind that
 // stands in for a customer's database, the setup and cleanup SQL the pages
 // show run as the account's admin would, and the destination's tables land.
 // A table is resynced from its row's menu while the source keeps writing to
-// it (#229).
+// it (CHA-99).
 
 type Source = components["schemas"]["Source"];
 
@@ -279,7 +279,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   }
   await member.context().close();
 
-  // The overview's data flow shows each table as a pipeline (#231): in
+  // The overview's data flow shows each table as a pipeline (CHA-101): in
   // words first, how far behind it is, and on the map from the source table
   // through its topic to its warehouse table, read across; its status link
   // leads to the table's row on the destination's page.

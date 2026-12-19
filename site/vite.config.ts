@@ -10,7 +10,7 @@ import { renderLatest, renderStreams } from "./scripts/streams.ts";
 // The landing site at the domain's root (docs/site.md): plain HTML pages
 // with Tailwind's CSS, one small script and no cookies. The console's address,
 // where the call to action leads, and the site's own, for its canonical
-// links, come from the environment; the publishing workflow (#138) sets
+// links, come from the environment; the publishing workflow (CHA-71) sets
 // them for the domain.
 const consoleURL = (process.env.CHANGEPORT_CONSOLE_URL ?? "http://localhost:8088").replace(
   /\/$/,

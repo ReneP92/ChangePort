@@ -9,7 +9,7 @@ source half writes each table's changes into a topic, and the destination
 reads those topics.
 
 It is tracked in the
-[Snowflake destination milestone](https://github.com/ReneP92/changeport/milestone/12),
+[Snowflake destination milestone](https://linear.app/personal-rp501/project/changeport-a238aca671f4),
 pulled forward from Phase 9 for the first CDC pair, Postgres to Snowflake.
 This document is the design; the decisions behind it are in
 [PROJECT_PLAN.md](PROJECT_PLAN.md).
@@ -392,7 +392,7 @@ another.
 
 A resync copies a table anew from the source and replaces its warehouse
 table's rows with the copy, once the copy has caught up, so that the table
-ends equal to the source's rows (#229). It puts right what stops a table:
+ends equal to the source's rows (CHA-99). It puts right what stops a table:
 a change the warehouse table cannot follow, changes the topic's retention
 dropped, a topic made again, deletes missed while the source did not sync
 the table, and rows the customer changed by hand.
@@ -621,7 +621,7 @@ types alone are the same. Where Snowflake cannot hold a value exactly:
 Producers of the customer's own write Avro's own types, without Debezium's
 semantic types (custom sources, designed in #286). A schema of Debezium's
 (`io.debezium.*`) keeps the mapping above, and one it does not know stops
-the table; any other lands by its Avro type and logical type (#282),
+the table; any other lands by its Avro type and logical type (CHA-111),
 Kafka Connect's (`org.apache.kafka.connect.data.*`) included, as a producer
 the customer runs on Kafka Connect writes them. `TestPlainAvroTypesMapExactly` and
 `TestPlainAvroTypesLandExactly` write each type as the sink reads it, the
@@ -676,7 +676,7 @@ estimates from the tables' count before the destination starts, and from
 the warehouse's seconds each catch-up took afterwards, which the sink
 reports. The first copy of each table, and a resync, cost the time they
 take once. Tables much larger than ten million rows were not measured; the
-MERGE's time grows with the micro-partitions it reads, and #223 measures
+MERGE's time grows with the micro-partitions it reads, and CHA-93 measures
 them. The console shows this when the pace is chosen, and the default is
 every 15 minutes. A warehouse the customer runs for other work anyway costs only the
 seconds of each batch. Snowflake's serverless loading (Snowpipe Streaming)
@@ -764,7 +764,7 @@ change is in the audit log.
 
 ## The console's checks
 
-Each with a plain-language reason when it fails (#221):
+Each with a plain-language reason when it fails (CHA-91):
 
 - **Reachable:** an account answers to the identifier.
 - **Network policy:** the user's network policy lets Changeport's address
@@ -819,7 +819,7 @@ guardrails' to refuse, as the destination's resource knows the others.
 
 ## What the spike proved
 
-Against the Snowflake test account (#220), with the tests in
+Against the Snowflake test account (CHA-90), with the tests in
 `internal/snowflake`:
 
 - **Key-pair sign-in works** for a service user with no password, with
@@ -855,7 +855,7 @@ Against the Snowflake test account (#220), with the tests in
   for the newest 1%'s keys, as an application's updates mostly are, and 0.8
   to 1.7 seconds for new rows.
 
-- **Every column type decodes,** in a spike on kind (to become #221's
+- **Every column type decodes,** in a spike on kind (to become CHA-91's
   type mapping test): a table with a column of each type, read
   `read_committed` from its topic and decoded with `internal/tail`'s registry
   client, through a snapshot, an update, a delete and an insert. It found
@@ -938,16 +938,16 @@ suite.
 
 Each step is an issue in the milestone and a pull request with its tests:
 
-1. [#219](https://github.com/ReneP92/changeport/issues/219): this design, and a spike of the parts no one has run yet
-2. [#220](https://github.com/ReneP92/changeport/issues/220): the Snowflake test account
-3. [#221](https://github.com/ReneP92/changeport/issues/221): naming, setup SQL, the type mapping and checks (`internal/snowflake`)
-4. [#222](https://github.com/ReneP92/changeport/issues/222): the `SnowflakeDestination` resource
-5. [#223](https://github.com/ReneP92/changeport/issues/223): the sink engine, merging each table exactly once
-6. [#224](https://github.com/ReneP92/changeport/issues/224): creating and changing warehouse tables as sources change
-7. [#225](https://github.com/ReneP92/changeport/issues/225): the sink's runtime from the template
-8. [#226](https://github.com/ReneP92/changeport/issues/226): the console's API
-9. [#227](https://github.com/ReneP92/changeport/issues/227): the console's pages and the customer docs
-10. [#228](https://github.com/ReneP92/changeport/issues/228): monitoring, alerts and the runbook
-11. [#229](https://github.com/ReneP92/changeport/issues/229): resyncing a table, which starting a table uses too
-12. [#230](https://github.com/ReneP92/changeport/issues/230): exactly-once results proven end to end, through failures
-13. [#231](https://github.com/ReneP92/changeport/issues/231): the pipeline from source table to warehouse table on the topology map
+1. [CHA-89](https://linear.app/personal-rp501/issue/CHA-89): this design, and a spike of the parts no one has run yet
+2. [CHA-90](https://linear.app/personal-rp501/issue/CHA-90): the Snowflake test account
+3. [CHA-91](https://linear.app/personal-rp501/issue/CHA-91): naming, setup SQL, the type mapping and checks (`internal/snowflake`)
+4. [CHA-92](https://linear.app/personal-rp501/issue/CHA-92): the `SnowflakeDestination` resource
+5. [CHA-93](https://linear.app/personal-rp501/issue/CHA-93): the sink engine, merging each table exactly once
+6. [CHA-94](https://linear.app/personal-rp501/issue/CHA-94): creating and changing warehouse tables as sources change
+7. [CHA-95](https://linear.app/personal-rp501/issue/CHA-95): the sink's runtime from the template
+8. [CHA-96](https://linear.app/personal-rp501/issue/CHA-96): the console's API
+9. [CHA-97](https://linear.app/personal-rp501/issue/CHA-97): the console's pages and the customer docs
+10. [CHA-98](https://linear.app/personal-rp501/issue/CHA-98): monitoring, alerts and the runbook
+11. [CHA-99](https://linear.app/personal-rp501/issue/CHA-99): resyncing a table, which starting a table uses too
+12. [CHA-100](https://linear.app/personal-rp501/issue/CHA-100): exactly-once results proven end to end, through failures
+13. [CHA-101](https://linear.app/personal-rp501/issue/CHA-101): the pipeline from source table to warehouse table on the topology map

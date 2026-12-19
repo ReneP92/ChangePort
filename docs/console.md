@@ -138,7 +138,7 @@ their groups by the groups' members, as Kafka lists them, and each member
 counts, even when several share a client ID. On a phone the map scrolls
 sideways within its card.
 
-A customer with Postgres sources sees each table as a pipeline (#231). On
+A customer with Postgres sources sees each table as a pipeline (CHA-101). On
 the map, the table writes its topic from the left, below the producers, and
 the warehouse tables of the Snowflake destinations that deliver it read it
 on the right, below the groups, so that a pipeline reads across. Above the

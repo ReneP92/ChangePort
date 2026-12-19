@@ -11,7 +11,7 @@ import (
 	sf "github.com/snowflakedb/gosnowflake"
 )
 
-// The spike of how a batch lands (#219, docs/snowflake.md): a batch of a
+// The spike of how a batch lands (CHA-89, docs/snowflake.md): a batch of a
 // table's changes goes into a temporary table, then one request MERGEs it
 // into the warehouse table, keeping the latest change per key, and records
 // the offsets it consumed, in one transaction.
