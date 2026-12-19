@@ -8,7 +8,7 @@ warehouse is the destination half, starting with Snowflake
 ([snowflake.md](snowflake.md)).
 
 It is tracked in the
-[Postgres CDC source milestone](https://github.com/ReneP92/changeport/milestone/11),
+[Postgres CDC source milestone](https://linear.app/personal-rp501/project/changeport-a238aca671f4),
 pulled forward from Phase 7. This document is the design; the decisions behind
 it are in [PROJECT_PLAN.md](PROJECT_PLAN.md).
 
@@ -409,7 +409,7 @@ transaction open there, as `kafka-transactions.sh find-hanging` does.
     that it serves the path they decided on: a `;`, which Apicurio would
     take as the start of parameters and drop, stays part of a subject.
     Apicurio refuses dot and empty segments too, but the rules don't rest on
-    it (#275). Only the API's methods are served, by their exact names, as
+    it (CHA-104). Only the API's methods are served, by their exact names, as
     Apicurio takes `post` for POST: any other answers 405.
   - TLS uses the cluster's wildcard certificate, which it reloads when
     cert-manager renews it. It has its own load balancer, which keeps
@@ -472,7 +472,7 @@ transaction open there, as `kafka-transactions.sh find-hanging` does.
 When a customer changes a table with `ALTER TABLE`, Debezium registers new
 versions of the table's schemas with the first row change after it, as DDL
 isn't replicated. Changeport warns about changes that hurt consumers rather
-than blocking them (#262).
+than blocking them (CHA-103).
 
 - **Subjects:** each table has three.
   - `<topic>-value` is the envelope. Through registry references, it refers
@@ -517,7 +517,7 @@ than blocking them (#262).
   - **Debezium's own records:** a version that only changes them refers to
     the same row record, which compares unchanged, so it records nothing.
     They change only when Debezium is upgraded, which is checked before
-    release instead (#261).
+    release instead (CHA-102).
   - **Status:** each table's `schemaVersions` are the versions it last
     classified, and its `schemaChanges` ten of caution and above, each with
     its part (value or key), its version, its message and its columns'
@@ -846,7 +846,7 @@ in the audit log.
 
 ## What the spike proved
 
-Before anything was built on them, a spike on kind (#101) ran each untried part
+Before anything was built on them, a spike on kind (CHA-54) ran each untried part
 of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
 
 - **Read-only incremental snapshots work.** A role with only `REPLICATION`
@@ -885,7 +885,7 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
   policy blocked a connection that worked without it.
   - On EKS Auto Mode, enforcement has to be turned on (VPC CNI's network
     policy agent).
-  - That is checked when the dev environment comes up (#28, #29).
+  - That is checked when the dev environment comes up (CHA-24, CHA-25).
 
 ## Testing
 
@@ -998,14 +998,14 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
 
 Each step is an issue in the milestone and a pull request with its tests:
 
-1. [#101](https://github.com/ReneP92/changeport/issues/101): the Kafka Connect image, and a spike of the parts no one has run yet
-2. [#102](https://github.com/ReneP92/changeport/issues/102): Postgres with logical replication on kind
-3. [#103](https://github.com/ReneP92/changeport/issues/103): naming, setup SQL and checks (`internal/cdc`)
-4. [#104](https://github.com/ReneP92/changeport/issues/104): the `PostgresSource` resource
-5. [#105](https://github.com/ReneP92/changeport/issues/105): the CDC runtime from the template
-6. [#106](https://github.com/ReneP92/changeport/issues/106): streaming changes into topics
-7. [#107](https://github.com/ReneP92/changeport/issues/107): snapshots, and adding and removing tables
-8. [#108](https://github.com/ReneP92/changeport/issues/108): the registry gateway
-9. [#109](https://github.com/ReneP92/changeport/issues/109): the console's API
-10. [#110](https://github.com/ReneP92/changeport/issues/110): the console's pages
-11. [#111](https://github.com/ReneP92/changeport/issues/111): monitoring and the runbook
+1. [CHA-54](https://linear.app/personal-rp501/issue/CHA-54): the Kafka Connect image, and a spike of the parts no one has run yet
+2. [CHA-55](https://linear.app/personal-rp501/issue/CHA-55): Postgres with logical replication on kind
+3. [CHA-56](https://linear.app/personal-rp501/issue/CHA-56): naming, setup SQL and checks (`internal/cdc`)
+4. [CHA-57](https://linear.app/personal-rp501/issue/CHA-57): the `PostgresSource` resource
+5. [CHA-58](https://linear.app/personal-rp501/issue/CHA-58): the CDC runtime from the template
+6. [CHA-59](https://linear.app/personal-rp501/issue/CHA-59): streaming changes into topics
+7. [CHA-60](https://linear.app/personal-rp501/issue/CHA-60): snapshots, and adding and removing tables
+8. [CHA-61](https://linear.app/personal-rp501/issue/CHA-61): the registry gateway
+9. [CHA-62](https://linear.app/personal-rp501/issue/CHA-62): the console's API
+10. [CHA-63](https://linear.app/personal-rp501/issue/CHA-63): the console's pages
+11. [CHA-64](https://linear.app/personal-rp501/issue/CHA-64): monitoring and the runbook

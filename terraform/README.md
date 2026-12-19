@@ -184,7 +184,7 @@ the Organization and single sign-on before it can sign in.
 6. **dev and prod.** Fill in each `terraform.tfvars` and create the state
    buckets and CI's roles. Applying the rest, with a Cloudflare token
    ([Domain and DNS](#domain-and-dns-modulesdomain-moduleskafka-zone)),
-   brings up the environments (#28, #31); once step 7 is done, the
+   brings up the environments (CHA-24, CHA-27); once step 7 is done, the
    `Terraform` workflow applies them from main instead.
 
    ```bash
@@ -271,7 +271,7 @@ with it cookies, with prod: `console.dev.changeport.app`, not
   which some routers drop. Kafka needs a name per broker, so it uses
   `changeport.test`, reserved and never public, which `hack/host-dns.sh`
   points at the host gateway.
-- **Still to come:** external-dns and cert-manager on EKS (#28). The
+- **Still to come:** external-dns and cert-manager on EKS (CHA-24). The
   site's, the console's, Clerk's, the CAA and the Kafka zones' records are
   written here.
 

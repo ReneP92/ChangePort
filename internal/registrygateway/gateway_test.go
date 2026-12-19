@@ -58,7 +58,7 @@ type version struct {
 	deleted bool
 }
 
-// The registry's answers to a lookup, as the spike (#276) found Apicurio's:
+// The registry's answers to a lookup, as the spike (CHA-105) found Apicurio's:
 // the schema, a subject without versions, and another schema.
 var (
 	found     = answer{http.StatusOK, `{"subject":"orders-key","version":1,"id":7,"schema":"\"string\""}`}

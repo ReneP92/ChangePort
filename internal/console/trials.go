@@ -20,7 +20,7 @@ import (
 	email "github.com/ReneP92/changeport/internal/mail"
 )
 
-// Trial requests (#132): a signed-in user whose organization has no Kafka
+// Trial requests (CHA-65): a signed-in user whose organization has no Kafka
 // cluster asks for a trial, and an operator approves it, which provisions a
 // customer for them, or declines it with a reason they see.
 

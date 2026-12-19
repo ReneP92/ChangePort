@@ -5,7 +5,7 @@
 # internal/provisioning/eks-images.json and deploy/components/eks-images
 # (cmd/eksimages). Merging it is what changes the images EKS runs.
 #
-# It needs, once the prod account exists (#10):
+# It needs, once the prod account exists (CHA-10):
 # - the repository variable ECR_PUSH_ROLE_ARN, the image_push_role_arn output
 #   of terraform/environments/prod; until it is set, nothing runs;
 # - "Allow GitHub Actions to create and approve pull requests" in the

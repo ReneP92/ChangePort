@@ -44,4 +44,4 @@ just sink-image
 `just dev-up` builds it and loads it into kind. `just kafka-image-test` starts
 a single broker from it with tiered storage configured and creates a tiered
 topic. CI builds both images for amd64 and arm64 on every PR; pushing them to ECR
-for the EKS platforms follows with the ECR repositories (#18).
+for the EKS platforms follows with the ECR repositories (CHA-14).

@@ -15,7 +15,7 @@ import (
 	sf "github.com/snowflakedb/gosnowflake"
 )
 
-// The spike's measurements of loading a batch (#219, docs/snowflake.md): bound
+// The spike's measurements of loading a batch (CHA-89, docs/snowflake.md): bound
 // arrays into a temporary table against a CSV file PUT on a temporary stage
 // and COPYed into it, then the MERGE of each batch, at three sizes. They use
 // credits and measure rather than check, so they run only with

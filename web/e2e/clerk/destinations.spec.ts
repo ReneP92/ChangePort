@@ -15,14 +15,15 @@ import {
 } from "./helpers";
 
 // A Snowflake destination of customer A, added, watched, changed and
-// deleted from the console's pages (#227), into the Snowflake test account
+// deleted from the console's pages (CHA-97), into the Snowflake test account
 // (README.md, Snowflake): the source streams from the Postgres on kind that
 // stands in for a customer's database, the setup and cleanup SQL the pages
 // show run as the account's admin would, and the destination's tables land.
 // A table is resynced from its row's menu while the source keeps writing to
-// it (#229).
+// it (CHA-99).
 
 type Source = components["schemas"]["Source"];
+type NewSource = components["schemas"]["NewSource"];
 
 let fixtures: ReturnType<typeof readFixtures>;
 // The source, and the destination's schema. The destination is named run,
@@ -119,6 +120,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   expect(grants.status).toBe(200);
   psql(grants.body.sql);
   const created = await callAPI(request, "POST", "/api/customer/sources", admin, {
+    kind: "postgres",
     name: source,
     id: role.body.id,
     provider: "generic",
@@ -132,7 +134,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
     },
     tables,
     retentionMs: 3_600_000,
-  });
+  } satisfies NewSource);
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   await until<Source>(
     request,
@@ -279,7 +281,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   }
   await member.context().close();
 
-  // The overview's data flow shows each table as a pipeline (#231): in
+  // The overview's data flow shows each table as a pipeline (CHA-101): in
   // words first, how far behind it is, and on the map from the source table
   // through its topic to its warehouse table, read across; its status link
   // leads to the table's row on the destination's page.

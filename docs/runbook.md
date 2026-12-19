@@ -544,7 +544,7 @@ Three kinds of certificate are involved; all renew themselves.
 - **The local CA on kind**, valid for ten years.
 
 The `letsencrypt` and `letsencrypt-staging` ClusterIssuers, and external-dns,
-come with the domain and the EKS environments (#8, #28).
+come with the domain and the EKS environments (CHA-8, CHA-24).
 
 ## Email
 
@@ -676,7 +676,7 @@ waited on for their full duration; `hack/alerting-test.sh` checks the whole
 way to a page once. After each disruption of the customer's cluster its
 alerts must be quiet again. Not tested yet: a full volume, as kind's volumes
 enforce no size and report no stats, which waits for the EKS dev
-environment (#29); an object store that is slow rather than down; and the
+environment (CHA-25); an object store that is slow rather than down; and the
 diagnoses, which are about customers' clients rather than the cluster,
 during a disruption.
 

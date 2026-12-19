@@ -238,7 +238,7 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 // nulls, as bound arrays of text cannot hold nulls, and the rows' offsets,
 // deletes, commit times and unchanged columns. A batch of more values than
 // gosnowflake binds as arrays itself goes as a file, put on the session's
-// stage and copied, which #219's spike found faster.
+// stage and copied, which CHA-89's spike found faster.
 func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
 	var columns []string
 	for i := range table.Columns {
@@ -408,7 +408,7 @@ type write struct {
 
 // Merge MERGEs the loaded batch into the warehouse table and records the
 // table's new position, in one request and one transaction, which Snowflake
-// finishes even if the sink is gone meanwhile (#219). It returns how many
+// finishes even if the sink is gone meanwhile (CHA-89). It returns how many
 // of the warehouse table's rows changed.
 func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position, copy bool) (int64, error) {
 	return s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets, copy), []any{warehouseTable}, warehouseTable, to, write{copy: copy, merged: true})

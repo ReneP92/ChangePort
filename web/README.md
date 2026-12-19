@@ -5,7 +5,7 @@ cluster overview, topic management, consumer lag in seconds, and the
 operator console. It is built with Vite, React, TypeScript, Tailwind and
 shadcn/ui, and everything around it (installing, scripts, tests, builds)
 runs through Bun. The console service (`cmd/console`) serves it, embedded in
-its binary. The work is tracked in the Phase 2 milestone (#46 to #58); see
+its binary. The work is tracked in the Phase 2 milestone (CHA-31 to CHA-43); see
 docs/PROJECT_PLAN.md.
 
 ## Development

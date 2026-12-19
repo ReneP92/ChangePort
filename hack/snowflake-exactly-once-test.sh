@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proves that every row lands in Snowflake exactly once through failures and
-# restarts, the way a customer would see it (#230, docs/snowflake.md,
+# restarts, the way a customer would see it (CHA-100, docs/snowflake.md,
 # Testing), on kind against the Snowflake test account (README.md,
 # Snowflake). A writer in the stand-in database
 # (deploy/base/source-postgres) inserts, updates and deletes rows of two

@@ -795,7 +795,7 @@ func TestRenderSnowflakeSink(t *testing.T) {
 		t.Errorf("with a destination of a source the customer does not have, the sink's user may %s", got)
 	}
 	// The customer's user, denied the platform's groups, cannot move the
-	// sink's copies of its positions (#199).
+	// sink's copies of its positions (CHA-86).
 	adminACLs, _, _ := unstructured.NestedSlice(kafkaUser(t, objects, AdminUser).Object, "spec", "authorization", "acls")
 	denied := slices.ContainsFunc(adminACLs, func(a any) bool {
 		acl, _ := a.(map[string]any)
