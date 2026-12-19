@@ -931,8 +931,8 @@ pushes to main, besides the pull requests' runs, a weekly run of every job
 20. That is why the suite, the Go tests and the console's destination test
 run only for the changes that need them (`hack/ci-changes.sh`): the
 console's test may land a source whenever the suite runs, when the console
-runs too, and does when the test itself changes, which does not run the
-suite.
+runs too, and does when the test itself changes or the console's API of
+sources, through which it adds its source, neither of which runs the suite.
 
 ## Steps
 
