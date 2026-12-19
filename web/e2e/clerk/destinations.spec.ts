@@ -23,6 +23,7 @@ import {
 // it (CHA-99).
 
 type Source = components["schemas"]["Source"];
+type NewSource = components["schemas"]["NewSource"];
 
 let fixtures: ReturnType<typeof readFixtures>;
 // The source, and the destination's schema. The destination is named run,
@@ -119,6 +120,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   expect(grants.status).toBe(200);
   psql(grants.body.sql);
   const created = await callAPI(request, "POST", "/api/customer/sources", admin, {
+    kind: "postgres",
     name: source,
     id: role.body.id,
     provider: "generic",
@@ -132,7 +134,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
     },
     tables,
     retentionMs: 3_600_000,
-  });
+  } satisfies NewSource);
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   await until<Source>(
     request,
