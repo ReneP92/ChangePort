@@ -260,7 +260,7 @@ jobs:
   # The end-to-end suites on kind, each on a cluster of its own: the failover
   # and chaos suites disrupt clusters, which would disturb the others' tests.
   # The chaos suite's six disruptions take about 25 minutes of their own,
-  # the destinations suite's tests wait on their destinations' pace, and the
+  # the destinations suite's tests wait on their destinations' pace, the
   # alerts suite's two tests wait about 15 minutes each for alerts, and the
   # cdc suite's three source tests run about 40 minutes.
   # A pull request runs the suites its files can affect (hack/ci-changes.sh).
