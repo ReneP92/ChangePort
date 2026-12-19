@@ -12,6 +12,7 @@ const orders: Topic = {
   tiered: true,
   cleanupPolicy: "delete",
   retentionMs: week,
+  sources: [],
 };
 
 const reader = (group: string, lagSeconds: number, more: Partial<ConsumerGroupLag> = {}) => ({
@@ -74,6 +75,7 @@ describe("changeWarnings", () => {
       partitions: 3,
       replicationFactor: 1,
       tiered: true,
+      sources: [],
       cleanupPolicy: "delete",
     };
     expect(texts(changeWarnings(forever, 3, week, []))).toEqual([

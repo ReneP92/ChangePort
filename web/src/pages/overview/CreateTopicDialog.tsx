@@ -25,14 +25,25 @@ import {
 import { formatCopies } from "@/lib/format";
 import { topicNameProblem } from "@/lib/topicName";
 
-/** A button that opens the dialog to create a topic within the guardrails. */
-export function CreateTopicDialog({ existing }: { existing: string[] }) {
+/**
+ * A button that opens the dialog to create a topic within the guardrails;
+ * onCreated gets the new topic.
+ */
+export function CreateTopicDialog({
+  existing,
+  onCreated,
+  variant,
+}: {
+  existing: string[];
+  onCreated?: (topic: NewTopic) => void;
+  variant?: "outline";
+}) {
   const policy = useTopicPolicy();
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" disabled={!policy.data}>
+        <Button size="sm" variant={variant} disabled={!policy.data}>
           Create topic
         </Button>
       </DialogTrigger>
@@ -42,8 +53,9 @@ export function CreateTopicDialog({ existing }: { existing: string[] }) {
           <CreateTopicForm
             policy={policy.data}
             existing={existing}
-            onCreated={() => {
+            onCreated={(_, topic) => {
               setOpen(false);
+              onCreated?.(topic);
             }}
             header={
               <DialogHeader>
@@ -73,7 +85,7 @@ export function CreateTopicDialog({ existing }: { existing: string[] }) {
 /**
  * The form that creates a topic within the guardrails, between a header and
  * a footer with its submit button, which its place provides: a dialog, or
- * the welcome page. onCreated gets the new topic's name.
+ * the welcome page. onCreated gets the new topic's name, and the topic.
  */
 export function CreateTopicForm({
   policy,
@@ -84,7 +96,7 @@ export function CreateTopicForm({
 }: {
   policy: TopicPolicy;
   existing: string[];
-  onCreated: (name: string) => void;
+  onCreated: (name: string, topic: NewTopic) => void;
   header: ReactNode;
   footer: (creating: boolean) => ReactNode;
 }) {
@@ -108,15 +120,18 @@ export function CreateTopicForm({
   const fieldProblem = (field: string) =>
     serverProblem?.field === field ? (serverProblem.detail ?? serverProblem.title) : null;
 
-  const submit = (event: { preventDefault(): void }) => {
+  const submit = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
+    // A dialog's events reach the components around it, such as a form the
+    // dialog's button sits in, which this one's submitting must not send.
+    event.stopPropagation();
     setTouched(true);
     if (nameProblem || partitionsProblem) {
       return;
     }
     create.mutate(topic, {
       onSuccess: () => {
-        onCreated(topic.name);
+        onCreated(topic.name, topic);
       },
     });
   };

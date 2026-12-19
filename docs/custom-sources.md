@@ -184,8 +184,9 @@ namespace, created by the console:
   `connect-`, in any case), which the resource refuses; a topic under a
   Postgres source's `<source>.` prefix doesn't join (below).
 - **`status`:** `phase` (Pending, Ready, Deleting), a `Ready` condition with
-  a reason (`Ready`, `WaitingForUser`, `RotatingPassword`, `TopicRefused`,
-  `Unreachable`, `Deleting`), `user` (the Kafka user's name),
+  a reason (`Ready`, `Starting` while Changeport's own users for the
+  customer's sources are made, `WaitingForUser`, `RotatingPassword`,
+  `TopicRefused`, `Unreachable`, `Deleting`), `user` (the Kafka user's name),
   `passwordRotation` and `passwordRotatedAt`, and the topics that joined,
   each with `joinedAt`. Per topic schema versions and changes come with the
   warnings (#285).

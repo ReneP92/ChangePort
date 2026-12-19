@@ -91,6 +91,6 @@ export function ConnectionCard({ admin }: { admin: boolean }) {
  * A host and port that may wrap on a narrow screen, after a dot or before
  * the port, never inside a name or the port.
  */
-function Address({ address }: { address: string }) {
+export function Address({ address }: { address: string }) {
   return <code>{breakable(address, /(?<=\.)|(?=:)/)}</code>;
 }

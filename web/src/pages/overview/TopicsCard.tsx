@@ -11,6 +11,7 @@ import { breakable, nameBreaks } from "@/lib/breakable";
 import { AlertBadge } from "@/pages/alerts/ActiveAlerts";
 import { CreateTopicDialog } from "@/pages/overview/CreateTopicDialog";
 import { DeleteTopicDialog } from "@/pages/overview/DeleteTopicDialog";
+import { SourceBadges } from "@/pages/sources/SourceBadges";
 import { worstFirst } from "@/lib/health";
 import { useEnvironmentPath } from "@/lib/useEnvironment";
 
@@ -83,17 +84,8 @@ export function TopicsCard({ admin }: { admin: boolean }) {
                           {breakable(topic.name, nameBreaks)}
                         </Link>
                         <AlertBadge alerts={alertsAbout(alerts.data, { topic: topic.name })} />
-                        {topic.source && (
-                          // No wider than the name's column, which it would widen.
-                          <Badge variant="outline" className="max-w-40" asChild>
-                            <Link
-                              to={envPath(`/sources/${topic.source}`)}
-                              title={`Postgres source ${topic.source} writes this topic`}
-                            >
-                              <span className="truncate">Source {topic.source}</span>
-                            </Link>
-                          </Badge>
-                        )}
+                        {/* No wider than the name's column, which they would widen. */}
+                        <SourceBadges sources={topic.sources} className="max-w-40" />
                       </span>
                     </NameCell>
                     <td className="py-2">
@@ -132,8 +124,8 @@ export function TopicsCard({ admin }: { admin: boolean }) {
                     </td>
                     {admin && (
                       <td className="py-1 text-right">
-                        {/* A source's topics go with its table, not on their own. */}
-                        {!topic.source && <DeleteTopicDialog topic={topic.name} />}
+                        {/* A source's topics are deleted once no source writes them. */}
+                        {topic.sources.length === 0 && <DeleteTopicDialog topic={topic.name} />}
                       </td>
                     )}
                   </tr>

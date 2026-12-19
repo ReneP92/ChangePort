@@ -93,6 +93,17 @@ MAVEN_IMAGE=maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff
 CONFLUENT_SERIALIZER=8.3.3
 # shellcheck disable=SC2034
 AVRO=1.12.1
+# Builds a Java client in the Maven image's current folder, writing its
+# classpath to ./classpath, up to three times: Maven Central drops the
+# runners' connections now and then, which Maven reports as no plugin found.
+# A script in the container runs it, spliced in as "$MAVEN_BUILD".
+# shellcheck disable=SC2034,SC2016 # it expands in the container
+MAVEN_BUILD='for attempt in 1 2 3; do
+    mvn -q -B dependency:build-classpath -Dmdep.outputFile=classpath compile && break
+    [ "$attempt" = 3 ] && exit 1
+    echo "Maven failed; trying again in $((attempt * 20))s" >&2
+    sleep $((attempt * 20))
+  done'
 
 # What runs on the kind control-plane node, apart from customers' brokers on
 # the workers (deploy/overlays/kind): the metrics and alerting pipeline, with

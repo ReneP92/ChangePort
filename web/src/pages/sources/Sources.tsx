@@ -8,10 +8,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { breakable, nameBreaks } from "@/lib/breakable";
 import { formatBytes } from "@/lib/format";
 import { CustomerArea } from "@/pages/CustomerArea";
+import { someTopics } from "@/lib/customSources";
+import { CustomStatusBadge } from "@/pages/sources/CustomSourcePage";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 
-/** The customer's Postgres sources, and for admins adding one. */
+/** The customer's sources, Postgres and custom, and for admins adding one. */
 export function Sources() {
   return <CustomerArea>{(_, admin) => <SourceList admin={admin} />}</CustomerArea>;
 }
@@ -23,8 +25,8 @@ function SourceList({ admin }: { admin: boolean }) {
   return (
     <Page
       crumbs={crumbs}
-      title="Postgres sources"
-      description="Each table of a source streams into a topic of its own: its existing rows first, then every insert, update and delete."
+      title="Sources"
+      description="A Postgres source streams each of its tables into a topic: its existing rows first, then every change. A custom source is your own program, writing its topics with schemas held to rules."
       actions={
         admin && (
           <Button asChild size="sm">
@@ -39,7 +41,8 @@ function SourceList({ admin }: { admin: boolean }) {
             <h2>Sources</h2>
           </CardTitle>
           <CardDescription>
-            The WAL a database keeps for a source grows while the source is paused or behind.
+            The WAL a database keeps for a Postgres source grows while the source is paused or
+            behind.
           </CardDescription>
         </CardHeader>
         <CardContent className="text-sm">
@@ -49,7 +52,7 @@ function SourceList({ admin }: { admin: boolean }) {
             <p className="text-muted-foreground">
               There are no sources yet.{" "}
               {admin
-                ? "Add one to stream a Postgres database's tables into topics."
+                ? "Add one to stream a Postgres database's tables into topics, or to give your own program a user of its own."
                 : "Ask an admin of your organization to add one."}
             </p>
           )}
@@ -60,9 +63,9 @@ function SourceList({ admin }: { admin: boolean }) {
                 <thead className="border-b text-muted-foreground">
                   <tr>
                     <th className="py-2 font-medium">Source</th>
+                    <th className="py-2 font-medium">Kind</th>
                     <th className="py-2 font-medium">Status</th>
-                    <th className="py-2 font-medium">Database</th>
-                    <th className="py-2 text-right font-medium">Tables</th>
+                    <th className="py-2 font-medium">Writes to</th>
                     <th className="py-2 text-right font-medium">Retained WAL</th>
                   </tr>
                 </thead>
@@ -78,19 +81,30 @@ function SourceList({ admin }: { admin: boolean }) {
                           {breakable(source.name, nameBreaks)}
                         </Link>
                       </NameCell>
+                      <td className="py-2">{source.kind === "postgres" ? "Postgres" : "Custom"}</td>
                       <td className="py-2">
-                        <PhaseBadge source={source} />
+                        {source.kind === "postgres" ? (
+                          <PhaseBadge source={source} />
+                        ) : (
+                          <CustomStatusBadge source={source} />
+                        )}
                       </td>
-                      <NameCell
-                        className="text-muted-foreground"
-                        label={`${source.database} on ${source.host}`}
-                      >
-                        {breakable(source.database, nameBreaks)} on{" "}
-                        {breakable(source.host, nameBreaks)}
-                      </NameCell>
-                      <td className="py-2 text-right tabular-nums">{source.tables.length}</td>
+                      {source.kind === "postgres" ? (
+                        <NameCell
+                          className="text-muted-foreground"
+                          label={`${tablesOf(source.tables.length)} of ${source.database} on ${source.host}`}
+                        >
+                          {tablesOf(source.tables.length)} of{" "}
+                          {breakable(source.database, nameBreaks)} on{" "}
+                          {breakable(source.host, nameBreaks)}
+                        </NameCell>
+                      ) : (
+                        <CustomTopicsCell topics={source.topics.map((topic) => topic.name)} />
+                      )}
                       <td className="py-2 text-right tabular-nums">
-                        {source.slot ? formatBytes(source.slot.retainedWALBytes) : "–"}
+                        {source.kind === "postgres" && source.slot
+                          ? formatBytes(source.slot.retainedWALBytes)
+                          : "–"}
                       </td>
                     </tr>
                   ))}
@@ -101,5 +115,29 @@ function SourceList({ admin }: { admin: boolean }) {
         </CardContent>
       </Card>
     </Page>
+  );
+}
+
+function tablesOf(n: number) {
+  return n === 1 ? "1 table" : `${String(n)} tables`;
+}
+
+/**
+ * A custom source's first topics, and how many more it writes: the list
+ * breaks between topics, and inside one only when it alone is too long.
+ */
+function CustomTopicsCell({ topics }: { topics: string[] }) {
+  const { named, more } = someTopics(topics);
+  const tail = more > 0 ? ` and ${String(more)} more` : "";
+  return (
+    <NameCell className="text-muted-foreground" label={named.join(", ") + tail}>
+      {named.map((topic, i) => (
+        <span key={topic}>
+          <span className="inline-block max-w-full">{breakable(topic, nameBreaks)}</span>
+          {i < named.length - 1 && ", "}
+        </span>
+      ))}
+      {tail}
+    </NameCell>
   );
 }

@@ -24,7 +24,12 @@ export type TopicPosition = components["schemas"]["TopicPosition"];
 export type Usage = components["schemas"]["Usage"];
 export type UsageDay = components["schemas"]["UsageDay"];
 export type EnvironmentUsage = components["schemas"]["EnvironmentUsage"];
+/** A source of either kind, told apart by its kind. */
 export type Source = components["schemas"]["Source"];
+export type PostgresSource = components["schemas"]["PostgresSource"];
+export type CustomSource = components["schemas"]["CustomSource"];
+export type TopicSource = components["schemas"]["TopicSource"];
+export type NewCustomSource = components["schemas"]["NewCustomSource"];
 export type SourceOptions = components["schemas"]["SourceOptions"];
 export type SourceSQL = components["schemas"]["SourceSQL"];
 export type SourceSQLRequest = components["schemas"]["SourceSQLRequest"];

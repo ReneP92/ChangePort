@@ -49,10 +49,24 @@ type Sources interface {
 	RequestCatalog(ctx context.Context, source *v1alpha1.PostgresSource) (string, error)
 }
 
-// CustomSources reads the customers' custom sources (docs/custom-sources.md).
+// CustomSources reads and changes the customers' custom sources
+// (docs/custom-sources.md).
 type CustomSources interface {
 	// List returns a customer's custom sources, by name.
 	List(ctx context.Context, customerID string) ([]v1alpha1.CustomSource, error)
+	// Get returns a custom source, or nil.
+	Get(ctx context.Context, customerID, name string) (*v1alpha1.CustomSource, error)
+	// Create creates a custom source, or returns ErrSourceExists.
+	Create(ctx context.Context, customerID string, source *v1alpha1.CustomSource) error
+	// Update writes a custom source's spec, refusing a source changed
+	// meanwhile.
+	Update(ctx context.Context, source *v1alpha1.CustomSource) error
+	// RotatePassword asks the custom source controller for a new password
+	// for the source's user, made after at.
+	RotatePassword(ctx context.Context, source *v1alpha1.CustomSource, at time.Time) error
+	// Delete deletes a custom source; its finalizer holds it until its
+	// user is gone.
+	Delete(ctx context.Context, source *v1alpha1.CustomSource) error
 }
 
 // KubeCustomSources keeps custom sources as CustomSource resources, through
@@ -71,6 +85,70 @@ func (k KubeCustomSources) List(ctx context.Context, customerID string) ([]v1alp
 	}
 	slices.SortFunc(list.Items, func(a, b v1alpha1.CustomSource) int { return strings.Compare(a.Name, b.Name) })
 	return list.Items, nil
+}
+
+// Get implements CustomSources.
+func (k KubeCustomSources) Get(ctx context.Context, customerID, name string) (*v1alpha1.CustomSource, error) {
+	if cdc.ValidateName(name) != nil {
+		return nil, nil
+	}
+	var source v1alpha1.CustomSource
+	err := k.Client.Get(ctx, client.ObjectKey{Namespace: namespaceOf(customerID), Name: name}, &source)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get custom source %s of customer %s: %w", name, customerID, err)
+	}
+	return &source, nil
+}
+
+// Create implements CustomSources.
+func (k KubeCustomSources) Create(ctx context.Context, customerID string, source *v1alpha1.CustomSource) error {
+	source.Namespace = namespaceOf(customerID)
+	err := k.Client.Create(ctx, source)
+	if apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("custom source %s: %w", source.Name, ErrSourceExists)
+	}
+	if err != nil {
+		return fmt.Errorf("create custom source %s: %w", source.Name, err)
+	}
+	return nil
+}
+
+// Update implements CustomSources.
+func (k KubeCustomSources) Update(ctx context.Context, source *v1alpha1.CustomSource) error {
+	err := k.Client.Update(ctx, source)
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("custom source %s: %w", source.Name, ErrSourceChanged)
+	}
+	if err != nil {
+		return fmt.Errorf("update custom source %s: %w", source.Name, err)
+	}
+	return nil
+}
+
+// RotatePassword implements CustomSources. The patch sets one annotation,
+// which no change meanwhile, such as the controller's status, conflicts with.
+func (k KubeCustomSources) RotatePassword(ctx context.Context, source *v1alpha1.CustomSource, at time.Time) error {
+	patch := client.MergeFrom(source.DeepCopy())
+	if source.Annotations == nil {
+		source.Annotations = map[string]string{}
+	}
+	source.Annotations[v1alpha1.RotatePasswordAnnotation] = at.UTC().Format(time.RFC3339)
+	if err := k.Client.Patch(ctx, source, patch); err != nil {
+		return fmt.Errorf("rotate the password of custom source %s: %w", source.Name, err)
+	}
+	return nil
+}
+
+// Delete implements CustomSources.
+func (k KubeCustomSources) Delete(ctx context.Context, source *v1alpha1.CustomSource) error {
+	err := k.Client.Delete(ctx, source, client.Preconditions{UID: &source.UID})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete custom source %s: %w", source.Name, err)
+	}
+	return nil
 }
 
 // ErrSourceExists means a source of that name exists already.

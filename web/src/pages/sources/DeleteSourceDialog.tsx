@@ -19,8 +19,8 @@ import { CodeBlock } from "@/components/CodeBlock";
 
 /**
  * A button that opens the dialog to delete a source, with its name typed.
- * It shows the SQL that removes Changeport's role and publication from the
- * database afterwards, as the source is gone by then.
+ * For a Postgres source, it shows the SQL that removes Changeport's role and
+ * publication from the database afterwards, as the source is gone by then.
  */
 export function DeleteSourceDialog({ source }: { source: Source }) {
   const [open, setOpen] = useState(false);
@@ -48,9 +48,12 @@ function DeleteSource({ source, onDeleted }: { source: Source; onDeleted: () => 
   const remove = useDeleteSource(source.name);
   const [typed, setTyped] = useState("");
   const { mutate } = cleanup;
+  const postgres = source.kind === "postgres";
   useEffect(() => {
-    mutate({ step: "cleanup" });
-  }, [mutate]);
+    if (postgres) {
+      mutate({ step: "cleanup" });
+    }
+  }, [mutate, postgres]);
   return (
     <form
       className="flex flex-col gap-5"
@@ -64,8 +67,9 @@ function DeleteSource({ source, onDeleted }: { source: Source; onDeleted: () => 
       <DialogHeader>
         <DialogTitle>Delete {source.name}?</DialogTitle>
         <DialogDescription>
-          The source stops, and Changeport drops its replication slot. Its topics stay, as ordinary
-          topics.
+          {postgres
+            ? "The source stops, and Changeport drops its replication slot. Its topics stay, as ordinary topics."
+            : `Its user ${source.user} goes at once, so its programs can no longer write. Its topics and their schemas stay.`}
         </DialogDescription>
       </DialogHeader>
       {cleanup.data && cleanup.data.sql.trim() !== "" && (

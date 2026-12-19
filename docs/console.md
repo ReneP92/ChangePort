@@ -85,8 +85,9 @@ bootstrap address, the security settings and the user, with
 connection guide's examples in every language it has, Python, Go and
 JavaScript first as on the welcome page, for a topic the customer picks.
 None is picked for them, as each example writes a test message, which the
-topic's own consumers read too. Topics a Postgres source writes are not
-offered, as the message would land among the database's changes. Until a
+topic's own consumers read too. Topics a source writes are not offered: a
+Postgres source's, as the message would land among the database's changes,
+and a custom source's, which only its own user writes. Until a
 topic is picked, the examples write to `my-topic`; a cluster without topics
 of its own links admins to create one and tells members to ask an admin.
 
@@ -216,7 +217,9 @@ from **Edit** on its settings, within the same guardrails as creating one:
 up to the profile's partitions and the cluster's replica budget, and the
 retention presets. Partitions can be added, never removed, as Kafka cannot
 take them away; a compacted topic has no retention to change, and a
-Postgres source's topics keep the settings their source gives them.
+Postgres source's topics keep the settings their source gives them. A
+topic shows a badge for every source that writes it, and a topic any
+source writes is not deleted until no source has it.
 
 Before anything is saved, the dialog says what the change does to the
 consumers reading the topic:
@@ -413,12 +416,20 @@ the destination's page and the list already say so for each table, with
 why. The Alerts page lists the active alerts, the thresholds, and where
 alerts go; members see them, and only admins change them.
 
-## Postgres sources
+## Sources
 
-A customer's Postgres sources, under Sources in the sidebar (see
-[cdc.md](cdc.md)). Admins add one through the wizard, and run its SQL as
-the database's owner; on kind, a Postgres stands in for a customer's
-database. Members of the organization see everything, and change nothing.
+Sources, under Sources in the sidebar, are of two kinds, in one list with a
+Kind column: Postgres sources ([cdc.md](cdc.md)) and custom sources, a
+customer's own programs ([custom-sources.md](custom-sources.md)). **Add
+source** asks which kind, at `/sources/new`, then leads to the Postgres
+wizard at `/sources/new/postgres` or the custom form at
+`/sources/new/custom`. Members of the organization see everything but
+credentials, and change nothing.
+
+### Postgres sources
+
+Admins add one through the wizard, and run its SQL as the database's
+owner; on kind, a Postgres stands in for a customer's database.
 
 The wizard takes six steps:
 
@@ -439,6 +450,25 @@ their SQL has run.
 
 Deleting a source takes its name typed, and shows the SQL that removes
 Changeport's role and publication once it is gone. Its topics stay.
+
+### Custom sources
+
+The form takes a name, which names the source's Kafka user,
+`source-<name>`, and its topics: existing ones, or one created on the way.
+A Postgres source's topics and compacted ones show disabled, with the
+reason; the console checks the rest as the controller will, such as a key
+with two schema versions, and says why by the field. A topic that held
+messages may join, and its page says that what came before won't land.
+
+A custom source's page shows its status (Starting until its user's password
+is made, Ready, or what holds it up), how its programs connect (the
+bootstrap address, its username, the schema registry), and its topics. For
+admins: **Download client.properties**, which waits until its password is
+made and no new one is asked for, so that no download holds a password about
+to stop; **Rotate password**, which says first that the old one stops at
+once; **Change topics**, and **Delete source**, with its name typed, which
+removes its user at once while its topics and their schemas stay. Each is
+audited, with the source's kind.
 
 ## Operators
 

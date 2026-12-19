@@ -6,6 +6,8 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
+
+	"github.com/ReneP92/changeport/internal/customsource"
 )
 
 func TestTopicStates(t *testing.T) {
@@ -23,12 +25,14 @@ func TestTopicStates(t *testing.T) {
 		{Name: "missing", Err: kerr.UnknownTopicOrPartition},
 	}
 	states, err := topicStates(ends, configs)
-	want := map[string]TopicState{
+	want := map[string]customsource.TopicState{
 		"orders":   {Ends: map[int32]int64{0: 12, 1: 7}},
 		"profiles": {Compacted: true, Ends: map[int32]int64{0: 3}},
 		"both":     {Compacted: true, Ends: map[int32]int64{0: 1}},
 	}
-	if err != nil || !maps.EqualFunc(states, want, func(a, b TopicState) bool { return a.Compacted == b.Compacted && maps.Equal(a.Ends, b.Ends) }) {
+	if err != nil || !maps.EqualFunc(states, want, func(a, b customsource.TopicState) bool {
+		return a.Compacted == b.Compacted && maps.Equal(a.Ends, b.Ends)
+	}) {
 		t.Errorf("topicStates = %v, %v; want %v", states, err, want)
 	}
 

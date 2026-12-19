@@ -16,6 +16,7 @@ const topic = (name: string, extra: Partial<Topic> = {}): Topic => ({
   replicationFactor: 1,
   tiered: true,
   cleanupPolicy: "delete",
+  sources: [],
   ...extra,
 });
 
@@ -46,9 +47,11 @@ describe("shouldWelcome", () => {
     expect(shouldWelcome(false, true, [])).toBe(true);
     expect(shouldWelcome(false, true, [topic("orders")])).toBe(false);
     // A Postgres source's topics count: the customer has data.
-    expect(shouldWelcome(false, true, [topic("shop.public.orders", { source: "shop" })])).toBe(
-      false,
-    );
+    expect(
+      shouldWelcome(false, true, [
+        topic("shop.public.orders", { sources: [{ name: "shop", kind: "postgres" }] }),
+      ]),
+    ).toBe(false);
     // While the topics load, nobody is sent anywhere yet.
     expect(shouldWelcome(false, true, undefined)).toBe(false);
   });

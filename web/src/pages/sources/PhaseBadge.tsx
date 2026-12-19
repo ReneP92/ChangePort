@@ -1,8 +1,8 @@
-import type { Source } from "@/api/client";
+import type { PostgresSource } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 
 /** A source's phase, as a badge: Streaming, Copying rows, Paused, and so on. */
-export function PhaseBadge({ source }: { source: Source }) {
+export function PhaseBadge({ source }: { source: PostgresSource }) {
   if (source.deleting) {
     return <Badge variant="destructive">Being deleted</Badge>;
   }

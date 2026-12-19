@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import type { Source, SourceTable, TableRef } from "@/api/client";
+import type { PostgresSource, SourceTable, TableRef } from "@/api/client";
 import { CheckList } from "@/pages/sources/CheckList";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
 import { SchemaChangeNotices, SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
@@ -119,7 +119,8 @@ describe("CheckList", () => {
   });
 });
 
-const source: Source = {
+const source: PostgresSource = {
+  kind: "postgres",
   name: "shop",
   id: "k3x9q2",
   provider: "generic",
@@ -140,7 +141,7 @@ const source: Source = {
 
 describe("PhaseBadge", () => {
   test("names each phase in words", () => {
-    const cases: [Partial<Source>, string][] = [
+    const cases: [Partial<PostgresSource>, string][] = [
       [{ phase: "Streaming" }, "Streaming"],
       [{ phase: "Snapshotting" }, "Copying rows"],
       [{ phase: "Stopped", reason: "Stopped" }, "Paused"],
@@ -159,7 +160,7 @@ describe("PhaseBadge", () => {
 
 describe("StatusNote", () => {
   test("says a source is paused only once its connector has stopped", () => {
-    const cases: [Partial<Source>, string][] = [
+    const cases: [Partial<PostgresSource>, string][] = [
       [{ state: "Stopped", phase: "Streaming", reason: "Streaming" }, "Pausing."],
       [
         {
@@ -233,7 +234,7 @@ describe("SnapshotState", () => {
 });
 
 describe("SchemaChangeNotices", () => {
-  const orders: Source["tables"][number] = {
+  const orders: PostgresSource["tables"][number] = {
     schema: "public",
     name: "orders",
     topic: "shop.public.orders",

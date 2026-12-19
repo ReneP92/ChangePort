@@ -73,8 +73,9 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({
     .getByRole("navigation", { name: "Console" })
     .getByRole("link", { name: "Sources" })
     .click();
-  await expect(main.getByRole("heading", { name: "Postgres sources" })).toBeVisible();
+  await expect(main.getByRole("heading", { name: "Sources", level: 1 })).toBeVisible();
   await main.getByRole("link", { name: "Add source" }).click();
+  await main.getByRole("link", { name: /^A Postgres database/ }).click();
   await expect(main.getByRole("heading", { name: "Add a Postgres source" })).toBeVisible();
 
   // 1. Connect, verifying the stand-in's certificate against the local CA.

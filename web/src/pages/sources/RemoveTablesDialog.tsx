@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { errorText, type Source, type SourceSQL, type TableRef } from "@/api/client";
+import { errorText, type PostgresSource, type SourceSQL, type TableRef } from "@/api/client";
 import { useChangeSource, useSourceSQL } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,7 +23,7 @@ import { tableKey, tableName } from "@/lib/tables";
  * stay, as ordinary topics; the SQL stops publishing them and takes the
  * role's access back.
  */
-export function RemoveTablesDialog({ source }: { source: Source }) {
+export function RemoveTablesDialog({ source }: { source: PostgresSource }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -46,7 +46,7 @@ export function RemoveTablesDialog({ source }: { source: Source }) {
   );
 }
 
-function RemoveTables({ source, onRemoved }: { source: Source; onRemoved: () => void }) {
+function RemoveTables({ source, onRemoved }: { source: PostgresSource; onRemoved: () => void }) {
   const sql = useSourceSQL(source.name);
   const change = useChangeSource(source.name);
   const [chosen, setChosen] = useState<TableRef[]>([]);

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
 func TestRegistry(t *testing.T) {
@@ -45,7 +46,7 @@ func TestRegistry(t *testing.T) {
 	}
 	schema, err := registry.Schema(t.Context(), source, "app.public.orders-value", 2)
 	if err != nil || schema.Schema != "{}" || len(schema.References) != 1 ||
-		schema.References[0] != (SchemaReference{Name: "app.public.orders.Value", Subject: "app.public.orders.Value", Version: 2}) {
+		schema.References[0] != (schemaregistry.SchemaReference{Name: "app.public.orders.Value", Subject: "app.public.orders.Value", Version: 2}) {
 		t.Errorf("Schema = %+v, %v", schema, err)
 	}
 	if _, err := registry.Schema(t.Context(), source, "app.public.orders-value", 3); err == nil || !strings.Contains(err.Error(), "500") {

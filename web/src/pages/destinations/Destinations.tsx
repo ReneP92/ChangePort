@@ -150,7 +150,8 @@ function TableCount({ destination }: { destination: Destination }) {
 function Empty({ admin }: { admin: boolean }) {
   const envPath = useEnvironmentPath();
   const sources = useSources();
-  const noSources = sources.data?.length === 0;
+  const noSources =
+    sources.data !== undefined && !sources.data.some((source) => source.kind === "postgres");
   return (
     <div className="flex flex-col items-start gap-4 py-2">
       <div className="flex max-w-prose flex-col gap-2">

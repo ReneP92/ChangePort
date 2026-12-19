@@ -20,6 +20,7 @@ import {
   type NewTopic,
   type NewTrialRequest,
   type PositionChange,
+  type Problem,
   type ReceiverKind,
   type SchemaChangesAcknowledgement,
   type SetupSQLRequest,
@@ -546,19 +547,41 @@ export function useDownloadClientProperties() {
     const { data, error, response } = await api.GET("/api/customer/client-properties", {
       parseAs: "text",
     });
-    if (data === undefined) {
-      throw new ApiError(response.status, error);
-    }
-    const name =
-      /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ??
-      "client.properties";
-    const url = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = saveAs ?? name;
-    link.click();
-    URL.revokeObjectURL(url);
+    save(data, error, response, saveAs);
   };
+}
+
+/** Downloads a custom source's user's client.properties as a file. */
+export function useDownloadSourceClientProperties(source: string) {
+  const api = useApi();
+  return async () => {
+    const { data, error, response } = await api.GET(
+      "/api/customer/sources/{source}/client-properties",
+      { params: { path: { source } }, parseAs: "text" },
+    );
+    save(data, error, response);
+  };
+}
+
+/** Saves a downloaded file under the name the console gives it, or as saveAs. */
+function save(
+  data: string | undefined,
+  error: Problem | undefined,
+  response: Response,
+  saveAs?: string,
+) {
+  if (data === undefined) {
+    throw new ApiError(response.status, error);
+  }
+  const name =
+    /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ??
+    "client.properties";
+  const url = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = saveAs ?? name;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 /** The guardrails on the active organization's topics. */
@@ -818,7 +841,7 @@ export function useSourceOptions() {
   });
 }
 
-/** The active organization's Postgres sources. */
+/** The active organization's sources, of both kinds, by name. */
 export function useSources() {
   const api = useApi();
   const organization = useOrganizationKey();
@@ -830,7 +853,7 @@ export function useSources() {
 }
 
 /**
- * One Postgres source, refreshed often while it copies tables or is being
+ * One source, of either kind, refreshed often while it copies tables, starts or is being
  * deleted. Once it is gone, the query fails with a 404.
  */
 export function useSource(name: string) {
@@ -847,7 +870,11 @@ export function useSource(name: string) {
         return false;
       }
       const source = query.state.data;
-      return source?.phase === "Streaming" || source?.phase === "Stopped" ? 10_000 : 3_000;
+      const settled =
+        source?.kind === "custom"
+          ? source.ready && source.credentialsReady === true
+          : source?.phase === "Streaming" || source?.phase === "Stopped";
+      return settled ? 10_000 : 3_000;
     },
     retry: (failures, error) =>
       !(error instanceof ApiError && error.status === 404) && failures < 3,
@@ -892,7 +919,10 @@ export function useCreateSource() {
   });
 }
 
-/** Changes a source's tables, retention or state, then refreshes the sources and topics. */
+/**
+ * Changes a Postgres source's tables, retention or state, or a custom source's
+ * topics, then refreshes the sources and topics.
+ */
 export function useChangeSource(name: string) {
   const api = useApi();
   const queries = useQueryClient();
@@ -956,6 +986,21 @@ export function useSetSourcePassword(name: string) {
         throw new ApiError(response.status, error);
       }
     },
+    onSuccess: () => queries.invalidateQueries({ queryKey: ["customer", "sources"] }),
+  });
+}
+
+/** Asks for a new password for a custom source's user, which stops the old one at once. */
+export function useRotateSourcePassword(name: string) {
+  const api = useApi();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST("/api/customer/sources/{source}/rotate-password", {
+          params: { path: { source: name } },
+        }),
+      ),
     onSuccess: () => queries.invalidateQueries({ queryKey: ["customer", "sources"] }),
   });
 }

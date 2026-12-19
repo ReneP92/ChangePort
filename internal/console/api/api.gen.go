@@ -118,6 +118,21 @@ func (e ConnectionSecurityProtocol) Valid() bool {
 	}
 }
 
+// Defines values for CustomSourceKind.
+const (
+	CustomSourceKindCustom CustomSourceKind = "custom"
+)
+
+// Valid indicates whether the value is a known member of the CustomSourceKind enum.
+func (e CustomSourceKind) Valid() bool {
+	switch e {
+	case CustomSourceKindCustom:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CustomerProfile.
 const (
 	CustomerProfileDev        CustomerProfile = "dev"
@@ -352,6 +367,21 @@ func (e MeAccess) Valid() bool {
 	}
 }
 
+// Defines values for NewCustomSourceKind.
+const (
+	NewCustomSourceKindCustom NewCustomSourceKind = "custom"
+)
+
+// Valid indicates whether the value is a known member of the NewCustomSourceKind enum.
+func (e NewCustomSourceKind) Valid() bool {
+	switch e {
+	case NewCustomSourceKindCustom:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NewCustomerProfile.
 const (
 	NewCustomerProfileDev        NewCustomerProfile = "dev"
@@ -394,6 +424,21 @@ func (e NewEnvironmentProfile) Valid() bool {
 	}
 }
 
+// Defines values for NewPostgresSourceKind.
+const (
+	NewPostgresSourceKindPostgres NewPostgresSourceKind = "postgres"
+)
+
+// Valid indicates whether the value is a known member of the NewPostgresSourceKind enum.
+func (e NewPostgresSourceKind) Valid() bool {
+	switch e {
+	case NewPostgresSourceKindPostgres:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NewTopicCleanupPolicy.
 const (
 	NewTopicCleanupPolicyCompact NewTopicCleanupPolicy = "compact"
@@ -427,6 +472,39 @@ func (e PositionChangeTo) Valid() bool {
 	case PositionChangeToLatest:
 		return true
 	case PositionChangeToTime:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PostgresSourceKind.
+const (
+	PostgresSourceKindPostgres PostgresSourceKind = "postgres"
+)
+
+// Valid indicates whether the value is a known member of the PostgresSourceKind enum.
+func (e PostgresSourceKind) Valid() bool {
+	switch e {
+	case PostgresSourceKindPostgres:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PostgresSourceState.
+const (
+	PostgresSourceStateRunning PostgresSourceState = "Running"
+	PostgresSourceStateStopped PostgresSourceState = "Stopped"
+)
+
+// Valid indicates whether the value is a known member of the PostgresSourceState enum.
+func (e PostgresSourceState) Valid() bool {
+	switch e {
+	case PostgresSourceStateRunning:
+		return true
+	case PostgresSourceStateStopped:
 		return true
 	default:
 		return false
@@ -559,24 +637,6 @@ func (e SetupSQLRequestStep) Valid() bool {
 	}
 }
 
-// Defines values for SourceState.
-const (
-	SourceStateRunning SourceState = "Running"
-	SourceStateStopped SourceState = "Stopped"
-)
-
-// Valid indicates whether the value is a known member of the SourceState enum.
-func (e SourceState) Valid() bool {
-	switch e {
-	case SourceStateRunning:
-		return true
-	case SourceStateStopped:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for SourceChangeState.
 const (
 	SourceChangeStateRunning SourceChangeState = "Running"
@@ -607,6 +667,24 @@ func (e SourceConnectionTlsMode) Valid() bool {
 	case VerifyCa:
 		return true
 	case VerifyFull:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SourceKind.
+const (
+	SourceKindCustom   SourceKind = "custom"
+	SourceKindPostgres SourceKind = "postgres"
+)
+
+// Valid indicates whether the value is a known member of the SourceKind enum.
+func (e SourceKind) Valid() bool {
+	switch e {
+	case SourceKindCustom:
+		return true
+	case SourceKindPostgres:
 		return true
 	default:
 		return false
@@ -1214,6 +1292,44 @@ type ConsumerGroupList struct {
 	Groups []string `json:"groups"`
 }
 
+// CustomSource A customer's own program that writes topics, with a Kafka user of its own
+type CustomSource struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// CredentialsReady Whether the user's password is made, and no new one asked for
+	CredentialsReady  *bool            `json:"credentialsReady,omitempty"`
+	Deleting          *bool            `json:"deleting,omitempty"`
+	Id                string           `json:"id"`
+	Kind              CustomSourceKind `json:"kind"`
+	Message           string           `json:"message"`
+	Name              string           `json:"name"`
+	PasswordRotatedAt *time.Time       `json:"passwordRotatedAt,omitempty"`
+
+	// Phase Pending, Ready or Deleting
+	Phase string `json:"phase"`
+	Ready bool   `json:"ready"`
+
+	// Reason Pending, Starting, Ready, WaitingForUser, RotatingPassword, TopicRefused, Unreachable or Deleting
+	Reason string              `json:"reason"`
+	Topics []CustomSourceTopic `json:"topics"`
+
+	// User The source's Kafka user, source-<name>
+	User string `json:"user"`
+}
+
+// CustomSourceKind defines model for CustomSource.Kind.
+type CustomSourceKind string
+
+// CustomSourceTopic defines model for CustomSourceTopic.
+type CustomSourceTopic struct {
+	// HeldData Whether the topic held messages when it joined, which land nowhere
+	HeldData bool `json:"heldData"`
+
+	// Joined Whether the topic met the rules and joined the source
+	Joined bool   `json:"joined"`
+	Name   string `json:"name"`
+}
+
 // Customer defines model for Customer.
 type Customer struct {
 	// BootstrapAddress Where the customer's clients connect, once known
@@ -1655,6 +1771,18 @@ type MillisecondsThreshold struct {
 	Milliseconds int64 `json:"milliseconds"`
 }
 
+// NewCustomSource defines model for NewCustomSource.
+type NewCustomSource struct {
+	Kind NewCustomSourceKind `json:"kind"`
+	Name string              `json:"name"`
+
+	// Topics The topics the source's programs write
+	Topics []string `json:"topics"`
+}
+
+// NewCustomSourceKind defines model for NewCustomSource.Kind.
+type NewCustomSourceKind string
+
 // NewCustomer defines model for NewCustomer.
 type NewCustomer struct {
 	// DeletionProtection Whether deprovisioning is refused until it is turned off
@@ -1709,16 +1837,25 @@ type NewInvitation struct {
 	Role TeamRole `json:"role"`
 }
 
-// NewSource defines model for NewSource.
-type NewSource struct {
-	Connection SourceConnection `json:"connection"`
-	Id         string           `json:"id"`
-	Name       string           `json:"name"`
+// NewPostgresSource defines model for NewPostgresSource.
+type NewPostgresSource struct {
+	Connection SourceConnection      `json:"connection"`
+	Id         string                `json:"id"`
+	Kind       NewPostgresSourceKind `json:"kind"`
+	Name       string                `json:"name"`
 
 	// Provider Where the database runs
 	Provider    Provider   `json:"provider"`
 	RetentionMs int64      `json:"retentionMs"`
 	Tables      []TableRef `json:"tables"`
+}
+
+// NewPostgresSourceKind defines model for NewPostgresSource.Kind.
+type NewPostgresSourceKind string
+
+// NewSource defines model for NewSource.
+type NewSource struct {
+	union json.RawMessage
 }
 
 // NewTopic defines model for NewTopic.
@@ -1833,6 +1970,42 @@ type PositionPreview struct {
 	TieredSeconds *int64          `json:"tieredSeconds,omitempty"`
 	Topics        []TopicPosition `json:"topics"`
 }
+
+// PostgresSource defines model for PostgresSource.
+type PostgresSource struct {
+	CreatedAt time.Time `json:"createdAt"`
+	Database  string    `json:"database"`
+	Deleting  *bool     `json:"deleting,omitempty"`
+
+	// DropSlotSQL The SQL to drop the slot, while a deleted source cannot reach its database
+	DropSlotSQL *string            `json:"dropSlotSQL,omitempty"`
+	Host        string             `json:"host"`
+	Id          string             `json:"id"`
+	Kind        PostgresSourceKind `json:"kind"`
+	Message     string             `json:"message"`
+	Name        string             `json:"name"`
+
+	// Phase Pending, Snapshotting, Streaming, Stopped, Failed or Deleting
+	Phase string `json:"phase"`
+	Port  int    `json:"port"`
+
+	// Provider Where the database runs
+	Provider    Provider            `json:"provider"`
+	Ready       bool                `json:"ready"`
+	Reason      string              `json:"reason"`
+	RetentionMs int64               `json:"retentionMs"`
+	Role        string              `json:"role"`
+	Slot        *SlotHealth         `json:"slot,omitempty"`
+	State       PostgresSourceState `json:"state"`
+	Tables      []SourceTableStatus `json:"tables"`
+	TlsMode     string              `json:"tlsMode"`
+}
+
+// PostgresSourceKind defines model for PostgresSource.Kind.
+type PostgresSourceKind string
+
+// PostgresSourceState defines model for PostgresSource.State.
+type PostgresSourceState string
 
 // Problem An error, after RFC 9457
 type Problem struct {
@@ -1961,35 +2134,8 @@ type SlotHealth struct {
 
 // Source defines model for Source.
 type Source struct {
-	CreatedAt time.Time `json:"createdAt"`
-	Database  string    `json:"database"`
-	Deleting  *bool     `json:"deleting,omitempty"`
-
-	// DropSlotSQL The SQL to drop the slot, while a deleted source cannot reach its database
-	DropSlotSQL *string `json:"dropSlotSQL,omitempty"`
-	Host        string  `json:"host"`
-	Id          string  `json:"id"`
-	Message     string  `json:"message"`
-	Name        string  `json:"name"`
-
-	// Phase Pending, Snapshotting, Streaming, Stopped, Failed or Deleting
-	Phase string `json:"phase"`
-	Port  int    `json:"port"`
-
-	// Provider Where the database runs
-	Provider    Provider            `json:"provider"`
-	Ready       bool                `json:"ready"`
-	Reason      string              `json:"reason"`
-	RetentionMs int64               `json:"retentionMs"`
-	Role        string              `json:"role"`
-	Slot        *SlotHealth         `json:"slot,omitempty"`
-	State       SourceState         `json:"state"`
-	Tables      []SourceTableStatus `json:"tables"`
-	TlsMode     string              `json:"tlsMode"`
+	union json.RawMessage
 }
-
-// SourceState defines model for Source.State.
-type SourceState string
 
 // SourceCatalog defines model for SourceCatalog.
 type SourceCatalog struct {
@@ -2008,11 +2154,12 @@ type SourceCatalog struct {
 	Truncated bool `json:"truncated"`
 }
 
-// SourceChange defines model for SourceChange.
+// SourceChange A Postgres source's tables, retention and state, or a custom source's topics
 type SourceChange struct {
 	RetentionMs *int64             `json:"retentionMs,omitempty"`
 	State       *SourceChangeState `json:"state,omitempty"`
 	Tables      *[]TableRef        `json:"tables,omitempty"`
+	Topics      *[]string          `json:"topics,omitempty"`
 }
 
 // SourceChangeState defines model for SourceChange.State.
@@ -2045,6 +2192,9 @@ type SourceConnection struct {
 // SourceConnectionTlsMode defines model for SourceConnection.TlsMode.
 type SourceConnectionTlsMode string
 
+// SourceKind defines model for SourceKind.
+type SourceKind string
+
 // SourceList defines model for SourceList.
 type SourceList struct {
 	Sources []Source `json:"sources"`
@@ -2055,7 +2205,10 @@ type SourceOptions struct {
 	DefaultRetentionMs int64 `json:"defaultRetentionMs"`
 
 	// EgressAddresses The addresses Changeport connects to databases from, which they allowlist
-	EgressAddresses []string         `json:"egressAddresses"`
+	EgressAddresses []string `json:"egressAddresses"`
+
+	// MaxCustomTopics How many topics a custom source may write
+	MaxCustomTopics int              `json:"maxCustomTopics"`
 	MaxNameLength   int              `json:"maxNameLength"`
 	MaxTables       int              `json:"maxTables"`
 	Providers       []ProviderOption `json:"providers"`
@@ -2308,8 +2461,8 @@ type Topic struct {
 	// RetentionMs How long the topic keeps messages; absent for no limit
 	RetentionMs *int64 `json:"retentionMs,omitempty"`
 
-	// Source The Postgres source that writes the topic, which keeps it from being deleted
-	Source *string `json:"source,omitempty"`
+	// Sources The sources that write the topic, which keep it from being deleted
+	Sources []TopicSource `json:"sources"`
 
 	// Tiered Whether the topic offloads its history to tiered storage
 	Tiered bool `json:"tiered"`
@@ -2405,6 +2558,12 @@ type TopicProducers struct {
 	// most 10. Kafka keeps none for other producers, and knows none by client ID.
 	// The latest timestamps first.
 	Producers []TopicProducer `json:"producers"`
+}
+
+// TopicSource defines model for TopicSource.
+type TopicSource struct {
+	Kind SourceKind `json:"kind"`
+	Name string     `json:"name"`
 }
 
 // TopicUsage defines model for TopicUsage.
@@ -2863,6 +3022,208 @@ type DeclineTrialRequestJSONRequestBody = TrialDecline
 // RequestTrialJSONRequestBody defines body for RequestTrial for application/json ContentType.
 type RequestTrialJSONRequestBody = NewTrialRequest
 
+// AsNewPostgresSource returns the union data inside the NewSource as a NewPostgresSource
+func (t NewSource) AsNewPostgresSource() (NewPostgresSource, error) {
+	var body NewPostgresSource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromNewPostgresSource overwrites any union data inside the NewSource as the provided NewPostgresSource
+func (t *NewSource) FromNewPostgresSource(v NewPostgresSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"postgres"}`))
+	t.union = b
+	return err
+}
+
+// MergeNewPostgresSource performs a merge with any union data inside the NewSource, using the provided NewPostgresSource
+func (t *NewSource) MergeNewPostgresSource(v NewPostgresSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"postgres"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsNewCustomSource returns the union data inside the NewSource as a NewCustomSource
+func (t NewSource) AsNewCustomSource() (NewCustomSource, error) {
+	var body NewCustomSource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromNewCustomSource overwrites any union data inside the NewSource as the provided NewCustomSource
+func (t *NewSource) FromNewCustomSource(v NewCustomSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"custom"}`))
+	t.union = b
+	return err
+}
+
+// MergeNewCustomSource performs a merge with any union data inside the NewSource, using the provided NewCustomSource
+func (t *NewSource) MergeNewCustomSource(v NewCustomSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"custom"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t NewSource) Discriminator() (string, error) {
+	var discriminator struct {
+		Discriminator string `json:"kind"`
+	}
+	err := json.Unmarshal(t.union, &discriminator)
+	return discriminator.Discriminator, err
+}
+
+func (t NewSource) ValueByDiscriminator() (interface{}, error) {
+	discriminator, err := t.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	switch discriminator {
+	case "custom":
+		return t.AsNewCustomSource()
+	case "postgres":
+		return t.AsNewPostgresSource()
+	default:
+		return nil, errors.New("unknown discriminator value: " + discriminator)
+	}
+}
+
+func (t NewSource) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *NewSource) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsPostgresSource returns the union data inside the Source as a PostgresSource
+func (t Source) AsPostgresSource() (PostgresSource, error) {
+	var body PostgresSource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPostgresSource overwrites any union data inside the Source as the provided PostgresSource
+func (t *Source) FromPostgresSource(v PostgresSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"postgres"}`))
+	t.union = b
+	return err
+}
+
+// MergePostgresSource performs a merge with any union data inside the Source, using the provided PostgresSource
+func (t *Source) MergePostgresSource(v PostgresSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"postgres"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsCustomSource returns the union data inside the Source as a CustomSource
+func (t Source) AsCustomSource() (CustomSource, error) {
+	var body CustomSource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCustomSource overwrites any union data inside the Source as the provided CustomSource
+func (t *Source) FromCustomSource(v CustomSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"custom"}`))
+	t.union = b
+	return err
+}
+
+// MergeCustomSource performs a merge with any union data inside the Source, using the provided CustomSource
+func (t *Source) MergeCustomSource(v CustomSource) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"custom"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t Source) Discriminator() (string, error) {
+	var discriminator struct {
+		Discriminator string `json:"kind"`
+	}
+	err := json.Unmarshal(t.union, &discriminator)
+	return discriminator.Discriminator, err
+}
+
+func (t Source) ValueByDiscriminator() (interface{}, error) {
+	discriminator, err := t.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	switch discriminator {
+	case "custom":
+		return t.AsCustomSource()
+	case "postgres":
+		return t.AsPostgresSource()
+	default:
+		return nil, errors.New("unknown discriminator value: " + discriminator)
+	}
+}
+
+func (t Source) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *Source) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// GetConfig What the web app needs before anyone signs in
@@ -2964,10 +3325,10 @@ type ServerInterface interface {
 	// GetSourceOptions What a new Postgres CDC source may be, and where Changeport connects from
 	// (GET /api/customer/source-options)
 	GetSourceOptions(w http.ResponseWriter, r *http.Request)
-	// ListSources The customer's Postgres CDC sources
+	// ListSources The customer's sources, Postgres CDC sources and custom ones
 	// (GET /api/customer/sources)
 	ListSources(w http.ResponseWriter, r *http.Request)
-	// CreateSource Creates a source once its database passes the checks, for organization admins
+	// CreateSource Creates a source, for organization admins; a Postgres one once its database passes the checks, a custom one once its topics meet the rules
 	// (POST /api/customer/sources)
 	CreateSource(w http.ResponseWriter, r *http.Request)
 	// CheckSource Checks a database for a source, as Changeport will connect to it, for organization admins
@@ -2979,13 +3340,13 @@ type ServerInterface interface {
 	// ListSourceTables The tables of a database a source may sync, for organization admins
 	// (POST /api/customer/sources/tables)
 	ListSourceTables(w http.ResponseWriter, r *http.Request)
-	// DeleteSource Deletes a source, which drops its slot; for organization admins
+	// DeleteSource Deletes a source, for organization admins; a Postgres one drops its slot, a custom one's user goes at once
 	// (DELETE /api/customer/sources/{source})
 	DeleteSource(w http.ResponseWriter, r *http.Request, source SourceName, params DeleteSourceParams)
-	// GetSource A source, with each table's progress and its slot's health
+	// GetSource A source; a Postgres one with each table's progress and its slot's health
 	// (GET /api/customer/sources/{source})
 	GetSource(w http.ResponseWriter, r *http.Request, source SourceName)
-	// ChangeSource Changes a source's tables, retention or state, for organization admins
+	// ChangeSource Changes a Postgres source's tables, retention or state, or a custom source's topics, for organization admins
 	// (PATCH /api/customer/sources/{source})
 	ChangeSource(w http.ResponseWriter, r *http.Request, source SourceName)
 	// GetSourceCatalog The tables of an existing source's database, as the source controller last listed them for the table picker; for organization admins
@@ -2994,9 +3355,15 @@ type ServerInterface interface {
 	// RequestSourceCatalog Asks the source controller to list the tables of an existing source's database, which the console cannot log in to; for organization admins
 	// (POST /api/customer/sources/{source}/catalog)
 	RequestSourceCatalog(w http.ResponseWriter, r *http.Request, source SourceName)
+	// GetSourceClientProperties A client.properties with a custom source's user's credentials, for organization admins
+	// (GET /api/customer/sources/{source}/client-properties)
+	GetSourceClientProperties(w http.ResponseWriter, r *http.Request, source SourceName)
 	// SetSourcePassword Gives a source the role's new password, once it logs in; for organization admins
 	// (PUT /api/customer/sources/{source}/password)
 	SetSourcePassword(w http.ResponseWriter, r *http.Request, source SourceName)
+	// RotateSourcePassword Gives a custom source's user a new password, which stops the old one at once; for organization admins
+	// (POST /api/customer/sources/{source}/rotate-password)
+	RotateSourcePassword(w http.ResponseWriter, r *http.Request, source SourceName)
 	// AcknowledgeSchemaChanges Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
 	// (POST /api/customer/sources/{source}/schema-changes/acknowledge)
 	AcknowledgeSchemaChanges(w http.ResponseWriter, r *http.Request, source SourceName)
@@ -4072,6 +4439,32 @@ func (siw *ServerInterfaceWrapper) RequestSourceCatalog(w http.ResponseWriter, r
 	handler.ServeHTTP(w, r)
 }
 
+// GetSourceClientProperties operation middleware
+func (siw *ServerInterfaceWrapper) GetSourceClientProperties(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "source" -------------
+	var source SourceName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "source", r.PathValue("source"), &source, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSourceClientProperties(w, r, source)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SetSourcePassword operation middleware
 func (siw *ServerInterfaceWrapper) SetSourcePassword(w http.ResponseWriter, r *http.Request) {
 
@@ -4089,6 +4482,32 @@ func (siw *ServerInterfaceWrapper) SetSourcePassword(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SetSourcePassword(w, r, source)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RotateSourcePassword operation middleware
+func (siw *ServerInterfaceWrapper) RotateSourcePassword(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "source" -------------
+	var source SourceName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "source", r.PathValue("source"), &source, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RotateSourcePassword(w, r, source)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4984,6 +5403,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/customer/sources/{source}", wrapper.ChangeSource)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/sql", wrapper.GetSourceSQL)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/customer/sources/{source}/password", wrapper.SetSourcePassword)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/sources/{source}/client-properties", wrapper.GetSourceClientProperties)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/rotate-password", wrapper.RotateSourcePassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/slot-dropped", wrapper.ConfirmSlotDropped)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/schema-changes/acknowledge", wrapper.AcknowledgeSchemaChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/sources/{source}/catalog", wrapper.GetSourceCatalog)
@@ -8089,6 +8510,14 @@ type CreateSourceResponseObject interface {
 
 type CreateSource201JSONResponse Source
 
+func (t CreateSource201JSONResponse) MarshalJSON() ([]byte, error) {
+	return Source(t).MarshalJSON()
+}
+
+func (t *CreateSource201JSONResponse) UnmarshalJSON(b []byte) error {
+	return (*Source)(t).UnmarshalJSON(b)
+}
+
 func (response CreateSource201JSONResponse) VisitCreateSourceResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
@@ -8572,6 +9001,14 @@ type GetSourceResponseObject interface {
 
 type GetSource200JSONResponse Source
 
+func (t GetSource200JSONResponse) MarshalJSON() ([]byte, error) {
+	return Source(t).MarshalJSON()
+}
+
+func (t *GetSource200JSONResponse) UnmarshalJSON(b []byte) error {
+	return (*Source)(t).UnmarshalJSON(b)
+}
+
 func (response GetSource200JSONResponse) VisitGetSourceResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
@@ -8650,6 +9087,14 @@ type ChangeSourceResponseObject interface {
 }
 
 type ChangeSource200JSONResponse Source
+
+func (t ChangeSource200JSONResponse) MarshalJSON() ([]byte, error) {
+	return Source(t).MarshalJSON()
+}
+
+func (t *ChangeSource200JSONResponse) UnmarshalJSON(b []byte) error {
+	return (*Source)(t).UnmarshalJSON(b)
+}
 
 func (response ChangeSource200JSONResponse) VisitChangeSourceResponse(w http.ResponseWriter) error {
 
@@ -8917,6 +9362,95 @@ func (response RequestSourceCatalog503JSONResponse) VisitRequestSourceCatalogRes
 	return err
 }
 
+type GetSourceClientPropertiesRequestObject struct {
+	Source SourceName `json:"source"`
+}
+
+type GetSourceClientPropertiesResponseObject interface {
+	VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error
+}
+
+type GetSourceClientProperties200TextResponse string
+
+func (response GetSourceClientProperties200TextResponse) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(200)
+
+	_, err := w.Write([]byte(fmt.Sprint(response)))
+	return err
+}
+
+type GetSourceClientProperties401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSourceClientProperties401JSONResponse) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceClientProperties403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetSourceClientProperties403JSONResponse) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceClientProperties404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSourceClientProperties404JSONResponse) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceClientProperties409JSONResponse struct{ ConflictJSONResponse }
+
+func (response GetSourceClientProperties409JSONResponse) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceClientProperties503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response GetSourceClientProperties503JSONResponse) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SetSourcePasswordRequestObject struct {
 	Source SourceName `json:"source"`
 	Body   *SetSourcePasswordJSONRequestBody
@@ -9018,6 +9552,106 @@ func (response SetSourcePassword503JSONResponse) VisitSetSourcePasswordResponse(
 	return err
 }
 
+type RotateSourcePasswordRequestObject struct {
+	Source SourceName `json:"source"`
+}
+
+type RotateSourcePasswordResponseObject interface {
+	VisitRotateSourcePasswordResponse(w http.ResponseWriter) error
+}
+
+type RotateSourcePassword200JSONResponse Source
+
+func (t RotateSourcePassword200JSONResponse) MarshalJSON() ([]byte, error) {
+	return Source(t).MarshalJSON()
+}
+
+func (t *RotateSourcePassword200JSONResponse) UnmarshalJSON(b []byte) error {
+	return (*Source)(t).UnmarshalJSON(b)
+}
+
+func (response RotateSourcePassword200JSONResponse) VisitRotateSourcePasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotateSourcePassword401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RotateSourcePassword401JSONResponse) VisitRotateSourcePasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotateSourcePassword403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response RotateSourcePassword403JSONResponse) VisitRotateSourcePasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotateSourcePassword404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RotateSourcePassword404JSONResponse) VisitRotateSourcePasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotateSourcePassword409JSONResponse struct{ ConflictJSONResponse }
+
+func (response RotateSourcePassword409JSONResponse) VisitRotateSourcePasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotateSourcePassword503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response RotateSourcePassword503JSONResponse) VisitRotateSourcePasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type AcknowledgeSchemaChangesRequestObject struct {
 	Source SourceName `json:"source"`
 	Body   *AcknowledgeSchemaChangesJSONRequestBody
@@ -9027,7 +9661,7 @@ type AcknowledgeSchemaChangesResponseObject interface {
 	VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error
 }
 
-type AcknowledgeSchemaChanges200JSONResponse Source
+type AcknowledgeSchemaChanges200JSONResponse PostgresSource
 
 func (response AcknowledgeSchemaChanges200JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
 
@@ -12115,10 +12749,10 @@ type StrictServerInterface interface {
 	// GetSourceOptions What a new Postgres CDC source may be, and where Changeport connects from
 	// (GET /api/customer/source-options)
 	GetSourceOptions(ctx context.Context, request GetSourceOptionsRequestObject) (GetSourceOptionsResponseObject, error)
-	// ListSources The customer's Postgres CDC sources
+	// ListSources The customer's sources, Postgres CDC sources and custom ones
 	// (GET /api/customer/sources)
 	ListSources(ctx context.Context, request ListSourcesRequestObject) (ListSourcesResponseObject, error)
-	// CreateSource Creates a source once its database passes the checks, for organization admins
+	// CreateSource Creates a source, for organization admins; a Postgres one once its database passes the checks, a custom one once its topics meet the rules
 	// (POST /api/customer/sources)
 	CreateSource(ctx context.Context, request CreateSourceRequestObject) (CreateSourceResponseObject, error)
 	// CheckSource Checks a database for a source, as Changeport will connect to it, for organization admins
@@ -12130,13 +12764,13 @@ type StrictServerInterface interface {
 	// ListSourceTables The tables of a database a source may sync, for organization admins
 	// (POST /api/customer/sources/tables)
 	ListSourceTables(ctx context.Context, request ListSourceTablesRequestObject) (ListSourceTablesResponseObject, error)
-	// DeleteSource Deletes a source, which drops its slot; for organization admins
+	// DeleteSource Deletes a source, for organization admins; a Postgres one drops its slot, a custom one's user goes at once
 	// (DELETE /api/customer/sources/{source})
 	DeleteSource(ctx context.Context, request DeleteSourceRequestObject) (DeleteSourceResponseObject, error)
-	// GetSource A source, with each table's progress and its slot's health
+	// GetSource A source; a Postgres one with each table's progress and its slot's health
 	// (GET /api/customer/sources/{source})
 	GetSource(ctx context.Context, request GetSourceRequestObject) (GetSourceResponseObject, error)
-	// ChangeSource Changes a source's tables, retention or state, for organization admins
+	// ChangeSource Changes a Postgres source's tables, retention or state, or a custom source's topics, for organization admins
 	// (PATCH /api/customer/sources/{source})
 	ChangeSource(ctx context.Context, request ChangeSourceRequestObject) (ChangeSourceResponseObject, error)
 	// GetSourceCatalog The tables of an existing source's database, as the source controller last listed them for the table picker; for organization admins
@@ -12145,9 +12779,15 @@ type StrictServerInterface interface {
 	// RequestSourceCatalog Asks the source controller to list the tables of an existing source's database, which the console cannot log in to; for organization admins
 	// (POST /api/customer/sources/{source}/catalog)
 	RequestSourceCatalog(ctx context.Context, request RequestSourceCatalogRequestObject) (RequestSourceCatalogResponseObject, error)
+	// GetSourceClientProperties A client.properties with a custom source's user's credentials, for organization admins
+	// (GET /api/customer/sources/{source}/client-properties)
+	GetSourceClientProperties(ctx context.Context, request GetSourceClientPropertiesRequestObject) (GetSourceClientPropertiesResponseObject, error)
 	// SetSourcePassword Gives a source the role's new password, once it logs in; for organization admins
 	// (PUT /api/customer/sources/{source}/password)
 	SetSourcePassword(ctx context.Context, request SetSourcePasswordRequestObject) (SetSourcePasswordResponseObject, error)
+	// RotateSourcePassword Gives a custom source's user a new password, which stops the old one at once; for organization admins
+	// (POST /api/customer/sources/{source}/rotate-password)
+	RotateSourcePassword(ctx context.Context, request RotateSourcePasswordRequestObject) (RotateSourcePasswordResponseObject, error)
 	// AcknowledgeSchemaChanges Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
 	// (POST /api/customer/sources/{source}/schema-changes/acknowledge)
 	AcknowledgeSchemaChanges(ctx context.Context, request AcknowledgeSchemaChangesRequestObject) (AcknowledgeSchemaChangesResponseObject, error)
@@ -13473,6 +14113,32 @@ func (sh *strictHandler) RequestSourceCatalog(w http.ResponseWriter, r *http.Req
 	}
 }
 
+// GetSourceClientProperties operation middleware
+func (sh *strictHandler) GetSourceClientProperties(w http.ResponseWriter, r *http.Request, source SourceName) {
+	var request GetSourceClientPropertiesRequestObject
+
+	request.Source = source
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSourceClientProperties(ctx, request.(GetSourceClientPropertiesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSourceClientProperties")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSourceClientPropertiesResponseObject); ok {
+		if err := validResponse.VisitGetSourceClientPropertiesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // SetSourcePassword operation middleware
 func (sh *strictHandler) SetSourcePassword(w http.ResponseWriter, r *http.Request, source SourceName) {
 	var request SetSourcePasswordRequestObject
@@ -13499,6 +14165,32 @@ func (sh *strictHandler) SetSourcePassword(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SetSourcePasswordResponseObject); ok {
 		if err := validResponse.VisitSetSourcePasswordResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RotateSourcePassword operation middleware
+func (sh *strictHandler) RotateSourcePassword(w http.ResponseWriter, r *http.Request, source SourceName) {
+	var request RotateSourcePasswordRequestObject
+
+	request.Source = source
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RotateSourcePassword(ctx, request.(RotateSourcePasswordRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RotateSourcePassword")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RotateSourcePasswordResponseObject); ok {
+		if err := validResponse.VisitRotateSourcePasswordResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

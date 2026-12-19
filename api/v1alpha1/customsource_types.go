@@ -23,6 +23,9 @@ const RotatePasswordAnnotation = "changeport.io/rotate-password" //nolint:gosec 
 // The reasons of a CustomSource's Ready condition.
 const (
 	CustomSourceReasonReady = "Ready"
+	// CustomSourceReasonStarting: Changeport's own users for the customer's
+	// sources, which the first source brings, are not made yet.
+	CustomSourceReasonStarting = "Starting"
 	// CustomSourceReasonWaitingForUser: the user's Secret is not written yet.
 	CustomSourceReasonWaitingForUser = "WaitingForUser"
 	// CustomSourceReasonRotatingPassword: the old password is gone, and the

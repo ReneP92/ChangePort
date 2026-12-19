@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { errorText, type Source } from "@/api/client";
+import { errorText, type PostgresSource } from "@/api/client";
 import { useSetSourcePassword, useSourceSQL } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,7 +26,7 @@ export function PasswordDialog({
   source,
   passwordFromCustomer,
 }: {
-  source: Source;
+  source: PostgresSource;
   passwordFromCustomer: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -55,7 +55,7 @@ function NewPassword({
   passwordFromCustomer,
   onChanged,
 }: {
-  source: Source;
+  source: PostgresSource;
   passwordFromCustomer: boolean;
   onChanged: () => void;
 }) {

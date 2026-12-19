@@ -33,10 +33,12 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/clusters"
 	"github.com/ReneP92/changeport/internal/console/api"
+	"github.com/ReneP92/changeport/internal/customsource"
 	"github.com/ReneP92/changeport/internal/events"
 	email "github.com/ReneP92/changeport/internal/mail"
 	"github.com/ReneP92/changeport/internal/metrics"
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 	"github.com/ReneP92/changeport/internal/tail"
 	"github.com/ReneP92/changeport/internal/topics"
 )
@@ -122,6 +124,7 @@ type Server struct {
 	metrics       Metrics
 	sources       Sources
 	customSources CustomSources
+	subjects      customsource.Registry
 	databases     Databases
 	destinations  Destinations
 	// keyWait is how long creating a destination waits for its key.
@@ -181,10 +184,14 @@ type Options struct {
 	Clusters Clusters
 	Metrics  Metrics
 	// Sources keeps the customers' Postgres CDC sources, and Databases
-	// checks their databases. CustomSources reads their custom sources.
+	// checks their databases. CustomSources keeps their custom sources, and
+	// Subjects reads their schema registries' subjects, for the rules of
+	// custom sources' topics; the default asks each registry's Service in
+	// the customer's namespace, or RegistryURL's address.
 	Sources       Sources
 	Databases     Databases
 	CustomSources CustomSources
+	Subjects      customsource.Registry
 	// Destinations keeps the customers' Snowflake destinations, and
 	// KeyWait is how long creating one waits for the destination
 	// controller to generate its key; the default is 10 seconds.
@@ -236,6 +243,7 @@ func New(config Config, options Options) (*Server, error) {
 		metrics:        options.Metrics,
 		sources:        options.Sources,
 		customSources:  options.CustomSources,
+		subjects:       options.Subjects,
 		databases:      options.Databases,
 		destinations:   options.Destinations,
 		keyWait:        options.KeyWait,
@@ -256,6 +264,13 @@ func New(config Config, options Options) (*Server, error) {
 		egress:         options.EgressAddresses,
 		ui:             options.UI,
 		logger:         options.Logger,
+	}
+	if s.subjects == nil {
+		registry := &schemaregistry.Client{}
+		if options.RegistryURL != nil {
+			registry.URL = func(namespace string) string { return options.RegistryURL(schemaregistry.CustomerID(namespace)) }
+		}
+		s.subjects = registry
 	}
 	networks, err := egressPrefixes(s.egress)
 	switch {
@@ -1002,21 +1017,27 @@ func (s *Server) GetConnection(ctx context.Context, _ api.GetConnectionRequestOb
 	return connection, nil
 }
 
-// clientPropertiesDownload is a client.properties sent as a file to save.
+// clientPropertiesDownload is a client.properties sent as a file to save, as
+// <name>-client.properties.
 type clientPropertiesDownload struct {
-	customerID string
-	content    string
+	name    string
+	content string
 }
 
 // VisitGetClientPropertiesResponse implements api.GetClientPropertiesResponseObject.
 func (d clientPropertiesDownload) VisitGetClientPropertiesResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-client.properties"`, d.customerID))
-	// The file holds the admin user's password.
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-client.properties"`, d.name))
+	// The file holds a user's password.
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, err := w.Write([]byte(d.content))
 	return err
+}
+
+// VisitGetSourceClientPropertiesResponse implements api.GetSourceClientPropertiesResponseObject.
+func (d clientPropertiesDownload) VisitGetSourceClientPropertiesResponse(w http.ResponseWriter) error {
+	return d.VisitGetClientPropertiesResponse(w)
 }
 
 // GetClientProperties implements api.StrictServerInterface. Only the
@@ -1049,8 +1070,8 @@ func (s *Server) GetClientProperties(ctx context.Context, _ api.GetClientPropert
 	}
 	s.audit(ctx, principal, customer.Name, "credentials downloaded")
 	return clientPropertiesDownload{
-		customerID: customer.Name,
-		content:    provisioning.ClientPropertiesFile(customer.Name, customer.Status.BootstrapAddress, jaas, ca),
+		name:    customer.Name,
+		content: provisioning.ClientPropertiesFile(customer.Name, provisioning.AdminUser, customer.Status.BootstrapAddress, jaas, ca),
 	}, nil
 }
 
@@ -1157,13 +1178,13 @@ func (s *Server) ListTopics(ctx context.Context, _ api.ListTopicsRequestObject) 
 		if topics.Reserved(t.Name) {
 			continue
 		}
-		var source *string
-		if owner, ok := owned[t.Name]; ok {
-			source = ptr.To(owner)
+		sources := owned[t.Name]
+		if sources == nil {
+			sources = []api.TopicSource{}
 		}
 		list.Topics = append(list.Topics, api.Topic{
 			Health:            health.topic(t.Name),
-			Source:            source,
+			Sources:           sources,
 			Name:              t.Name,
 			Partitions:        t.Partitions,
 			ReplicationFactor: t.ReplicationFactor,
@@ -1475,9 +1496,21 @@ func (s *Server) DeleteTopic(ctx context.Context, request api.DeleteTopicRequest
 	if err != nil {
 		return nil, err
 	}
-	if source, ok := owned[request.Topic]; ok {
+	if source := postgresSourceOf(owned[request.Topic]); source != "" {
 		return api.DeleteTopic409JSONResponse{NotReadyJSONResponse: api.NotReadyJSONResponse(problem(http.StatusConflict,
 			"The topic belongs to a Postgres source", fmt.Sprintf("Postgres source %s writes topic %s. Remove its table from the source first, and the topic is yours to delete.", source, request.Topic)))}, nil
+	}
+	if sources := owned[request.Topic]; len(sources) > 0 {
+		names := make([]string, len(sources))
+		for i, source := range sources {
+			names[i] = source.Name
+		}
+		who := "Custom source " + names[0] + " writes"
+		if len(names) > 1 {
+			who = "Custom sources " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " write"
+		}
+		return api.DeleteTopic409JSONResponse{NotReadyJSONResponse: api.NotReadyJSONResponse(problem(http.StatusConflict,
+			"The topic belongs to a custom source", fmt.Sprintf("%s topic %s. Remove it from its sources first, and the topic is yours to delete.", who, request.Topic)))}, nil
 	}
 	err = s.clusters.DeleteTopic(ctx, customer.Name, request.Topic)
 	switch {
@@ -1519,7 +1552,7 @@ func (s *Server) ChangeTopic(ctx context.Context, request api.ChangeTopicRequest
 	if err != nil {
 		return nil, err
 	}
-	if source, ok := owned[request.Topic]; ok {
+	if source := postgresSourceOf(owned[request.Topic]); source != "" {
 		return api.ChangeTopic409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(problem(http.StatusConflict,
 			"The topic belongs to a Postgres source", fmt.Sprintf("Postgres source %s writes topic %s, and keeps its settings.", source, request.Topic)))}, nil
 	}
