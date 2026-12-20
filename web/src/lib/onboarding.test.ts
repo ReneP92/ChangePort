@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ConsumerGroupLag, TailMessage, Topic } from "@/api/client";
 import examples from "@/lib/connecting-examples.json";
 import {
-  exampleEnvironment,
   finishOnboarding,
   firstMessage,
   onboardingDone,
@@ -71,11 +70,13 @@ describe("shouldWelcome", () => {
 
 describe("onboardingExamples", () => {
   test("are the guide's Python, Go and JavaScript examples, in that order", () => {
-    expect(onboardingExamples(examples).map((e) => e.language)).toEqual([
-      "Python",
-      "Go",
-      "Node.js",
-    ]);
+    for (const programs of [examples.writing, examples.reading]) {
+      expect(onboardingExamples(programs).map((e) => e.language)).toEqual([
+        "Python",
+        "Go",
+        "Node.js",
+      ]);
+    }
   });
 });
 
@@ -123,20 +124,5 @@ describe("firstMessage", () => {
     expect(
       firstMessage("orders", since, [], [topic("payments", { bytesInPerSecond: 12 })], []).arrived,
     ).toBe(false);
-  });
-});
-
-describe("exampleEnvironment", () => {
-  test("sets what the examples read, with the password from client.properties", () => {
-    expect(exampleEnvironment("bootstrap.acme.kafka.changeport.io:9094", "admin", "orders")).toBe(
-      [
-        "export KAFKA_BOOTSTRAP=bootstrap.acme.kafka.changeport.io:9094",
-        "export KAFKA_USERNAME=admin",
-        `export KAFKA_PASSWORD="$(sed -n 's/.*password="\\([^"]*\\)".*/\\1/p' client.properties)"`,
-        "# On AWS, the ID of the availability zone your app runs in, such as use1-az1",
-        'export KAFKA_CLIENT_RACK=""',
-        "export TOPIC=orders",
-      ].join("\n"),
-    );
   });
 });

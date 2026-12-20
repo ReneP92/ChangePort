@@ -54,16 +54,19 @@ it back.
    created.
 
 2. **A topic**, created in the usual form with its guardrails, or one the
-   customer has.
+   customer has. Topics a source writes are not offered, as Kafka refuses
+   messages to them from the credentials of the next step.
 
 3. **Connect.** The download saves `client.properties` under the name the
    examples read it by. Then come the variables the examples read, with the
    bootstrap address, the user and the topic filled in and the password
-   read from `client.properties`, and the examples of the
+   read from `client.properties`, and two programs of the
    [connection guide](../site/content/docs/connecting.md) in Python, Go and JavaScript (Node.js),
-   which `hack/connecting-guide-test.sh` runs against kind.
+   one that sends a message and one that reads it back,
+   which `hack/connecting-guide-test.sh` runs against kind. Both use the
+   cluster's general credentials: a first message needs no source.
 
-4. **First message.** The customer runs their example, and the page shows
+4. **First message.** The customer runs the two programs, and the page shows
    their message as it arrives, from the topic's live messages, then the
    consumer group that read it back. Members, who cannot read messages,
    see it arrive by the topic's traffic.
@@ -72,24 +75,35 @@ The overview of a ready cluster, in the order a customer needs it: its
 active alerts and what needs attention, which ask them to act; the brokers'
 health, with the transactions open and how long the oldest has been;
 throughput, with what changed meanwhile; how data flows from producers
-through topics to consumer groups, which leads to the Connect page while
-nothing flows yet; the topics with their retention, tiering, size and
+through topics to consumer groups, which while nothing flows yet leads to
+adding a source for an app that writes, and to the Connect page for one that
+reads; the topics with their retention, tiering, size and
 traffic; and how far behind each consumer group is, in plain language, with
 its lag over the last hour.
 
 **Connect**, a page of its own under each environment in the sidebar, is how
-apps connect: those that write and those that read alike, with the same
-address and credentials, so it is not a kind of source. It shows the
-bootstrap address, the security settings and the user, with
-`client.properties` for admins (members are told to ask one), and the
-connection guide's examples in every language it has, Python, Go and
-JavaScript first as on the welcome page, for a topic the customer picks.
-None is picked for them, as each example writes a test message, which the
-topic's own consumers read too. Topics a source writes are not offered: a
-Postgres source's, as the message would land among the database's changes,
-and a custom source's, which only its own user writes. Until a
-topic is picked, the examples write to `my-topic`; a cluster without topics
-of its own links admins to create one and tells members to ask an admin.
+apps that read connect. Apps that write are sources: a custom source gives
+each a Kafka user of its own, which writes only its topics, and shows its
+own examples ([custom-sources.md](custom-sources.md)), where the general
+credentials may do far more. So the page, from the top:
+
+- **Does your app write to topics?** sends admins to add a custom source,
+  and members to the sources, telling them to ask an admin for one.
+- **Connection** shows the bootstrap address, the security settings and the
+  user, with `client.properties` for admins (members are told to ask one).
+- **Read a topic** has the connection guide's programs that read, in every
+  language it has, Python, Go and JavaScript first as on the welcome page,
+  for the first of the topics or another the viewer picks: a consumer group
+  of its own takes nothing from the topic's others. Topics a source writes
+  are not offered, and the card says why: they hold Avro, which the programs
+  don't decode. Until there is one to read, the programs name `my-topic`; a
+  cluster without any topic links admins to create one and tells members to
+  ask an admin.
+- **Write without a source**, folded, has the programs that write, for what
+  a custom source doesn't take: formats other than Avro, and compacted
+  topics. No topic is picked there, as each program writes a test message,
+  which the topic's consumers read too, and those a source writes are not
+  offered, as Kafka refuses the message.
 
 Keeping the brokers ready and every partition in sync is Changeport's job,
 so while they are, **Health** says so in a line, with the open transactions,
@@ -206,7 +220,7 @@ The console asks Kafka directly, on each request: open transactions with
 describe transactional IDs and nothing more; the producers with
 `DescribeProducers`, which Kafka authorizes as reading a topic, as the
 read-only user of the topic tail, which returns no messages here. The
-connection guide's examples set `acks=all` and idempotence outright, and
+connection guide's programs that write set `acks=all` and idempotence outright, and
 show exactly once from topic to topic
 ([connecting.md](../site/content/docs/connecting.md#delivery-guarantees)).
 

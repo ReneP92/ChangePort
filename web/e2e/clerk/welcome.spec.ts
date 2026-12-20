@@ -54,6 +54,13 @@ test("an admin creates a topic, connects, and sees their first message arrive", 
   await expect(main.getByText(`export TOPIC=${topic}`)).toBeVisible();
   await main.getByRole("tab", { name: "Go" }).click();
   await expect(main.getByText("github.com/twmb/franz-go").first()).toBeVisible();
+  // One program that writes, then one that reads.
+  await expect(main.getByRole("figure").filter({ hasText: "Send a message" })).toContainText(
+    "producer.ProduceSync",
+  );
+  await expect(main.getByRole("figure").filter({ hasText: "Read it back" })).toContainText(
+    "consumer.PollRecords",
+  );
   await expectNoSidewaysScroll(page);
   const downloading = page.waitForEvent("download");
   await main.getByRole("button", { name: "Download client.properties" }).click();

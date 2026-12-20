@@ -419,9 +419,8 @@ never held to the rules, so:
   address, "Download client.properties" for admins (audited), and "Rotate
   password".
 - **Code samples:** an Avro producer per language (Java, Python, Go,
-  Node.js), reading the environment variables the Connect page uses, but for
-  the consumer's zone, plus
-  the registry's, for the first of the source's topics or another the viewer
+  Node.js), reading the environment variables the Connect page's programs
+  that write use, plus the registry's, for the first of the source's topics or another the viewer
   picks. An example registers its order's key for the topic, for good, so the
   page and the doc say to try them on a topic made for it. The samples come from a
   new customer doc, `site/content/docs/custom-sources.md`, extracted like
@@ -438,6 +437,10 @@ never held to the rules, so:
 
 **Elsewhere:**
 
+- **Connect** is for apps that read, and sends those that write here first.
+  What a custom source doesn't take, other formats than Avro and compacted
+  topics, keeps its examples there, with the `admin` user
+  ([console.md](console.md)).
 - **Topics:** a topic shows every source that writes it (the API's single
   `Topic.source` becomes a list of sources with their kinds). A topic a
   custom source writes can't be deleted until no source has it ("Remove it

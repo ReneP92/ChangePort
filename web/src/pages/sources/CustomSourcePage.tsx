@@ -401,7 +401,7 @@ export function ExamplesCard({
         )}
         {topic && bootstrap && registryURL ? (
           <Examples
-            examples={examples}
+            programs={[{ examples }]}
             environment={sourceEnvironment({
               bootstrap,
               username: source.user,

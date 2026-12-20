@@ -702,6 +702,14 @@ function codeTabs(): void {
     }
   };
 
+  // The groups above change their height with the language, so the page
+  // scrolls by as much to keep the tab where the reader chose it.
+  const chooseAt = (tab: HTMLElement) => {
+    const before = tab.getBoundingClientRect().top;
+    choose(tab.dataset.language!);
+    scrollBy({ top: tab.getBoundingClientRect().top - before, behavior: "instant" });
+  };
+
   for (const group of groups) {
     const list = group.querySelector<HTMLElement>("[data-tablist]")!;
     const tabs = tabsOf(group);
@@ -713,7 +721,7 @@ function codeTabs(): void {
       tab.setAttribute("aria-controls", panel.id);
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-labelledby", tab.id);
-      tab.addEventListener("click", () => choose(tab.dataset.language!));
+      tab.addEventListener("click", () => chooseAt(tab));
     }
     list.addEventListener("keydown", (event) => {
       const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
@@ -728,7 +736,7 @@ function codeTabs(): void {
       }
       event.preventDefault();
       const tab = tabs[(next + tabs.length) % tabs.length]!;
-      choose(tab.dataset.language!);
+      chooseAt(tab);
       tab.focus();
     });
     list.hidden = false;

@@ -3,15 +3,20 @@ import type { Customer } from "@/api/client";
 import { useConnection, useDownloadClientProperties } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import connectingExamples from "@/lib/connecting-examples.json";
-import { exampleEnvironment, onboardingExamples } from "@/lib/onboarding";
-import { Examples } from "@/pages/connect/Examples";
+import { readingEnvironment } from "@/lib/examples";
+import { onboardingExamples } from "@/lib/onboarding";
+import { Examples, type Program } from "@/pages/connect/Examples";
 import { StepTitle } from "@/pages/welcome/StepTitle";
 
-const examples = onboardingExamples(connectingExamples);
+const programs: [Program, Program] = [
+  { title: "Send a message", examples: onboardingExamples(connectingExamples.writing) },
+  { title: "Read it back", examples: onboardingExamples(connectingExamples.reading) },
+];
 
 /**
  * How the customer's apps connect: client.properties, the variables the
- * examples read, and the examples of the connection guide in their language.
+ * examples read, and the connection guide's programs in their language, one
+ * that writes to the topic and one that reads it.
  */
 export function ConnectStep({
   customer,
@@ -58,10 +63,13 @@ export function ConnectStep({
           {downloadError}
         </p>
       )}
-      <Examples examples={examples} environment={exampleEnvironment(bootstrap, username, topic)} />
+      <Examples
+        programs={programs}
+        environment={readingEnvironment({ bootstrap, username, topic })}
+      />
       <p className="text-muted-foreground">
-        Each example sends a message to {topic} and reads it back as a consumer group. Run it in the
-        next step, and watch your message arrive.
+        Save the two programs in files of their own. One sends a message to {topic}, and the other
+        reads it back as a consumer group. Run them in the next step, and watch your message arrive.
       </p>
     </>
   );

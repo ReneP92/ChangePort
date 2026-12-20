@@ -7,7 +7,9 @@ its own, which may write its topics and nothing else, and holds its messages
 to a few rules, so that whoever reads them can rely on their shape.
 
 For a Postgres database you need no program:
-[a Postgres source](postgres.md) streams its tables.
+[a Postgres source](postgres.md) streams its tables. For a program that only
+reads, or writes something other than Avro, see
+[Connecting to your Kafka cluster](connecting.md).
 
 ## Adding a source
 
@@ -240,7 +242,7 @@ print("python wrote and deleted order", order_id)
 
 With [franz-go](https://github.com/twmb/franz-go), its schema registry client
 and its author's Avro package
-(`go get github.com/twmb/franz-go github.com/twmb/franz-go/pkg/sr github.com/twmb/avro`).
+(`go get github.com/twmb/franz-go/pkg/kgo github.com/twmb/franz-go/pkg/sasl/scram github.com/twmb/franz-go/pkg/sr github.com/twmb/avro`).
 
 ```go
 package main

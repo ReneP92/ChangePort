@@ -1,6 +1,7 @@
 /**
  * The client examples of the customer docs, which tests run against a
- * cluster on kind: the connection guide's, site/content/docs/connecting.md
+ * cluster on kind: the connection guide's programs that read a topic and
+ * those that write to one, site/content/docs/connecting.md
  * (hack/connecting-guide-test.sh), and the custom sources doc's producers,
  * site/content/docs/custom-sources.md (hack/custom-source-examples-test.sh).
  * The console shows the same code. bun run generate extracts them into
@@ -22,7 +23,48 @@ export interface Example {
  * client.properties, which admins download, so that it never shows on
  * screen.
  */
-export const passwordVariable = `export KAFKA_PASSWORD="$(sed -n 's/.*password="\\([^"]*\\)".*/\\1/p' client.properties)"`;
+const passwordVariable = `export KAFKA_PASSWORD="$(sed -n 's/.*password="\\([^"]*\\)".*/\\1/p' client.properties)"`;
+
+/**
+ * The topics the connection guide's examples suit, which no source writes: a
+ * source's hold Avro, which they don't decode, and Kafka refuses messages to
+ * them from the credentials the examples use.
+ */
+export function exampleTopics<T extends { sources: unknown[] }>(topics: T[]): T[] {
+  return topics.filter((topic) => topic.sources.length === 0);
+}
+
+/** What a program connects to the cluster with, and the topic it reads or writes. */
+export interface ExampleConnection {
+  bootstrap: string;
+  username: string;
+  topic: string;
+}
+
+/**
+ * The shell lines that set the variables every example reads, and between
+ * them and the topic those only some do.
+ */
+export function exampleEnvironment(
+  { bootstrap, username, topic }: ExampleConnection,
+  more: string[] = [],
+): string {
+  return [
+    `export KAFKA_BOOTSTRAP=${bootstrap}`,
+    `export KAFKA_USERNAME=${username}`,
+    passwordVariable,
+    ...more,
+    `export TOPIC=${topic}`,
+  ].join("\n");
+}
+
+/** The environment of the connection guide's examples that read a topic, which those that write one can share. */
+export function readingEnvironment(connection: ExampleConnection): string {
+  return exampleEnvironment(connection, [
+    "# On AWS, the ID of the availability zone your app runs in, such as use1-az1",
+    'export KAFKA_CLIENT_RACK=""',
+  ]);
+}
 
 /** The languages most teams new to Kafka start in, by the docs' headings. */
 export const starterLanguages = ["Python", "Go", "Node.js"];
@@ -36,10 +78,10 @@ export function startersFirst(examples: Example[]): Example[] {
 }
 
 /**
- * Takes each section of a doc's Examples, in order: its first code
+ * Takes each language under a heading of a doc, in order: its first code
  * block, and the command in parentheses before it that installs the client.
  */
-export function extractExamples(markdown: string): Example[] {
+export function extractExamples(markdown: string, heading: string): Example[] {
   const examples: Example[] = [];
   let inExamples = false;
   let current: { language: string; prose: string[] } | null = null;
@@ -64,7 +106,7 @@ export function extractExamples(markdown: string): Example[] {
       continue;
     }
     if (line.startsWith("## ")) {
-      inExamples = line === "## Examples";
+      inExamples = line === `## ${heading}`;
       current = null;
     } else if (inExamples && line.startsWith("### ")) {
       current = { language: line.slice(4), prose: [] };

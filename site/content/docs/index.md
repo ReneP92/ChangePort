@@ -10,8 +10,8 @@ language first and Kafka's own terms second.
   keeps your data safe, and what the platform decides so that you don't
   have to.
 - **[Connecting to your Kafka cluster](connecting.md):** your connection
-  details, the settings that matter, and examples in Java, Python, Go and
-  Node.js.
+  details, the settings that matter, and programs that read a topic in
+  Java, Python, Go and Node.js.
 
 ## Using Kafka
 

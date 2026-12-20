@@ -68,11 +68,16 @@ const code: { page: string; heading: string; language: string; tested: boolean }
   { page: "connecting", heading: "Your connection details", language: "properties", tested: true },
   { page: "connecting", heading: "Set client.rack on consumers", language: "bash", tested: false },
   { page: "connecting", heading: "Set client.rack on consumers", language: "bash", tested: false },
+  // Those that read a topic, then those that write to one.
   { page: "connecting", heading: "Java", language: "java", tested: true },
   { page: "connecting", heading: "Python", language: "python", tested: true },
   { page: "connecting", heading: "Go", language: "go", tested: true },
   { page: "connecting", heading: "Node.js", language: "js", tested: true },
   { page: "connecting", heading: "Command line", language: "bash", tested: true },
+  { page: "connecting", heading: "Java", language: "java", tested: true },
+  { page: "connecting", heading: "Python", language: "python", tested: true },
+  { page: "connecting", heading: "Go", language: "go", tested: true },
+  { page: "connecting", heading: "Node.js", language: "js", tested: true },
   { page: "connecting", heading: "Read, process, write in Java", language: "java", tested: true },
   // hack/custom-source-examples-test.sh runs these.
   { page: "custom-sources", heading: "Java", language: "java", tested: true },

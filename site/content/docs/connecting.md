@@ -23,6 +23,10 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 - **User:** `admin` may create, read, write and delete every topic and
   consumer group of your cluster, and use transactions. Keep the password
   out of source control, for example in your platform's secret store.
+- **Apps that write:** give each a user of its own rather than `admin`, by
+  adding it as a [custom source](custom-sources.md) under **Sources**. For
+  what a custom source doesn't take, such as JSON, see
+  [Writing to a topic](#writing-to-a-topic).
 - **TLS certificate:** issued by Let's Encrypt, which every mainstream
   operating system and language runtime trusts, so clients need no
   certificate configuration.
@@ -41,7 +45,8 @@ sends land exactly once.
 Do not set `retries` to a small number. Our failover tests show the
 difference: Kafka's own console producer retries only 3 times by default,
 and that turns a zone outage into failed sends, while producers with the
-default settings deliver every message.
+default settings deliver every message. For more than a quick test with it,
+pass `--command-property retries=2147483647`.
 
 ### Set `client.rack` on consumers
 
@@ -98,6 +103,11 @@ messages are read in the order they were written: use the ID of what a
 message is about, such as an order ID, as its key. Messages without a key
 are spread over the partitions, with no order between them.
 
+Clients differ in which partition they pick for a key, so programs that
+write the same topic with different clients need the same setting
+([One partitioner for every writer](custom-sources.md#one-partitioner-for-every-writer)).
+The examples below have it.
+
 Adding partitions to a topic sends a key's new messages to another partition
 than its earlier ones, so for a while they may be read out of order; the
 console says so before you add them
@@ -149,11 +159,18 @@ that hangs
 
 ## Examples
 
-Each example produces a message, consumes it back as a consumer group, and
-commits its offset once it has processed it.
-They take the connection details from environment variables:
-`KAFKA_BOOTSTRAP`, `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `KAFKA_CLIENT_RACK`
-and `TOPIC`.
+The programs below take the connection details from environment variables:
+`KAFKA_BOOTSTRAP`, `KAFKA_USERNAME`, `KAFKA_PASSWORD` and `TOPIC`, and those
+that read also `KAFKA_CLIENT_RACK`. The console's **Connect** page fills them
+in for you. Save each program in a file of its own.
+
+## Reading a topic
+
+Each program reads a topic as a consumer group, from its oldest message, and
+commits a message's offset once it has processed it. It runs until you stop
+it with Ctrl-C, and carries on from there the next time. They print messages
+as text: a source's topics hold Avro, which takes
+[an Avro deserializer](postgres.md#what-arrives-in-kafka).
 
 ### Java
 
@@ -165,44 +182,40 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.clients.producer.KafkaProducer;
-import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.WakeupException;
 
-public class Example {
+public class Read {
     public static void main(String[] args) throws Exception {
         Properties config = new Properties();
         try (var in = new FileInputStream("client.properties")) {
             config.load(in);
         }
-        String topic = System.getenv("TOPIC");
-
-        Properties producerConfig = new Properties();
-        producerConfig.putAll(config);
-        // Every in-sync replica has it before it counts as sent, and a retry
-        // never writes it twice.
-        producerConfig.put("acks", "all");
-        producerConfig.put("enable.idempotence", "true");
-        producerConfig.put("key.serializer", "org.apache.kafka.common.serialization.StringSerializer");
-        producerConfig.put("value.serializer", "org.apache.kafka.common.serialization.StringSerializer");
-        try (var producer = new KafkaProducer<String, String>(producerConfig)) {
-            producer.send(new ProducerRecord<>(topic, "order-1", "hello from Java")).get();
-        }
-
-        Properties consumerConfig = new Properties();
-        consumerConfig.putAll(config);
-        consumerConfig.put("group.id", "example-java");
-        consumerConfig.put("auto.offset.reset", "earliest");
+        config.put("group.id", "example-java");
+        config.put("auto.offset.reset", "earliest");
         // Commit after processing, not on a timer.
-        consumerConfig.put("enable.auto.commit", "false");
+        config.put("enable.auto.commit", "false");
         // Never what an aborted transaction wrote.
-        consumerConfig.put("isolation.level", "read_committed");
+        config.put("isolation.level", "read_committed");
         // The availability zone ID your application runs in, such as use1-az1.
-        consumerConfig.put("client.rack", System.getenv("KAFKA_CLIENT_RACK"));
-        consumerConfig.put("key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
-        consumerConfig.put("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
-        try (var consumer = new KafkaConsumer<String, String>(consumerConfig)) {
-            consumer.subscribe(List.of(topic));
-            for (int i = 0; i < 30; i++) {
+        config.put("client.rack", System.getenv("KAFKA_CLIENT_RACK"));
+        config.put("key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+        config.put("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+
+        var consumer = new KafkaConsumer<String, String>(config);
+        // Ctrl-C ends the wait for messages. Closing the consumer then leaves
+        // the group, so that another takes over its partitions at once.
+        var main = Thread.currentThread();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            consumer.wakeup();
+            try {
+                main.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        try (consumer) {
+            consumer.subscribe(List.of(System.getenv("TOPIC")));
+            while (true) {
                 var records = consumer.poll(Duration.ofSeconds(1));
                 for (var record : records) {
                     System.out.println("java consumed: " + record.value());
@@ -210,10 +223,10 @@ public class Example {
                 if (!records.isEmpty()) {
                     // Processed: now the group may move past them.
                     consumer.commitSync();
-                    return;
                 }
             }
-            throw new IllegalStateException("nothing consumed");
+        } catch (WakeupException e) {
+            System.out.println("java stopped");
         }
     }
 }
@@ -231,30 +244,14 @@ setting `sasl.mechanisms`.
 ```python
 import os
 
-from confluent_kafka import Consumer, Producer
+from confluent_kafka import Consumer
 
-config = {
+consumer = Consumer({
     "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"],
     "security.protocol": "SASL_SSL",
     "sasl.mechanisms": "SCRAM-SHA-512",
     "sasl.username": os.environ["KAFKA_USERNAME"],
     "sasl.password": os.environ["KAFKA_PASSWORD"],
-}
-topic = os.environ["TOPIC"]
-
-producer = Producer({
-    **config,
-    # Every in-sync replica has it before it counts as sent, and a retry
-    # never writes it twice.
-    "acks": "all",
-    "enable.idempotence": True,
-})
-producer.produce(topic, key="order-1", value="hello from Python")
-if producer.flush(30) != 0:
-    raise SystemExit("not delivered")
-
-consumer = Consumer({
-    **config,
     "group.id": "example-python",
     "auto.offset.reset": "earliest",
     # Commit after processing, not on a timer.
@@ -262,24 +259,239 @@ consumer = Consumer({
     # The availability zone ID your application runs in, such as use1-az1.
     "client.rack": os.environ["KAFKA_CLIENT_RACK"],
 })
-consumer.subscribe([topic])
-for _ in range(30):
-    message = consumer.poll(1.0)
-    if message is not None and message.error() is None:
-        print("python consumed:", message.value().decode())
+consumer.subscribe([os.environ["TOPIC"]])
+try:
+    while True:
+        message = consumer.poll(1.0)
+        if message is None:
+            continue
+        if message.error() is not None:
+            print("python could not read:", message.error())
+            continue
+        value = message.value()
+        print("python consumed:", None if value is None else value.decode(errors="replace"))
         # Processed: now the group may move past it.
         consumer.commit(message=message, asynchronous=False)
-        break
-else:
-    raise SystemExit("nothing consumed")
-consumer.close()
+except KeyboardInterrupt:
+    print("python stopped")
+finally:
+    # Leaves the group, so that another takes over its partitions at once.
+    consumer.close()
 ```
 
 ### Go
 
 With [franz-go](https://github.com/twmb/franz-go)
-(`go get github.com/twmb/franz-go`). It reports less about itself than the
-other clients, so the console shows its producers without their names
+(`go get github.com/twmb/franz-go/pkg/kgo github.com/twmb/franz-go/pkg/sasl/scram`).
+
+```go
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"os"
+	"os/signal"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl/scram"
+)
+
+func main() {
+	// Ctrl-C ends the wait for messages.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	consumer, err := kgo.NewClient(
+		kgo.SeedBrokers(os.Getenv("KAFKA_BOOTSTRAP")),
+		kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}),
+		kgo.SASL(scram.Auth{User: os.Getenv("KAFKA_USERNAME"), Pass: os.Getenv("KAFKA_PASSWORD")}.AsSha512Mechanism()),
+		kgo.ConsumerGroup("example-go"),
+		kgo.ConsumeTopics(os.Getenv("TOPIC")),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		// Commit after processing, not on a timer.
+		kgo.DisableAutoCommit(),
+		// The group hands no partition on between a poll and its commit, so
+		// that no other consumer processes the same messages meanwhile.
+		kgo.BlockRebalanceOnPoll(),
+		// Never what an aborted transaction wrote.
+		kgo.FetchIsolationLevel(kgo.ReadCommitted()),
+		// The availability zone ID your application runs in, such as use1-az1.
+		kgo.Rack(os.Getenv("KAFKA_CLIENT_RACK")),
+	)
+	if err != nil {
+		panic(err)
+	}
+	// Leaves the group, so that another takes over its partitions at once.
+	defer consumer.CloseAllowingRebalance()
+
+	for {
+		// Few at a time, as the group waits for them, and so does Ctrl-C.
+		fetches := consumer.PollRecords(ctx, 100)
+		if ctx.Err() != nil {
+			fmt.Println("go stopped")
+			return
+		}
+		if err := fetches.Err(); err != nil {
+			panic(err)
+		}
+		records := fetches.Records()
+		for _, record := range records {
+			fmt.Println("go consumed:", string(record.Value))
+		}
+		// Processed: now the group may move past them, also when stopped
+		// meanwhile.
+		if err := consumer.CommitRecords(context.Background(), records...); err != nil {
+			panic(err)
+		}
+		consumer.AllowRebalance()
+	}
+}
+```
+
+### Node.js
+
+With Confluent's
+[JavaScript client](https://www.npmjs.com/package/@confluentinc/kafka-javascript)
+(`npm install @confluentinc/kafka-javascript`), which is built on librdkafka
+and takes the same settings as the Python client.
+
+```js
+const { Kafka } = require("@confluentinc/kafka-javascript").KafkaJS;
+
+async function main() {
+  const consumer = new Kafka({
+    "bootstrap.servers": process.env.KAFKA_BOOTSTRAP,
+    "security.protocol": "sasl_ssl",
+    "sasl.mechanisms": "SCRAM-SHA-512",
+    "sasl.username": process.env.KAFKA_USERNAME,
+    "sasl.password": process.env.KAFKA_PASSWORD,
+    "group.id": "example-node",
+    "auto.offset.reset": "earliest",
+    // Commit after processing, not on a timer.
+    "enable.auto.commit": false,
+    // The availability zone ID your application runs in, such as use1-az1.
+    "client.rack": process.env.KAFKA_CLIENT_RACK,
+  }).consumer();
+  await consumer.connect();
+  // Ctrl-C leaves the group, so that another takes over its partitions at once.
+  process.once("SIGINT", async () => {
+    await consumer.disconnect();
+    console.log("node stopped");
+  });
+  await consumer.subscribe({ topics: [process.env.TOPIC] });
+  await consumer.run({
+    eachMessage: async ({ topic, partition, message }) => {
+      console.log("node consumed:", message.value && message.value.toString());
+      // Processed: now the group may move past it.
+      await consumer.commitOffsets([
+        { topic, partition, offset: (BigInt(message.offset) + 1n).toString() },
+      ]);
+    },
+  });
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+
+### Command line
+
+Kafka's own tools take `client.properties` with `--command-config`. The
+first command lists your topics, the second prints one's messages from the
+oldest, until you stop it with Ctrl-C:
+
+```bash
+kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP" --command-config client.properties --list
+kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP" --command-config client.properties --topic "$TOPIC" --from-beginning
+```
+
+Older versions of the console consumer take it with `--consumer.config`.
+
+## Writing to a topic
+
+**Can your app write Avro? Add it as a [custom source](custom-sources.md)
+instead.** It then gets a Kafka user of its own, which writes its topics and
+nothing else, and its page in the console has examples like these.
+
+These programs are for the apps a custom source doesn't take: those that
+write other formats, such as JSON or plain text, or write to compacted
+topics. They write as `admin`, so keep them to topics no source writes:
+Kafka refuses the rest. Each writes one message, which the topic's consumers
+read like any other.
+
+### Java
+
+```java
+import java.io.FileInputStream;
+import java.util.Properties;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+
+public class Write {
+    public static void main(String[] args) throws Exception {
+        Properties config = new Properties();
+        try (var in = new FileInputStream("client.properties")) {
+            config.load(in);
+        }
+        // Every in-sync replica has it before it counts as sent, and a retry
+        // never writes it twice.
+        config.put("acks", "all");
+        config.put("enable.idempotence", "true");
+        config.put("key.serializer", "org.apache.kafka.common.serialization.StringSerializer");
+        config.put("value.serializer", "org.apache.kafka.common.serialization.StringSerializer");
+        try (var producer = new KafkaProducer<String, String>(config)) {
+            producer.send(new ProducerRecord<>(System.getenv("TOPIC"), "order-1", "hello from Java")).get();
+        }
+        System.out.println("java produced: hello from Java");
+    }
+}
+```
+
+### Python
+
+With the same client as for reading (`pip install confluent-kafka`).
+
+```python
+import os
+
+from confluent_kafka import Producer
+
+producer = Producer({
+    "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"],
+    "security.protocol": "SASL_SSL",
+    "sasl.mechanisms": "SCRAM-SHA-512",
+    "sasl.username": os.environ["KAFKA_USERNAME"],
+    "sasl.password": os.environ["KAFKA_PASSWORD"],
+    # Every in-sync replica has it before it counts as sent, and a retry
+    # never writes it twice.
+    "acks": "all",
+    "enable.idempotence": True,
+    # The partition Java's client picks for a key: every writer of a
+    # topic must send a key to the same one, or its order is lost.
+    "partitioner": "murmur2_random",
+})
+
+
+def delivered(error, message):
+    if error is not None:
+        raise SystemExit(f"not delivered: {error}")
+    print("python produced:", message.value().decode())
+
+
+producer.produce(os.environ["TOPIC"], key="order-1", value="hello from Python", on_delivery=delivered)
+if producer.flush(30) != 0:
+    raise SystemExit("not delivered")
+```
+
+### Go
+
+With the same client as for reading (`go get github.com/twmb/franz-go/pkg/kgo github.com/twmb/franz-go/pkg/sasl/scram`). It
+reports less about itself than the other clients, so the console shows its
+producers without their names
 ([why](troubleshooting/producers-without-telemetry.md)).
 
 ```go
@@ -299,115 +511,59 @@ import (
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	topic := os.Getenv("TOPIC")
-	opts := []kgo.Opt{
+
+	producer, err := kgo.NewClient(
 		kgo.SeedBrokers(os.Getenv("KAFKA_BOOTSTRAP")),
 		kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}),
 		kgo.SASL(scram.Auth{User: os.Getenv("KAFKA_USERNAME"), Pass: os.Getenv("KAFKA_PASSWORD")}.AsSha512Mechanism()),
-	}
-
-	producer, err := kgo.NewClient(append(opts,
 		// Every in-sync replica has it before it counts as sent; franz-go
 		// is idempotent unless told otherwise, so a retry never writes it
 		// twice.
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-	)...)
+	)
 	if err != nil {
 		panic(err)
 	}
-	if err := producer.ProduceSync(ctx, &kgo.Record{Topic: topic, Key: []byte("order-1"), Value: []byte("hello from Go")}).FirstErr(); err != nil {
-		panic(err)
-	}
-	producer.Close()
+	defer producer.Close()
 
-	consumer, err := kgo.NewClient(append(opts,
-		kgo.ConsumerGroup("example-go"),
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		// Commit after processing, not on a timer.
-		kgo.DisableAutoCommit(),
-		// Never what an aborted transaction wrote.
-		kgo.FetchIsolationLevel(kgo.ReadCommitted()),
-		// The availability zone ID your application runs in, such as use1-az1.
-		kgo.Rack(os.Getenv("KAFKA_CLIENT_RACK")),
-	)...)
-	if err != nil {
+	record := &kgo.Record{Topic: os.Getenv("TOPIC"), Key: []byte("order-1"), Value: []byte("hello from Go")}
+	if err := producer.ProduceSync(ctx, record).FirstErr(); err != nil {
 		panic(err)
 	}
-	defer consumer.Close()
-	fetches := consumer.PollFetches(ctx)
-	if err := fetches.Err(); err != nil {
-		panic(err)
-	}
-	records := fetches.Records()
-	for _, record := range records {
-		fmt.Println("go consumed:", string(record.Value))
-	}
-	// Processed: now the group may move past them.
-	if err := consumer.CommitRecords(ctx, records...); err != nil {
-		panic(err)
-	}
+	fmt.Println("go produced:", string(record.Value))
 }
-
 ```
 
 ### Node.js
 
-With Confluent's
-[JavaScript client](https://www.npmjs.com/package/@confluentinc/kafka-javascript)
-(`npm install @confluentinc/kafka-javascript`), which is built on librdkafka
-and takes the same settings as the Python client.
+With the same client as for reading
+(`npm install @confluentinc/kafka-javascript`).
 
 ```js
 const { Kafka } = require("@confluentinc/kafka-javascript").KafkaJS;
 
-const config = {
-  "bootstrap.servers": process.env.KAFKA_BOOTSTRAP,
-  "security.protocol": "sasl_ssl",
-  "sasl.mechanisms": "SCRAM-SHA-512",
-  "sasl.username": process.env.KAFKA_USERNAME,
-  "sasl.password": process.env.KAFKA_PASSWORD,
-};
-const topic = process.env.TOPIC;
-
 async function main() {
   const producer = new Kafka({
-    ...config,
+    "bootstrap.servers": process.env.KAFKA_BOOTSTRAP,
+    "security.protocol": "sasl_ssl",
+    "sasl.mechanisms": "SCRAM-SHA-512",
+    "sasl.username": process.env.KAFKA_USERNAME,
+    "sasl.password": process.env.KAFKA_PASSWORD,
     // Every in-sync replica has it before it counts as sent, and a retry
     // never writes it twice.
     acks: "all",
     "enable.idempotence": true,
+    // The partition Java's client picks for a key: every writer of a
+    // topic must send a key to the same one, or its order is lost.
+    partitioner: "murmur2_random",
   }).producer();
   await producer.connect();
-  await producer.send({ topic, messages: [{ key: "order-1", value: "hello from Node.js" }] });
-  await producer.disconnect();
-
-  const consumer = new Kafka({
-    ...config,
-    "group.id": "example-node",
-    "auto.offset.reset": "earliest",
-    // Commit after processing, not on a timer.
-    "enable.auto.commit": false,
-    // The availability zone ID your application runs in, such as use1-az1.
-    "client.rack": process.env.KAFKA_CLIENT_RACK,
-  }).consumer();
-  await consumer.connect();
-  await consumer.subscribe({ topics: [topic] });
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("nothing consumed")), 60000);
-    consumer.run({
-      eachMessage: async ({ topic, partition, message }) => {
-        console.log("node consumed:", message.value.toString());
-        // Processed: now the group may move past it.
-        await consumer.commitOffsets([
-          { topic, partition, offset: (BigInt(message.offset) + 1n).toString() },
-        ]);
-        clearTimeout(timer);
-        resolve();
-      },
-    });
+  await producer.send({
+    topic: process.env.TOPIC,
+    messages: [{ key: "order-1", value: "hello from Node.js" }],
   });
-  await consumer.disconnect();
+  await producer.disconnect();
+  console.log("node produced: hello from Node.js");
 }
 
 main().catch((err) => {
@@ -415,17 +571,6 @@ main().catch((err) => {
   process.exit(1);
 });
 ```
-
-### Command line
-
-Kafka's own tools take `client.properties` with `--command-config`:
-
-```bash
-kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP" --command-config client.properties --list
-```
-
-The console producer retries only 3 times by default (see above); for more
-than a quick test, raise it with `--command-property retries=2147483647`.
 
 ## Exactly once: read, process, write
 

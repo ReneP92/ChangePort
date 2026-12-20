@@ -2,6 +2,7 @@ import { Check } from "lucide-react";
 import type { Topic } from "@/api/client";
 import { useTopicPolicy } from "@/api/queries";
 import { Button } from "@/components/ui/button";
+import { exampleTopics } from "@/lib/examples";
 import { formatCopies } from "@/lib/format";
 import { CreateTopicForm } from "@/pages/overview/CreateTopicDialog";
 import { StepTitle } from "@/pages/welcome/StepTitle";
@@ -11,7 +12,7 @@ const offered = 6;
 
 /**
  * A topic for the customer's first message: one they create within the
- * guardrails, or one they have.
+ * guardrails, or one they have that takes it.
  */
 export function TopicStep({
   admin,
@@ -25,6 +26,7 @@ export function TopicStep({
   onChoose: (topic: string | undefined) => void;
 }) {
   const policy = useTopicPolicy();
+  const usable = exampleTopics(topics);
   if (chosen !== undefined) {
     return (
       <>
@@ -71,16 +73,16 @@ export function TopicStep({
         />
       )}
       {admin && policy.isError && <p className="text-destructive">{policy.error.message}</p>}
-      {!admin && topics.length === 0 && (
+      {!admin && usable.length === 0 && (
         <p className="text-muted-foreground">Ask an admin of your organization to create one.</p>
       )}
-      {topics.length > 0 && (
+      {usable.length > 0 && (
         <div className="flex flex-col gap-2">
           <p className="text-muted-foreground">
             {admin ? "Or use one you have:" : "Use one your organization has:"}
           </p>
           <div className="flex flex-wrap gap-2">
-            {topics.slice(0, offered).map((topic) => (
+            {usable.slice(0, offered).map((topic) => (
               <Button
                 key={topic.name}
                 variant="outline"

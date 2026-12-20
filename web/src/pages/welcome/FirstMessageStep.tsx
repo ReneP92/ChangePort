@@ -11,7 +11,7 @@ import { StepTitle } from "@/pages/welcome/StepTitle";
 const shown = 5;
 
 /**
- * The customer runs their example, and sees their message arrive: admins
+ * The customer runs their two programs, and sees their message arrive: admins
  * in the topic's tail, as it lands, members by the topic's traffic. Then
  * the consumer group that read it.
  */
@@ -36,8 +36,8 @@ export function FirstMessageStep({
     <>
       <StepTitle>Send your first message</StepTitle>
       <p className="text-muted-foreground">
-        Run the example you picked. Changeport watches <code>{topic}</code>, and shows your message
-        as it arrives.
+        Run the program that sends a message, then the one that reads it back, which you stop with
+        Ctrl-C. Changeport watches <code>{topic}</code>, and shows your message as it arrives.
       </p>
       <Progress done={progress.arrived}>
         {progress.arrived

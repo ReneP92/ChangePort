@@ -30,7 +30,7 @@ export function Overview({ customer, admin }: { customer: Customer; admin: boole
       <DiagnosesCard />
       <HealthCard />
       <ThroughputCard />
-      <TopologyCard />
+      <TopologyCard admin={admin} />
       <TopicsCard admin={admin} />
       <ConsumerGroupsCard />
     </Page>

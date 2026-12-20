@@ -19,7 +19,7 @@ A producer sends no telemetry when:
   librdkafka-based clients (such as the Python, Node.js and .NET clients
   built on it) from 2.5;
 - **its client sends only part of it.** franz-go, the Go client of the
-  [connection guide](../connecting.md#go), sends the metrics every client
+  [connection guide](../connecting.md#go-1), sends the metrics every client
   must, such as how long it is throttled, but not how much it sends to
   each topic, which the console names producers by. Its producers stay
   unseen, though the alert about throttled clients works for them;
