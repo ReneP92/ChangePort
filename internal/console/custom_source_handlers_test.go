@@ -259,7 +259,7 @@ func TestDownloadingACustomSourcesClientProperties(t *testing.T) {
 	status, body, header := get(t, f.handler, path, admin)
 	if status != 200 || !strings.Contains(body, `username="source-shop-app" password="Sh0p-p4ssword"`) || !strings.Contains(body, "bootstrap.servers=") ||
 		!strings.HasPrefix(body, "# Kafka cluster of customer acme, as user source-shop-app\n") ||
-		header.Get("Cache-Control") != "no-store" || header.Get("Content-Disposition") != `attachment; filename="acme-shop-app-client.properties"` {
+		header.Get("Cache-Control") != "no-store" || header.Get("Content-Disposition") != `attachment; filename="client.properties"` {
 		t.Errorf("downloading = %d %s %v", status, body, header)
 	}
 	if !strings.Contains(f.log.String(), `"msg":"credentials downloaded","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","source":"shop-app","kind":"custom"`) {

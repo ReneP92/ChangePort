@@ -9,6 +9,7 @@ import {
   useSourceOptions,
   useTopics,
 } from "@/api/queries";
+import { DocsLink } from "@/components/DocsLink";
 import { Page, type Crumb } from "@/components/Page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,14 +24,29 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import customSourceExamples from "@/lib/custom-source-examples.json";
+import { sourceEnvironment } from "@/lib/customSources";
+import { startersFirst } from "@/lib/examples";
+import { breakable, nameBreaks } from "@/lib/breakable";
 import { cn } from "@/lib/utils";
 import { useEnvironmentPath } from "@/lib/useEnvironment";
+import { Examples } from "@/pages/connect/Examples";
 import { Address } from "@/pages/overview/ConnectionCard";
 import { CreateTopicDialog } from "@/pages/overview/CreateTopicDialog";
 import { wideDialog } from "@/pages/sources/AddTablesDialog";
 import { DeleteSourceDialog } from "@/pages/sources/DeleteSourceDialog";
 import { detailsGrid } from "@/pages/sources/layout";
 import { TopicPicker } from "@/pages/sources/TopicPicker";
+
+const examples = startersFirst(customSourceExamples);
 
 /**
  * A custom source's status, as a badge: Starting until its user's password
@@ -57,8 +73,8 @@ export function CustomStatusBadge({ source }: { source: CustomSource }) {
 
 /**
  * A custom source's page (docs/custom-sources.md): what it does, how its
- * programs connect, its topics, and for admins its changes. Members see it
- * all but the credentials and the buttons.
+ * programs connect, its topics, producers to start from, and for admins its
+ * changes. Members see it all but the credentials and the buttons.
  */
 export function CustomSourceView({
   source,
@@ -70,6 +86,7 @@ export function CustomSourceView({
   crumbs: Crumb[];
 }) {
   const options = useSourceOptions();
+  const connection = useConnection();
   const deleting = source.deleting ?? false;
   return (
     <Page
@@ -94,6 +111,14 @@ export function CustomSourceView({
       )}
       {!deleting && <ConnectCard source={source} options={options.data} admin={admin} />}
       <TopicsCard source={source} />
+      {!deleting && (
+        <ExamplesCard
+          source={source}
+          bootstrap={connection.data?.bootstrapAddress}
+          registryURL={options.data?.registryURL}
+          admin={admin}
+        />
+      )}
       {admin && !deleting && options.data && <ManageCard source={source} options={options.data} />}
     </Page>
   );
@@ -168,7 +193,7 @@ function ConnectCard({
           <dt className="text-muted-foreground">Schema registry</dt>
           <dd>
             {options?.registryURL ? (
-              <code className="break-all">{options.registryURL}</code>
+              <code>{breakable(options.registryURL, nameBreaks)}</code>
             ) : (
               <span className="text-muted-foreground">Known once the cluster is ready</span>
             )}
@@ -311,6 +336,84 @@ function TopicsCard({ source }: { source: CustomSource }) {
             </li>
           ))}
         </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * The custom sources doc's producers, for the source's user and the first of
+ * its topics, or another the viewer picks. Running one registers its
+ * schemas, and with them the topic's key for good, so the card says so
+ * before the code.
+ */
+export function ExamplesCard({
+  source,
+  bootstrap,
+  registryURL,
+  admin,
+}: {
+  source: CustomSource;
+  bootstrap: string | undefined;
+  registryURL: string | undefined;
+  admin: boolean;
+}) {
+  const topics = source.topics.map((topic) => topic.name);
+  const [picked, setPicked] = useState<string>();
+  const topic = topics.find((name) => name === picked) ?? topics[0];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>Examples</h2>
+        </CardTitle>
+        <CardDescription>
+          Each example writes an order to the topic, then deletes it. Set these variables in your
+          program&apos;s folder, next to client.properties
+          {admin ? "" : ", which an admin of your organization can give you"}, and pick your
+          language.{" "}
+          <DocsLink page="custom-sources.html" className="text-foreground underline">
+            Read the custom sources guide
+          </DocsLink>
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4 text-sm">
+        <p className="rounded-lg border bg-muted/40 p-3">
+          Running an example gives the topic an order&apos;s key, and a topic&apos;s key can&apos;t
+          change afterwards. Try it on a topic made for that, or put your own schemas in first.
+        </p>
+        {topics.length > 1 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Label htmlFor="example-topic">Topic</Label>
+            <Select value={topic ?? ""} onValueChange={setPicked}>
+              <SelectTrigger id="example-topic" className="w-64 max-w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {topics.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {topic && bootstrap && registryURL ? (
+          <Examples
+            examples={examples}
+            environment={sourceEnvironment({
+              bootstrap,
+              username: source.user,
+              registryURL,
+              topic,
+            })}
+          />
+        ) : (
+          <p className="text-muted-foreground">
+            The examples show here once the cluster and its schema registry are ready.
+          </p>
+        )}
       </CardContent>
     </Card>
   );

@@ -542,12 +542,11 @@ export function useReplayGroup() {
 /** Downloads the admin user's client.properties as a file. */
 export function useDownloadClientProperties() {
   const api = useApi();
-  /** Saves the file under the name the console gives it, or as saveAs. */
-  return async (saveAs?: string) => {
+  return async () => {
     const { data, error, response } = await api.GET("/api/customer/client-properties", {
       parseAs: "text",
     });
-    save(data, error, response, saveAs);
+    saveClientProperties(data, error, response);
   };
 }
 
@@ -559,27 +558,23 @@ export function useDownloadSourceClientProperties(source: string) {
       "/api/customer/sources/{source}/client-properties",
       { params: { path: { source } }, parseAs: "text" },
     );
-    save(data, error, response);
+    saveClientProperties(data, error, response);
   };
 }
 
-/** Saves a downloaded file under the name the console gives it, or as saveAs. */
-function save(
+/** Saves a downloaded client.properties under that name, by which the docs' examples read it. */
+function saveClientProperties(
   data: string | undefined,
   error: Problem | undefined,
   response: Response,
-  saveAs?: string,
 ) {
   if (data === undefined) {
     throw new ApiError(response.status, error);
   }
-  const name =
-    /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ??
-    "client.properties";
   const url = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = saveAs ?? name;
+  link.download = "client.properties";
   link.click();
   URL.revokeObjectURL(url);
 }

@@ -34,7 +34,7 @@ test("an admin downloads client.properties and produces with it", async ({ page 
     .getByRole("button", { name: "Download client.properties" })
     .click();
   const download = await downloading;
-  expect(download.suggestedFilename()).toBe(`${a.id}-client.properties`);
+  expect(download.suggestedFilename()).toBe("client.properties");
   const properties = testInfo.outputPath("client.properties");
   await download.saveAs(properties);
 

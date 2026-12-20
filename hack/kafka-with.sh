@@ -6,7 +6,7 @@
 # standard input reaches it, for kafka-console-producer.sh. A tool ending in
 # .java is a program of a single file in hack/, run with Kafka's clients.
 # Usage: hack/kafka-with.sh <customer> <client.properties> <tool> [arguments]
-# Example: hack/kafka-with.sh acme acme-client.properties kafka-topics.sh --list \\
+# Example: hack/kafka-with.sh acme client.properties kafka-topics.sh --list \\
 #   --bootstrap-server bootstrap.acme.kafka.changeport.test:9094 --command-config /config/client.properties
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

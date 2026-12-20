@@ -259,6 +259,11 @@ cdc-test customer="demo":
 custom-source-test customer="demo":
     hack/custom-source-test.sh {{customer}}
 
+# Run the producer examples of the custom sources doc (site/content/docs/custom-sources.md) as a custom source of a customer
+[group('Local development (kind + Strimzi)')]
+custom-source-examples-test customer="demo":
+    hack/custom-source-examples-test.sh {{customer}}
+
 # Make the database lose a Postgres CDC source's slot, and recover the source as the runbook says
 [group('Local development (kind + Strimzi)')]
 cdc-recovery-test customer="demo":
@@ -374,7 +379,7 @@ provision customer="acme" profile="dev":
 deprovision customer="acme":
     go run ./cmd/provisioner deprovision -context {{ kube_context }} -customer {{ customer }} -wait
 
-# Run the end-to-end suites on kind: core, failover, cdc, destinations, chaos, alerts or all (chaos takes 25 minutes); KEEP=1 keeps the customers
+# Run the end-to-end suites on kind: core, failover, cdc, sources, destinations, chaos, alerts, debezium or all (chaos takes 25 minutes); KEEP=1 keeps the customers
 [group('Local development (kind + Strimzi)')]
 e2e suite="all" customer="acme":
     SUITE={{ suite }} hack/e2e.sh {{ customer }}

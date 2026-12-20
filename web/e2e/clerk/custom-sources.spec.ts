@@ -235,6 +235,19 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
       .filter({ hasText: refunds })
       .getByText(/what came before/),
   ).toHaveCount(0);
+
+  // The doc's producers, filled in for its user and the topic picked, which
+  // hack/custom-source-examples-test.sh runs.
+  const shell = main.getByRole("figure").filter({ hasText: "Shell" });
+  await expect(shell).toContainText(`export KAFKA_USERNAME=source-${name}`);
+  await expect(shell).toContainText(/export SCHEMA_REGISTRY_URL=https:\/\/registry\./);
+  await expect(shell).toContainText(`export TOPIC=${orders}`);
+  await main.getByRole("combobox", { name: "Topic" }).click();
+  await page.getByRole("option", { name: refunds }).click();
+  await expect(shell).toContainText(`export TOPIC=${refunds}`);
+  await main.getByRole("tab", { name: "Java", exact: true }).click();
+  await expect(main.getByText("io.confluent.kafka.serializers.KafkaAvroSerializer")).toBeVisible();
+  await expectNoSidewaysScroll(page);
   await shot("custom source, 1280 px, light");
 
   // Its client.properties writes its topics, as its user: that it writes
@@ -242,6 +255,7 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   const sourceProperties = testInfo.outputPath("source.properties");
   const downloading = page.waitForEvent("download");
   await download.click();
+  expect((await downloading).suggestedFilename()).toBe("client.properties");
   await (await downloading).saveAs(sourceProperties);
   expect(readFileSync(sourceProperties, "utf8")).toContain(`username="source-${name}"`);
   produce(sourceProperties, orders, "from-the-source\n");

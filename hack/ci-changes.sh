@@ -29,7 +29,7 @@ set -euo pipefail
 
 # The suites a change to the platform runs; the destinations suite runs for
 # the changes that can change its results only, as it uses credits.
-suites=(e2e_core e2e_cdc e2e_failover e2e_chaos e2e_alerts)
+suites=(e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts)
 # snowflake is the Go job's tests against the Snowflake test account,
 # e2e_destinations the suite that lands sources' tables in it, and
 # console_destinations the console's tests that land one from its pages.
@@ -85,7 +85,9 @@ while IFS= read -r file; do
   hack/ci-changes-test.sh) ;;
   # The customer docs: Go's tests check the alerts' links into them, the web
   # app's tests and just generate read the examples in them, and the core
-  # suite runs the connection guide's.
+  # suite runs the connection guide's, the sources suite the custom sources
+  # doc's.
+  site/content/docs/custom-sources.md) mark "$file" site go web e2e_sources ;;
   site/content/docs/*) mark "$file" site go web e2e_core ;;
   site/*) mark "$file" site ;;
   # The console's tests of Snowflake destinations, which reach the test
@@ -140,6 +142,7 @@ while IFS= read -r file; do
     load.sh) mark "$file" e2e_failover e2e_chaos ;;
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
     cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh) mark "$file" e2e_cdc ;;
+    custom-source-test.sh | custom-source-examples-test.sh) mark "$file" e2e_sources ;;
     snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh) mark "$file" e2e_alerts ;;
     debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;

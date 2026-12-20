@@ -8,7 +8,8 @@ import {
   type SourceOptions,
   type Topic,
 } from "@/api/client";
-import { CustomStatusBadge } from "@/pages/sources/CustomSourcePage";
+import { testDocsUrl, withConfig } from "@/lib/withConfig";
+import { CustomStatusBadge, ExamplesCard } from "@/pages/sources/CustomSourcePage";
 import { CustomSourceFields, SourceKinds } from "@/pages/sources/NewCustomSource";
 
 afterEach(cleanup);
@@ -169,19 +170,86 @@ describe("CustomSourceFields", () => {
   });
 });
 
-describe("CustomStatusBadge", () => {
-  const source: CustomSource = {
-    kind: "custom",
-    name: "shop-app",
-    id: "p4m7x1",
-    user: "source-shop-app",
-    topics: [],
-    phase: "Ready",
-    ready: true,
-    reason: "Ready",
-    message: "Writes 1 topic as user source-shop-app.",
-    createdAt: "2026-12-16T09:00:00Z",
+const source: CustomSource = {
+  kind: "custom",
+  name: "shop-app",
+  id: "p4m7x1",
+  user: "source-shop-app",
+  topics: [],
+  phase: "Ready",
+  ready: true,
+  reason: "Ready",
+  message: "Writes 1 topic as user source-shop-app.",
+  createdAt: "2026-12-16T09:00:00Z",
+};
+
+describe("ExamplesCard", () => {
+  const shop = {
+    ...source,
+    topics: [
+      { name: "orders", joined: true, heldData: false },
+      { name: "refunds", joined: true, heldData: false },
+    ],
   };
+  const card = (extra: Partial<Parameters<typeof ExamplesCard>[0]> = {}) =>
+    render(
+      withConfig(
+        <ExamplesCard
+          source={shop}
+          bootstrap="bootstrap.acme.kafka.changeport.io:9094"
+          registryURL="https://registry.acme.kafka.changeport.io"
+          admin
+          {...extra}
+        />,
+      ),
+    );
+
+  test("fills the variables in for the source's user and first topic", () => {
+    const { container } = card();
+    const shell = container.querySelector("pre")?.textContent;
+    expect(shell).toContain("export KAFKA_USERNAME=source-shop-app\n");
+    expect(shell).toContain(
+      "export SCHEMA_REGISTRY_URL=https://registry.acme.kafka.changeport.io\n",
+    );
+    expect(shell).toEndWith("export TOPIC=orders");
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Python",
+      "Go",
+      "JavaScript (Node.js)",
+      "Java",
+    ]);
+    expect(screen.getByRole("combobox", { name: "Topic" })).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: /^Read the custom sources guide/ }).getAttribute("href"),
+    ).toBe(`${testDocsUrl}/custom-sources.html`);
+  });
+
+  test("warns that running one fixes the topic's key", () => {
+    card();
+    expect(screen.getByText(/a topic's key can't change afterwards/)).toBeDefined();
+  });
+
+  test("asks for no topic when the source writes one", () => {
+    card({ source: { ...shop, topics: shop.topics.slice(0, 1) } });
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
+  test("shows no half-filled commands before the cluster and its registry have addresses", () => {
+    for (const missing of [{ bootstrap: undefined }, { registryURL: undefined }]) {
+      const { container, unmount } = card(missing);
+      expect(container.querySelector("pre")).toBeNull();
+      expect(screen.getByText(/once the cluster and its schema registry are ready/)).toBeDefined();
+      unmount();
+    }
+  });
+
+  test("sends members to an admin for client.properties", () => {
+    card({ admin: false });
+    expect(screen.getByText(/which an admin of your organization can give you/)).toBeDefined();
+  });
+});
+
+describe("CustomStatusBadge", () => {
   test("names what the source does or waits for", () => {
     const cases: [Partial<CustomSource>, string][] = [
       [{}, "Ready"],

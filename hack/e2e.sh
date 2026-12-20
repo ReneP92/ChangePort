@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the per-customer approach end to end on kind, in six suites that
+# Proves the per-customer approach end to end on kind, in eight suites that
 # CI runs on separate clusters, as the failover test freezes a zone. The core
 # suite: the
 # provisioning service creates a second customer's namespace and Kafka cluster
@@ -26,7 +26,11 @@
 # of the demo customer from created through streaming and paused to deleted,
 # then makes the database lose a source's slot and recovers it as the
 # runbook says, and leaves a hanging transaction on Kafka Connect's offsets
-# topic for the transactions controller to end. The destinations suite lands a source's tables in a
+# topic for the transactions controller to end. The sources suite writes
+# topics as custom sources of the demo customer, rotates their passwords and
+# deletes them (hack/custom-source-test.sh), then runs the producer examples
+# of site/content/docs/custom-sources.md (hack/custom-source-examples-test.sh).
+# The destinations suite lands a source's tables in a
 # Snowflake destination of the test account (hack/snowflake-sink-test.sh),
 # then proves that every row lands exactly once while the sink, the Connect
 # worker and a broker are killed and Snowflake refuses for a minute
@@ -41,8 +45,8 @@
 # controller, cuts one broker off the others, and takes down the Kafka agent,
 # the provisioning controller, the Strimzi operator and tiered storage's
 # object store, each at the worst moment, under load (hack/chaos-test.sh).
-# SUITE=core, failover, cdc, destinations, chaos, alerts or debezium runs one
-# (default: all seven, one after the other). Set KEEP=1 to keep the customers. Run just dev-up first.
+# SUITE=core, failover, cdc, sources, destinations, chaos, alerts or debezium runs one
+# (default: all eight, one after the other). Set KEEP=1 to keep the customers. Run just dev-up first.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -58,8 +62,8 @@ check_docker_disk
 
 SUITE=${SUITE:-all}
 case $SUITE in
-core | failover | cdc | destinations | chaos | alerts | debezium | all) ;;
-*) die "SUITE must be core, failover, cdc, destinations, chaos, alerts, debezium or all, not $SUITE" ;;
+core | failover | cdc | sources | destinations | chaos | alerts | debezium | all) ;;
+*) die "SUITE must be core, failover, cdc, sources, destinations, chaos, alerts, debezium or all, not $SUITE" ;;
 esac
 
 core_suite() {
@@ -121,6 +125,10 @@ if [[ $SUITE == cdc || $SUITE == all ]]; then
   "$ROOT/hack/cdc-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-recovery-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/hanging-transaction-test.sh" "$DEMO_CUSTOMER"
+fi
+if [[ $SUITE == sources || $SUITE == all ]]; then
+  "$ROOT/hack/custom-source-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/custom-source-examples-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"

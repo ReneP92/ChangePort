@@ -24,6 +24,10 @@ language first and Kafka's own terms second.
   once, and what each takes from your code.
 - **[Postgres sources](postgres.md):** stream your database's tables into
   topics as they change.
+- **[Custom sources](custom-sources.md):** write to topics from a program of
+  your own, with a Kafka user of its own and checked schemas.
+- **[Snowflake destinations](snowflake.md):** land your sources' tables in
+  your Snowflake account.
 
 ## When something is wrong
 

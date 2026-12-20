@@ -56,7 +56,7 @@ gateway_refuses() {
 # Calls the registry itself, in its pod, which the gateway keeps custom
 # sources' schemas from.
 registry() {
-  kubectl -n "$namespace" exec deploy/changeport-registry -- curl -s -m 10 -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+  kubectl -n "$namespace" exec deploy/changeport-registry -- curl -sf -m 10 -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
     "http://localhost:8080/apis/ccompat/v7$1" "${@:2}"
 }
 schema() { jq -nc --arg s "$1" '{schema: $s}'; }

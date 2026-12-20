@@ -419,11 +419,15 @@ never held to the rules, so:
   address, "Download client.properties" for admins (audited), and "Rotate
   password".
 - **Code samples:** an Avro producer per language (Java, Python, Go,
-  Node.js), reading the environment variables the Connect page uses, plus
-  the registry's, for one of the source's topics. The samples come from a
+  Node.js), reading the environment variables the Connect page uses, but for
+  the consumer's zone, plus
+  the registry's, for the first of the source's topics or another the viewer
+  picks. An example registers its order's key for the topic, for good, so the
+  page and the doc say to try them on a topic made for it. The samples come from a
   new customer doc, `site/content/docs/custom-sources.md`, extracted like
-  the connecting examples and run on kind by a test like
-  `hack/connecting-guide-test.sh`. They show a key record and a value
+  the connecting examples and run on kind, unchanged, by
+  `hack/custom-source-examples-test.sh`, which also has every language write
+  the same keys to a topic of three partitions, each to one partition only. They show a key record and a value
   record, and a delete as a null value.
 - **Topics:** each topic with its schema version, rate, records per second,
   errors and the clients writing it (from telemetry, when they report it).
@@ -513,9 +517,10 @@ both kinds:
   partition while the partition count holds and every writer hashes keys
   alike. The warehouse row records its partition, and the merge compares
   offsets within it.
-- **One partitioner:** Java and Go clients hash keys with murmur2, while
-  librdkafka's clients (Python, Node.js) default to CRC32, so two sources in
-  different languages would send one key to different partitions. The code
+- **One partitioner:** Java's client and franz-go hash keys with murmur2,
+  while librdkafka's clients (confluent-kafka for Python, Node.js and Go)
+  default to CRC32, so two sources with different clients would send one key
+  to different partitions. The code
   samples and docs set librdkafka's `partitioner` to `murmur2_random`. If the
   sink still sees a key on a partition other than its row's, it stops the
   table, naming the partitioner as the likely cause. (Decided in review.)
