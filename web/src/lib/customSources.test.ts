@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Topic } from "@/api/client";
-import { someTopics, unpickableTopic } from "@/lib/customSources";
+import customSourceExamples from "@/lib/custom-source-examples.json";
+import { someTopics, sourceEnvironment, unpickableTopic } from "@/lib/customSources";
 
 const topic = (extra: Partial<Topic> = {}): Topic => ({
   name: "orders",
@@ -24,6 +25,41 @@ describe("unpickableTopic", () => {
     expect(unpickableTopic(topic({ cleanupPolicy: "compact" }))).toBe(
       "It is compacted, and a source's topics keep every message.",
     );
+  });
+});
+
+describe("sourceEnvironment", () => {
+  test("sets what the doc's examples read, with the password from client.properties", () => {
+    expect(
+      sourceEnvironment({
+        bootstrap: "bootstrap.acme.kafka.changeport.io:9094",
+        username: "source-shop-app",
+        registryURL: "https://registry.acme.kafka.changeport.io",
+        topic: "orders",
+      }),
+    ).toBe(
+      [
+        "export KAFKA_BOOTSTRAP=bootstrap.acme.kafka.changeport.io:9094",
+        "export KAFKA_USERNAME=source-shop-app",
+        `export KAFKA_PASSWORD="$(sed -n 's/.*password="\\([^"]*\\)".*/\\1/p' client.properties)"`,
+        "export SCHEMA_REGISTRY_URL=https://registry.acme.kafka.changeport.io",
+        "export TOPIC=orders",
+      ].join("\n"),
+    );
+  });
+
+  test("sets every variable the examples read", () => {
+    const set = sourceEnvironment({ bootstrap: "b", username: "u", registryURL: "r", topic: "t" });
+    const names = [...set.matchAll(/^export (\w+)=/gm)].map((match) => match[1]);
+    for (const example of customSourceExamples) {
+      const read = new Set(
+        [...example.code.matchAll(/\b(KAFKA_[A-Z]+|SCHEMA_REGISTRY_URL|TOPIC)\b/g)].map(
+          (m) => m[1],
+        ),
+      );
+      expect(read.has("TOPIC") && read.has("SCHEMA_REGISTRY_URL")).toBe(true);
+      expect([...read].filter((name) => !names.includes(name))).toEqual([]);
+    }
   });
 });
 

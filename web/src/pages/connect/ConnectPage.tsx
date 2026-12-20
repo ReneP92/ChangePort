@@ -14,19 +14,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import connectingExamples from "@/lib/connecting-examples.json";
-import { onboardingExamples } from "@/lib/onboarding";
+import { startersFirst } from "@/lib/examples";
+import { exampleEnvironment } from "@/lib/onboarding";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { Examples } from "@/pages/connect/Examples";
 import { ConnectionCard } from "@/pages/overview/ConnectionCard";
 
-// Every language of the connection guide, those most teams new to Kafka
-// start in first, as on the welcome page.
-const starters = onboardingExamples(connectingExamples);
-const examples = [
-  ...starters,
-  ...connectingExamples.filter((example) => !starters.includes(example)),
-];
+const examples = startersFirst(connectingExamples);
 
 /** What the examples write to until a topic is picked, or the cluster has one. */
 const placeholderTopic = "my-topic";
@@ -132,9 +127,11 @@ function ExamplesCard({ customer, admin }: { customer: Customer; admin: boolean 
         {!topics.isPending && (
           <Examples
             examples={examples}
-            bootstrap={connection.data?.bootstrapAddress ?? customer.bootstrapAddress ?? ""}
-            username={connection.data?.username ?? "admin"}
-            topic={topic ?? placeholderTopic}
+            environment={exampleEnvironment(
+              connection.data?.bootstrapAddress ?? customer.bootstrapAddress ?? "",
+              connection.data?.username ?? "admin",
+              topic ?? placeholderTopic,
+            )}
           />
         )}
       </CardContent>

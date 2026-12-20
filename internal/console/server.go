@@ -1017,21 +1017,18 @@ func (s *Server) GetConnection(ctx context.Context, _ api.GetConnectionRequestOb
 	return connection, nil
 }
 
-// clientPropertiesDownload is a client.properties sent as a file to save, as
-// <name>-client.properties.
-type clientPropertiesDownload struct {
-	name    string
-	content string
-}
+// clientPropertiesDownload is the content of a client.properties, sent as a
+// file to save under that name, by which the docs' examples read it.
+type clientPropertiesDownload string
 
 // VisitGetClientPropertiesResponse implements api.GetClientPropertiesResponseObject.
 func (d clientPropertiesDownload) VisitGetClientPropertiesResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-client.properties"`, d.name))
+	w.Header().Set("Content-Disposition", `attachment; filename="client.properties"`)
 	// The file holds a user's password.
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, err := w.Write([]byte(d.content))
+	_, err := w.Write([]byte(d))
 	return err
 }
 
@@ -1069,10 +1066,7 @@ func (s *Server) GetClientProperties(ctx context.Context, _ api.GetClientPropert
 		return nil, err
 	}
 	s.audit(ctx, principal, customer.Name, "credentials downloaded")
-	return clientPropertiesDownload{
-		name:    customer.Name,
-		content: provisioning.ClientPropertiesFile(customer.Name, provisioning.AdminUser, customer.Status.BootstrapAddress, jaas, ca),
-	}, nil
+	return clientPropertiesDownload(provisioning.ClientPropertiesFile(customer.Name, provisioning.AdminUser, customer.Status.BootstrapAddress, jaas, ca)), nil
 }
 
 var notReadyYet = problem(http.StatusConflict, "The cluster is not ready yet", "Try again once it is ready.")

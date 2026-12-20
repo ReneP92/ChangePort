@@ -3,11 +3,10 @@ import type { Customer } from "@/api/client";
 import { useConnection, useDownloadClientProperties } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import connectingExamples from "@/lib/connecting-examples.json";
-import { onboardingExamples } from "@/lib/onboarding";
+import { exampleEnvironment, onboardingExamples } from "@/lib/onboarding";
 import { Examples } from "@/pages/connect/Examples";
 import { StepTitle } from "@/pages/welcome/StepTitle";
 
-// Python, Go and JavaScript, the languages most teams new to Kafka start in.
 const examples = onboardingExamples(connectingExamples);
 
 /**
@@ -44,8 +43,7 @@ export function ConnectStep({
             variant="outline"
             onClick={() => {
               setDownloadError(null);
-              // The examples read it by this name.
-              download("client.properties").catch((error: unknown) => {
+              download().catch((error: unknown) => {
                 setDownloadError(error instanceof Error ? error.message : String(error));
               });
             }}
@@ -60,7 +58,7 @@ export function ConnectStep({
           {downloadError}
         </p>
       )}
-      <Examples examples={examples} bootstrap={bootstrap} username={username} topic={topic} />
+      <Examples examples={examples} environment={exampleEnvironment(bootstrap, username, topic)} />
       <p className="text-muted-foreground">
         Each example sends a message to {topic} and reads it back as a consumer group. Run it in the
         next step, and watch your message arrive.

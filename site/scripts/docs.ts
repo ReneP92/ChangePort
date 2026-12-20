@@ -22,7 +22,14 @@ export const navigation: { title: string; pages: string[] }[] = [
   { title: "Start here", pages: ["index", "your-cluster", "connecting"] },
   {
     title: "Using Kafka",
-    pages: ["topics", "consumer-groups", "delivery-guarantees", "postgres", "snowflake"],
+    pages: [
+      "topics",
+      "consumer-groups",
+      "delivery-guarantees",
+      "postgres",
+      "custom-sources",
+      "snowflake",
+    ],
   },
   { title: "When something is wrong", pages: ["alerts", "troubleshooting/index"] },
   {
@@ -50,7 +57,8 @@ export const navigation: { title: string; pages: string[] }[] = [
 /**
  * Every block of code the docs have, by page, the heading it is under and
  * its language. hack/connecting-guide-test.sh runs or checks each tested
- * one of the connection guide on kind, and internal/snowflake's tests each
+ * one of the connection guide on kind, hack/custom-source-examples-test.sh
+ * each of the custom sources page, and internal/snowflake's tests each
  * of the Snowflake page, taking it by the same heading. The two AWS
  * commands of client.rack need an AWS account, and go untested. A block not listed
  * fails the build, as nothing would test it, and so does a listed one the
@@ -66,6 +74,11 @@ const code: { page: string; heading: string; language: string; tested: boolean }
   { page: "connecting", heading: "Node.js", language: "js", tested: true },
   { page: "connecting", heading: "Command line", language: "bash", tested: true },
   { page: "connecting", heading: "Read, process, write in Java", language: "java", tested: true },
+  // hack/custom-source-examples-test.sh runs these.
+  { page: "custom-sources", heading: "Java", language: "java", tested: true },
+  { page: "custom-sources", heading: "Python", language: "python", tested: true },
+  { page: "custom-sources", heading: "Go", language: "go", tested: true },
+  { page: "custom-sources", heading: "Node.js", language: "js", tested: true },
   // internal/snowflake's TestTheDocsSetupSQLIsTheConsoles and
   // TestTheDocsViewHidesDeletedRows test these.
   { page: "snowflake", heading: "The setup SQL", language: "sql", tested: true },
@@ -239,7 +252,7 @@ async function parse(name: string): Promise<Page> {
         const listed = blocks.findIndex((b) => b.heading === heading && b.language === lang);
         if (listed < 0) {
           problems.push(
-            `has ${lang ?? "unlabelled"} code under "${heading}", which nothing tests: code goes where hack/connecting-guide-test.sh runs it, and into code in scripts/docs.ts`,
+            `has ${lang ?? "unlabelled"} code under "${heading}", which nothing tests: code goes where a test runs it, and into code in scripts/docs.ts`,
           );
         } else {
           blocks.splice(listed, 1);

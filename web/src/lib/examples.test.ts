@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import examples from "@/lib/connecting-examples.json";
-import { extractExamples } from "@/lib/examples";
+import customSourceExamples from "@/lib/custom-source-examples.json";
+import { extractExamples, startersFirst } from "@/lib/examples";
 
-const guide = await Bun.file(
-  new URL("../../../site/content/docs/connecting.md", import.meta.url),
-).text();
+const doc = (name: string) =>
+  Bun.file(new URL(`../../../site/content/docs/${name}`, import.meta.url)).text();
+const guide = await doc("connecting.md");
+const customSources = await doc("custom-sources.md");
 
 describe("the connection guide's examples", () => {
   test("are those of site/content/docs/connecting.md; bun run generate updates them", () => {
@@ -52,6 +54,43 @@ describe("the connection guide's examples", () => {
     ].join("\n");
     expect(extractExamples(markdown)).toEqual([
       { language: "Ruby", syntax: "ruby", install: "gem install rdkafka", code: "puts 1" },
+    ]);
+  });
+});
+
+describe("the custom sources doc's examples", () => {
+  test("are those of site/content/docs/custom-sources.md; bun run generate updates them", () => {
+    expect(customSourceExamples).toEqual(extractExamples(customSources));
+  });
+
+  test("cover four languages, with how to install each client", () => {
+    expect(
+      customSourceExamples.map((e) => [
+        e.language,
+        e.syntax,
+        "install" in e ? e.install : undefined,
+      ]),
+    ).toEqual([
+      // Its dependency is in a comment at the top of its code.
+      ["Java", "java", undefined],
+      ["Python", "python", 'pip install "confluent-kafka[avro]"'],
+      [
+        "Go",
+        "go",
+        "go get github.com/twmb/franz-go github.com/twmb/franz-go/pkg/sr github.com/twmb/avro",
+      ],
+      ["Node.js", "js", "npm install @confluentinc/kafka-javascript @confluentinc/schemaregistry"],
+    ]);
+  });
+});
+
+describe("startersFirst", () => {
+  test("keeps every example, with Python, Go and JavaScript in front", () => {
+    expect(startersFirst(customSourceExamples).map((e) => e.language)).toEqual([
+      "Python",
+      "Go",
+      "Node.js",
+      "Java",
     ]);
   });
 });

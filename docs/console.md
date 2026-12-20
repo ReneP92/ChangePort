@@ -463,12 +463,21 @@ messages may join, and its page says that what came before won't land.
 A custom source's page shows its status (Starting until its user's password
 is made, Ready, or what holds it up), how its programs connect (the
 bootstrap address, its username, the schema registry), and its topics. For
-admins: **Download client.properties**, which waits until its password is
+admins: **Download client.properties**, saved under that name, by which the
+examples read it, which waits until its password is
 made and no new one is asked for, so that no download holds a password about
 to stop; **Rotate password**, which says first that the old one stops at
 once; **Change topics**, and **Delete source**, with its name typed, which
 removes its user at once while its topics and their schemas stay. Each is
 audited, with the source's kind.
+
+Its **Examples** are the producers of the customer doc
+([custom-sources.md](../site/content/docs/custom-sources.md)) in Python, Go,
+JavaScript and Java, which `hack/custom-source-examples-test.sh` runs on kind,
+with the variables they read filled in for the source's user, the registry
+and its first topic, or another the viewer picks. Running one registers an
+order's key for the topic, which can't change afterwards, so the card says so
+before the code.
 
 ## Operators
 

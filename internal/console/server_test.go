@@ -1105,7 +1105,7 @@ func TestClientPropertiesDownload(t *testing.T) {
 			t.Errorf("client.properties lacks %q:\n%s", want, body)
 		}
 	}
-	if got := header.Get("Content-Disposition"); got != `attachment; filename="acme-client.properties"` {
+	if got := header.Get("Content-Disposition"); got != `attachment; filename="client.properties"` {
 		t.Errorf("Content-Disposition = %q", got)
 	}
 	if header.Get("Cache-Control") != "no-store" {

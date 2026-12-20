@@ -1,26 +1,15 @@
 import { CodeBlock } from "@/components/CodeBlock";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Example } from "@/lib/examples";
-import { exampleEnvironment } from "@/lib/onboarding";
 
 /**
- * The variables the connection guide's examples read, for a cluster and a
- * topic, and the examples themselves, a tab per language.
+ * The shell lines that set the variables a doc's examples read, and the
+ * examples themselves, a tab per language.
  */
-export function Examples({
-  examples,
-  bootstrap,
-  username,
-  topic,
-}: {
-  examples: Example[];
-  bootstrap: string;
-  username: string;
-  topic: string;
-}) {
+export function Examples({ examples, environment }: { examples: Example[]; environment: string }) {
   return (
     <>
-      <CodeBlock label="Shell" code={exampleEnvironment(bootstrap, username, topic)} />
+      <CodeBlock label="Shell" code={environment} />
       <Tabs defaultValue={examples[0]?.language} className="gap-3">
         {/* The tabs scroll sideways on phones rather than the page. */}
         <div className="-mx-1 overflow-x-auto px-1 pb-1">

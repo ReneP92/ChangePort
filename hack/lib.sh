@@ -93,6 +93,18 @@ MAVEN_IMAGE=maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff
 CONFLUENT_SERIALIZER=8.3.3
 # shellcheck disable=SC2034
 AVRO=1.12.1
+# The images and client versions the docs' examples run with, besides
+# Python's and Maven's.
+# shellcheck disable=SC2034
+JAVA_IMAGE=eclipse-temurin:21-jdk@sha256:23cc5734ff46e776f51ce66eb9ee08444fd47caabec0a95b7eb6e94be2d3696d
+# shellcheck disable=SC2034
+GO_IMAGE=golang:1.26.5@sha256:705e964a93a2fd2e75c7d59bb7d781b57e30f12293ffde5175c69229e18fb678
+# shellcheck disable=SC2034
+NODE_IMAGE=node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+# shellcheck disable=SC2034
+FRANZ_GO=v1.22.2
+# shellcheck disable=SC2034
+CONFLUENT_KAFKA_JAVASCRIPT=1.11.0
 # Builds a Java client in the Maven image's current folder, writing its
 # classpath to ./classpath, up to three times: Maven Central drops the
 # runners' connections now and then, which Maven reports as no plugin found.
@@ -666,6 +678,18 @@ ensure_host_gateway() {
 # names on EKS.
 public_addresses() {
   kubectl -n "customer-$1" get services -l "strimzi.io/cluster=$1" -o jsonpath='{range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.annotations.external-dns\.alpha\.kubernetes\.io/hostname}{" "}{.status.loadBalancer.ingress[0].ip}{"\n"}{end}'
+}
+
+# Prints the first code block of the given language after a heading of a
+# customer doc, such as site/content/docs/connecting.md.
+# Usage: doc_example <file> <heading> <language>
+doc_example() {
+  awk -v heading="$2" -v fence="\`\`\`$3" '
+    $0 == heading { found = 1; next }
+    found && $0 == fence { inside = 1; next }
+    inside && $0 == "```" { exit }
+    inside { print }
+  ' "$1"
 }
 
 # Prepares a Kafka client container for a customer's public listener on kind,

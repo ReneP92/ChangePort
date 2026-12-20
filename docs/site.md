@@ -96,8 +96,9 @@ again as they change under `just site-dev`. The pages are written into
   troubleshooting pages show in it only among themselves.
 - **Code** is allowed only where a test runs or checks it, as
   `site/scripts/docs.ts` lists: the connection guide's examples, which
-  `hack/connecting-guide-test.sh` runs on kind, and the Snowflake page's
-  SQL, which `internal/snowflake`'s tests take; elsewhere it fails the
+  `hack/connecting-guide-test.sh` runs on kind, the custom sources page's
+  producers, which `hack/custom-source-examples-test.sh` runs there, and the
+  Snowflake page's SQL, which `internal/snowflake`'s tests take; elsewhere it fails the
   build, as nothing would test it.
 - **One thing in several languages,** written as `###` sections in a row,
   each with its own code in a language of its own (Java, Python, Go and so

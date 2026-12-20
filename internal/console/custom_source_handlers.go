@@ -227,10 +227,7 @@ func (s *Server) GetSourceClientProperties(ctx context.Context, request api.GetS
 		return nil, err
 	}
 	s.audit(ctx, caller.principal, caller.id(), "credentials downloaded", "source", source.Name, "kind", api.SourceKindCustom)
-	return clientPropertiesDownload{
-		name:    caller.id() + "-" + source.Name,
-		content: provisioning.ClientPropertiesFile(caller.id(), user, caller.customer.Status.BootstrapAddress, jaas, ca),
-	}, nil
+	return clientPropertiesDownload(provisioning.ClientPropertiesFile(caller.id(), user, caller.customer.Status.BootstrapAddress, jaas, ca)), nil
 }
 
 // RotateSourcePassword implements api.StrictServerInterface: the custom

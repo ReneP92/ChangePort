@@ -16,23 +16,7 @@ run_id="$(date +%s)-$RANDOM"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The images and client versions the examples run with.
-JAVA_IMAGE=eclipse-temurin:21-jdk@sha256:23cc5734ff46e776f51ce66eb9ee08444fd47caabec0a95b7eb6e94be2d3696d
-GO_IMAGE=golang:1.26.5@sha256:705e964a93a2fd2e75c7d59bb7d781b57e30f12293ffde5175c69229e18fb678
-NODE_IMAGE=node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
-FRANZ_GO=v1.22.2
-CONFLUENT_KAFKA_JAVASCRIPT=1.11.0
-
-# Prints the first code block of the given language after a heading.
-# Usage: example <heading> <language>
-example() {
-  awk -v heading="$1" -v fence="\`\`\`$2" '
-    $0 == heading { found = 1; next }
-    found && $0 == fence { inside = 1; next }
-    inside && $0 == "```" { exit }
-    inside { print }
-  ' "$guide"
-}
+example() { doc_example "$guide" "$@"; }
 
 ensure_kubectl
 prepare_kafka_client "$customer" "$work"

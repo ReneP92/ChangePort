@@ -308,7 +308,7 @@ jobs:
       - run: just dev-up
         env:
           # (An empty string is false in expressions, so the demo is the true branch.)
-          DEMO_CUSTOMER: ${{ (matrix.suite == 'core' || matrix.suite == 'cdc' || matrix.suite == 'destinations' || matrix.suite == 'alerts' || matrix.suite == 'debezium') && 'demo' || '' }}
+          DEMO_CUSTOMER: ${{ (matrix.suite == 'core' || matrix.suite == 'cdc' || matrix.suite == 'sources' || matrix.suite == 'destinations' || matrix.suite == 'alerts' || matrix.suite == 'debezium') && 'demo' || '' }}
       # The destinations suite lands sources in the Snowflake test account,
       # as the Go tests do, and skips from forks, which have no secrets.
       - id: snowflake

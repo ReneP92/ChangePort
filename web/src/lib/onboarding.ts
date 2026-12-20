@@ -1,5 +1,5 @@
 import type { ConsumerGroupLag, TailMessage, Topic } from "@/api/client";
-import type { Example } from "@/lib/examples";
+import { passwordVariable, starterLanguages, type Example } from "@/lib/examples";
 
 /**
  * Whether a viewer is done with the welcome page for a customer, finished
@@ -41,14 +41,13 @@ export function shouldWelcome(done: boolean, ready: boolean, topics: Topic[] | u
 
 /**
  * The environment the examples of the connection guide read, for a
- * cluster: the password comes from client.properties, which admins
- * download, so that it never shows on screen.
+ * cluster.
  */
 export function exampleEnvironment(bootstrap: string, username: string, topic: string): string {
   return [
     `export KAFKA_BOOTSTRAP=${bootstrap}`,
     `export KAFKA_USERNAME=${username}`,
-    `export KAFKA_PASSWORD="$(sed -n 's/.*password="\\([^"]*\\)".*/\\1/p' client.properties)"`,
+    passwordVariable,
     "# On AWS, the ID of the availability zone your app runs in, such as use1-az1",
     'export KAFKA_CLIENT_RACK=""',
     `export TOPIC=${topic}`,
@@ -90,15 +89,11 @@ export function firstMessage(
 const clockSkew = 30_000;
 
 /**
- * The languages the welcome page shows examples in, by the headings of the
- * connection guide, in order: the guide itself also has Java and the
- * command line.
+ * The guide's examples the welcome page shows, in the starter languages:
+ * the guide itself also has Java and the command line.
  */
-export const onboardingLanguages = ["Python", "Go", "Node.js"];
-
-/** The guide's examples in the welcome page's languages, in their order. */
 export function onboardingExamples(examples: Example[]): Example[] {
-  return onboardingLanguages.flatMap((language) =>
+  return starterLanguages.flatMap((language) =>
     examples.filter((example) => example.language === language),
   );
 }

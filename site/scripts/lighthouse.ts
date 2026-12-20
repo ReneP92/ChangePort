@@ -33,6 +33,36 @@ const chrome = await launch({
 });
 mkdirSync(reports, { recursive: true });
 
+/**
+ * Audits a page, and once more if Lighthouse could not measure it: a busy
+ * machine can keep Chromium from painting in time, which leaves a category
+ * without a score rather than with a low one.
+ */
+async function audit(page: string, config: Config | undefined) {
+  for (let attempt = 1; ; attempt++) {
+    const result = await lighthouse(
+      `http://localhost:4175${page}`,
+      { port: chrome.port, onlyCategories: categories, output: "html", logLevel: "error" },
+      config,
+    );
+    if (!result) {
+      throw new Error(`Lighthouse returned nothing for ${page}`);
+    }
+    const unmeasured = categories.filter((id) => result.lhr.categories[id]?.score == null);
+    if (unmeasured.length === 0) {
+      return result;
+    }
+    const errors = new Set(
+      Object.values(result.lhr.audits).flatMap((a) => (a.errorMessage ? [a.errorMessage] : [])),
+    );
+    const message = `Lighthouse could not measure ${unmeasured.join(", ")} of ${page}: ${[...errors].join("; ")}`;
+    if (attempt === 2) {
+      throw new Error(message);
+    }
+    console.warn(`${message}; trying again`);
+  }
+}
+
 const failures: string[] = [];
 try {
   for (const [formFactor, config] of [
@@ -40,14 +70,7 @@ try {
     ["desktop", desktopConfig],
   ] as [string, Config | undefined][]) {
     for (const page of pages) {
-      const result = await lighthouse(
-        `http://localhost:4175${page}`,
-        { port: chrome.port, onlyCategories: categories, output: "html", logLevel: "error" },
-        config,
-      );
-      if (!result) {
-        throw new Error(`Lighthouse returned nothing for ${page}`);
-      }
+      const result = await audit(page, config);
       const name = `${formFactor}${page === "/" ? "-index" : `-${path.basename(page, ".html")}`}`;
       writeFileSync(path.join(reports, `${name}.html`), result.report as string);
       const scores = categories.map((id) => {

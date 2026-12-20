@@ -143,7 +143,9 @@ smoke tests both clusters, runs the metrics, deletion protection, agent, lag,
 client telemetry, console, tiered storage, host access, connection guide,
 Postgres and CDC runtime tests, and removes the second customer again; its failover suite freezes a zone and drains a
 broker of a three-zone customer; its cdc suite takes a Postgres CDC source
-from created through streaming and paused to deleted; its destinations
+from created through streaming and paused to deleted; its sources suite
+writes topics as custom sources and runs the producer examples of their
+doc; its destinations
 suite lands a source's tables in Snowflake and proves every row lands
 exactly once while the sink, the Connect worker and a broker are killed
 (it needs the Snowflake test account, see Snowflake below); its chaos suite
@@ -520,7 +522,7 @@ The Kafka command-line tools also run from the kind network, in a container,
 with a customer's `client.properties`:
 
 ```bash
-hack/kafka-with.sh acme acme-client.properties kafka-topics.sh --list \
+hack/kafka-with.sh acme client.properties kafka-topics.sh --list \
   --bootstrap-server bootstrap.acme.kafka.changeport.test:9094 --command-config /config/client.properties
 ```
 
