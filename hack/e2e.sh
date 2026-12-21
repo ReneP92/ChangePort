@@ -25,8 +25,10 @@
 # alerting pages, and the page resolves once it is back. The cdc suite takes a Postgres CDC source
 # of the demo customer from created through streaming and paused to deleted,
 # then makes the database lose a source's slot and recovers it as the
-# runbook says, and leaves a hanging transaction on Kafka Connect's offsets
-# topic for the transactions controller to end. The sources suite writes
+# runbook says, leaves a hanging transaction on Kafka Connect's offsets
+# topic for the transactions controller to end, and reads a Postgres
+# source's topic and a custom source's with the examples of
+# site/content/docs/reading-sources.md (hack/reading-sources-test.sh). The sources suite writes
 # topics as custom sources of the demo customer, rotates their passwords and
 # deletes them (hack/custom-source-test.sh), then runs the producer examples
 # of site/content/docs/custom-sources.md (hack/custom-source-examples-test.sh).
@@ -125,6 +127,7 @@ if [[ $SUITE == cdc || $SUITE == all ]]; then
   "$ROOT/hack/cdc-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-recovery-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/hanging-transaction-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/reading-sources-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == sources || $SUITE == all ]]; then
   "$ROOT/hack/custom-source-test.sh" "$DEMO_CUSTOMER"

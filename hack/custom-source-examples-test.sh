@@ -25,11 +25,6 @@ orders=12
 languages=(java python go node)
 work=$(mktemp -d)
 
-# The versions the examples run with, besides hack/lib.sh's.
-FRANZ_GO_SR=v1.9.0
-TWMB_AVRO=v1.11.0
-CONFLUENT_SCHEMAREGISTRY_JAVASCRIPT=1.11.0
-
 ensure_kubectl
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }
 # Calls the registry itself, in its pod.
@@ -82,16 +77,7 @@ kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --time
 prepare_registry_client "$customer" "$work"
 password=$(kubectl -n "$namespace" get secret "source-$source" -o jsonpath='{.data.password}' | base64 -d)
 [[ -n $password ]] || die "source $source's user has no password"
-# The gateway's pods may start before Strimzi writes the source's Secret,
-# which the kubelet then mounts within its sync period.
-signed_in=false
-for _ in $(seq 36); do
-  status=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint curl "$KAFKA_IMAGE" -s -m 10 --cacert /config/ca.crt \
-    -u "source-$source:$password" -o /dev/null -w '%{http_code}' "https://$REGISTRY_HOST/subjects" || true)
-  [[ $status == 200 ]] && { signed_in=true; break; }
-  sleep 5
-done
-[[ $signed_in == true ]] || die "source $source's user cannot sign in to the registry gateway 3 minutes after the source was ready: $status"
+wait_registry_sign_in "source-$source" "$password"
 
 # Each example as the doc has it, and a copy that takes its order's ID from
 # ORDER_ID, the only line changed.

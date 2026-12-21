@@ -26,6 +26,9 @@ language first and Kafka's own terms second.
   topics as they change.
 - **[Custom sources](custom-sources.md):** write to topics from a program of
   your own, with a Kafka user of its own and checked schemas.
+- **[Reading your sources' topics](reading-sources.md):** what a source's
+  messages hold, and programs that decode them in Java, Python, Go and
+  Node.js.
 - **[Snowflake destinations](snowflake.md):** land your sources' tables in
   your Snowflake account.
 

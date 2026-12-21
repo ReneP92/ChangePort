@@ -2,7 +2,7 @@ import { Check } from "lucide-react";
 import type { Topic } from "@/api/client";
 import { useTopicPolicy } from "@/api/queries";
 import { Button } from "@/components/ui/button";
-import { exampleTopics } from "@/lib/examples";
+import { writableTopics } from "@/lib/examples";
 import { formatCopies } from "@/lib/format";
 import { CreateTopicForm } from "@/pages/overview/CreateTopicDialog";
 import { StepTitle } from "@/pages/welcome/StepTitle";
@@ -26,7 +26,7 @@ export function TopicStep({
   onChoose: (topic: string | undefined) => void;
 }) {
   const policy = useTopicPolicy();
-  const usable = exampleTopics(topics);
+  const usable = writableTopics(topics);
   if (chosen !== undefined) {
     return (
       <>

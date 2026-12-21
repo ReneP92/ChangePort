@@ -4,17 +4,19 @@ import examples from "@/lib/connecting-examples.json";
 import customSourceExamples from "@/lib/custom-source-examples.json";
 import {
   exampleEnvironment,
-  exampleTopics,
   extractExamples,
   readingEnvironment,
   startersFirst,
+  writableTopics,
   type Example,
 } from "@/lib/examples";
+import readingSourcesExamples from "@/lib/reading-sources-examples.json";
 
 const doc = (name: string) =>
   Bun.file(new URL(`../../../site/content/docs/${name}`, import.meta.url)).text();
 const guide = await doc("connecting.md");
 const customSources = await doc("custom-sources.md");
+const readingSources = await doc("reading-sources.md");
 
 describe("the connection guide's examples", () => {
   test("are those of site/content/docs/connecting.md; bun run generate updates them", () => {
@@ -114,8 +116,56 @@ describe("the custom sources doc's examples", () => {
   });
 });
 
-describe("exampleTopics", () => {
-  test("leaves out the topics sources write, which take no message from the examples", () => {
+describe("the examples that read a source's topic", () => {
+  test("are those of site/content/docs/reading-sources.md; bun run generate updates them", () => {
+    expect(readingSourcesExamples).toEqual(extractExamples(readingSources, "Examples"));
+  });
+
+  test("cover four languages, with how to install each client", () => {
+    expect(
+      readingSourcesExamples.map((e) => [
+        e.language,
+        e.syntax,
+        "install" in e ? e.install : undefined,
+      ]),
+    ).toEqual([
+      // Its dependency is in a comment at the top of its code.
+      ["Java", "java", undefined],
+      ["Python", "python", 'pip install "confluent-kafka[avro]"'],
+      [
+        "Go",
+        "go",
+        "go get github.com/twmb/franz-go/pkg/kgo github.com/twmb/franz-go/pkg/sasl/scram github.com/twmb/franz-go/pkg/sr github.com/twmb/avro",
+      ],
+      [
+        "Node.js",
+        "js",
+        "npm install @confluentinc/kafka-javascript @confluentinc/schemaregistry avsc@5",
+      ],
+    ]);
+  });
+
+  test("read only the variables the console sets for them, the registry's address among them", () => {
+    const environment = readingEnvironment(
+      { bootstrap: "b", username: "u", topic: "t" },
+      "https://registry.acme.kafka.changeport.io",
+    );
+    expect(environment).toContain(
+      "export SCHEMA_REGISTRY_URL=https://registry.acme.kafka.changeport.io\nexport TOPIC=t",
+    );
+    const set = [...environment.matchAll(/^export (\w+)=/gm)].map((match) => match[1]);
+    for (const { code } of readingSourcesExamples) {
+      const read = [...code.matchAll(/\b(?:KAFKA_[A-Z_]+|SCHEMA_REGISTRY_URL|TOPIC)\b/g)].map(
+        (match) => match[0],
+      );
+      expect(read).toContain("SCHEMA_REGISTRY_URL");
+      expect(read.filter((name) => !set.includes(name))).toEqual([]);
+    }
+  });
+});
+
+describe("writableTopics", () => {
+  test("leaves out the topics sources write, which take no message from the general credentials", () => {
     const topic = (name: string, sources: Topic["sources"] = []): Topic => ({
       name,
       partitions: 3,
@@ -125,7 +175,7 @@ describe("exampleTopics", () => {
       sources,
     });
     expect(
-      exampleTopics([
+      writableTopics([
         topic("payments", [{ name: "pos", kind: "custom" }]),
         topic("clicks"),
         topic("shop.public.orders", [{ name: "shop", kind: "postgres" }]),

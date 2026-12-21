@@ -2,11 +2,13 @@
  * The client examples of the customer docs, which tests run against a
  * cluster on kind: the connection guide's programs that read a topic and
  * those that write to one, site/content/docs/connecting.md
- * (hack/connecting-guide-test.sh), and the custom sources doc's producers,
- * site/content/docs/custom-sources.md (hack/custom-source-examples-test.sh).
- * The console shows the same code. bun run generate extracts them into
- * connecting-examples.json and custom-source-examples.json, and unit tests
- * check they are up to date.
+ * (hack/connecting-guide-test.sh), the custom sources doc's producers,
+ * site/content/docs/custom-sources.md (hack/custom-source-examples-test.sh),
+ * and the programs that read a source's topic,
+ * site/content/docs/reading-sources.md (hack/reading-sources-test.sh). The
+ * console shows the same code. bun run generate extracts them into
+ * connecting-examples.json, custom-source-examples.json and
+ * reading-sources-examples.json, and unit tests check they are up to date.
  */
 export interface Example {
   /** The heading of its section, such as "Python". */
@@ -26,11 +28,10 @@ export interface Example {
 const passwordVariable = `export KAFKA_PASSWORD="$(sed -n 's/.*password="\\([^"]*\\)".*/\\1/p' client.properties)"`;
 
 /**
- * The topics the connection guide's examples suit, which no source writes: a
- * source's hold Avro, which they don't decode, and Kafka refuses messages to
- * them from the credentials the examples use.
+ * The topics the cluster's general credentials write to, which no source
+ * writes: Kafka refuses their messages to a source's topics.
  */
-export function exampleTopics<T extends { sources: unknown[] }>(topics: T[]): T[] {
+export function writableTopics<T extends { sources: unknown[] }>(topics: T[]): T[] {
   return topics.filter((topic) => topic.sources.length === 0);
 }
 
@@ -58,11 +59,16 @@ export function exampleEnvironment(
   ].join("\n");
 }
 
-/** The environment of the connection guide's examples that read a topic, which those that write one can share. */
-export function readingEnvironment(connection: ExampleConnection): string {
+/**
+ * The environment of the examples that read a topic, which those that write
+ * one can share, with the schema registry's address for those that read a
+ * source's topic.
+ */
+export function readingEnvironment(connection: ExampleConnection, registryURL?: string): string {
   return exampleEnvironment(connection, [
     "# On AWS, the ID of the availability zone your app runs in, such as use1-az1",
     'export KAFKA_CLIENT_RACK=""',
+    ...(registryURL ? [`export SCHEMA_REGISTRY_URL=${registryURL}`] : []),
   ]);
 }
 

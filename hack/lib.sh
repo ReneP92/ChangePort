@@ -105,6 +105,18 @@ NODE_IMAGE=node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8
 FRANZ_GO=v1.22.2
 # shellcheck disable=SC2034
 CONFLUENT_KAFKA_JAVASCRIPT=1.11.0
+# Those of the examples with Avro, the custom sources doc's and the reading
+# sources doc's: franz-go's schema registry client and its author's Avro
+# package, Confluent's JavaScript schema registry client, and the Avro
+# package that decodes with it.
+# shellcheck disable=SC2034
+FRANZ_GO_SR=v1.9.0
+# shellcheck disable=SC2034
+TWMB_AVRO=v1.11.0
+# shellcheck disable=SC2034
+CONFLUENT_SCHEMAREGISTRY_JAVASCRIPT=1.11.0
+# shellcheck disable=SC2034
+AVSC=5.7.9
 # Builds a Java client in the Maven image's current folder, writing its
 # classpath to ./classpath, up to three times: Maven Central drops the
 # runners' connections now and then, which Maven reports as no plugin found.
@@ -768,6 +780,22 @@ prepare_registry_client() {
     sleep 4
   done
   die "the registry gateway at $address does not answer: $status"
+}
+
+# Waits until a user signs in to the registry gateway of
+# prepare_registry_client, for up to three minutes: the gateway's pods may
+# start before Strimzi writes a new user's Secret, which the kubelet then
+# mounts within its sync period.
+# Usage: wait_registry_sign_in <user> <password>
+wait_registry_sign_in() {
+  local status=""
+  for _ in $(seq 36); do
+    status=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint curl "$KAFKA_IMAGE" -s -m 10 --cacert /config/ca.crt \
+      -u "$1:$2" -o /dev/null -w '%{http_code}' "https://$REGISTRY_HOST/subjects" || true)
+    [[ $status == 200 ]] && return
+    sleep 5
+  done
+  die "user $1 cannot sign in to the registry gateway after 3 minutes: $status"
 }
 
 # Lists a directory of the local object store, such as

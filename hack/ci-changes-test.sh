@@ -23,7 +23,8 @@ expect "site/index.html" site
 expect "site/src/main.ts
 site/tests/site.spec.ts" site
 expect "site/content/docs/alerts.md" site go web e2e_core
-expect "site/content/docs/custom-sources.md" site go web e2e_sources
+expect "site/content/docs/custom-sources.md" site go web e2e_sources e2e_cdc
+expect "site/content/docs/reading-sources.md" site go web e2e_cdc
 expect "web/src/App.tsx" web go console e2e_core
 expect "web/e2e/clerk/destinations.spec.ts" web go console e2e_core console_destinations
 expect "hack/kafka-with.sh" e2e_core console
@@ -61,6 +62,7 @@ expect "hack/usage-test.sh" e2e_core e2e_failover
 expect "hack/cdc-recovery-test.sh" e2e_cdc
 expect "hack/custom-source-test.sh" e2e_sources
 expect "hack/custom-source-examples-test.sh" e2e_sources
+expect "hack/reading-sources-test.sh" e2e_cdc
 expect "hack/snowflake-sink-test.sh" e2e_destinations console_destinations
 expect "hack/snowflake-exactly-once-test.sh" e2e_destinations console_destinations
 # What lands a source's tables in Snowflake runs the destinations suite,

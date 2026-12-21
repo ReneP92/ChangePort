@@ -169,8 +169,8 @@ in for you. Save each program in a file of its own.
 Each program reads a topic as a consumer group, from its oldest message, and
 commits a message's offset once it has processed it. It runs until you stop
 it with Ctrl-C, and carries on from there the next time. They print messages
-as text: a source's topics hold Avro, which takes
-[an Avro deserializer](postgres.md#what-arrives-in-kafka).
+as text: for a source's topics, which hold Avro, see
+[Reading your sources' topics](reading-sources.md).
 
 ### Java
 
@@ -215,19 +215,24 @@ public class Read {
         }));
         try (consumer) {
             consumer.subscribe(List.of(System.getenv("TOPIC")));
-            while (true) {
-                var records = consumer.poll(Duration.ofSeconds(1));
-                for (var record : records) {
-                    System.out.println("java consumed: " + record.value());
+            try {
+                while (true) {
+                    var records = consumer.poll(Duration.ofSeconds(1));
+                    for (var record : records) {
+                        System.out.println("java consumed: " + record.value());
+                    }
+                    if (!records.isEmpty()) {
+                        // Processed: now the group may move past them.
+                        consumer.commitSync();
+                    }
                 }
-                if (!records.isEmpty()) {
-                    // Processed: now the group may move past them.
-                    consumer.commitSync();
-                }
+            } catch (WakeupException e) {
+                // Ctrl-C may have ended a commit: what was processed is
+                // committed before leaving.
+                consumer.commitSync();
             }
-        } catch (WakeupException e) {
-            System.out.println("java stopped");
         }
+        System.out.println("java stopped");
     }
 }
 ```
