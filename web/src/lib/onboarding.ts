@@ -1,5 +1,5 @@
 import type { ConsumerGroupLag, TailMessage, Topic } from "@/api/client";
-import { passwordVariable, starterLanguages, type Example } from "@/lib/examples";
+import { starterLanguages, type Example } from "@/lib/examples";
 
 /**
  * Whether a viewer is done with the welcome page for a customer, finished
@@ -37,21 +37,6 @@ export function shouldWelcome(done: boolean, ready: boolean, topics: Topic[] | u
     return false;
   }
   return !ready || topics?.length === 0;
-}
-
-/**
- * The environment the examples of the connection guide read, for a
- * cluster.
- */
-export function exampleEnvironment(bootstrap: string, username: string, topic: string): string {
-  return [
-    `export KAFKA_BOOTSTRAP=${bootstrap}`,
-    `export KAFKA_USERNAME=${username}`,
-    passwordVariable,
-    "# On AWS, the ID of the availability zone your app runs in, such as use1-az1",
-    'export KAFKA_CLIENT_RACK=""',
-    `export TOPIC=${topic}`,
-  ].join("\n");
 }
 
 /** How far the customer's first message is. */

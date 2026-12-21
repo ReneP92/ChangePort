@@ -681,10 +681,12 @@ public_addresses() {
 }
 
 # Prints the first code block of the given language after a heading of a
-# customer doc, such as site/content/docs/connecting.md.
-# Usage: doc_example <file> <heading> <language>
+# customer doc, such as site/content/docs/connecting.md: the first such
+# heading, or the first after that of the section, when several have it.
+# Usage: doc_example <file> <heading> <language> [section]
 doc_example() {
-  awk -v heading="$2" -v fence="\`\`\`$3" '
+  awk -v heading="$2" -v fence="\`\`\`$3" -v section="${4:-}" '
+    section != "" { if ($0 == section) section = ""; next }
     $0 == heading { found = 1; next }
     found && $0 == fence { inside = 1; next }
     inside && $0 == "```" { exit }
@@ -725,14 +727,28 @@ kafka_client_container() {
   [[ $hosts -gt 0 ]] || die "customer $customer has no load balancers"
 }
 
+# Writes the local CA, from the truststore lines of client.properties in
+# dir, to dir/ca.crt.
+# Usage: write_local_ca <dir>
+write_local_ca() {
+  sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$1/client.properties" |
+    sed -E 's/^ssl\.truststore\.certificates=//; s/^ +//; s/ \\$//' >"$1/ca.crt"
+  grep -q "BEGIN CERTIFICATE" "$1/ca.crt" || die "$1/client.properties holds no CA certificate"
+}
+
+# What a client container runs to trust the local CA of write_local_ca
+# besides the public ones, as the system does, so that the docs' examples run
+# in it unchanged.
+# shellcheck disable=SC2034 # the docs' tests use it
+TRUST_LOCAL_CA='mkdir -p /etc/ssl/certs && cat /config/ca.crt >>/etc/ssl/certs/ca-certificates.crt && export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt'
+
 # Prepares a client of a customer's schema registry gateway on kind, as a
 # client outside the cluster reaches it, once its load balancer passes
-# connections on: it writes the local CA, from the truststore lines of
-# client.properties in dir, to dir/ca.crt, and sets REGISTRY_HOST, the
-# gateway's public name, and REGISTRY_CLIENT, the docker run arguments that
-# resolve it. A new load balancer takes a moment to pass connections on;
-# until then they may hang. The gateway answers 401 without credentials once
-# it does.
+# connections on: it writes the local CA to dir/ca.crt, and sets
+# REGISTRY_HOST, the gateway's public name, and REGISTRY_CLIENT, the docker
+# run arguments that resolve it. A new load balancer takes a moment to pass
+# connections on; until then they may hang. The gateway answers 401 without
+# credentials once it does.
 # Usage: prepare_registry_client <customer> <dir> (after prepare_kafka_client)
 prepare_registry_client() {
   local customer=$1 dir=$2 address="" status=""
@@ -744,8 +760,7 @@ prepare_registry_client() {
   done
   [[ -n $address ]] || die "the registry gateway's load balancer has no address"
   REGISTRY_CLIENT=(--add-host "$REGISTRY_HOST:$address")
-  sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$dir/client.properties" |
-    sed -E 's/^ssl\.truststore\.certificates=//; s/^ +//; s/ \\$//' >"$dir/ca.crt"
+  write_local_ca "$dir"
   for _ in $(seq 30); do
     status=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint curl "$KAFKA_IMAGE" \
       -s -m 5 --cacert /config/ca.crt -o /dev/null -w '%{http_code}' "https://$REGISTRY_HOST/subjects" 2>/dev/null || true)

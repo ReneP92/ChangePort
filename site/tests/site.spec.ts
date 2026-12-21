@@ -463,37 +463,54 @@ test("the docs show examples in several languages as tabs, and remember the choi
   page,
 }) => {
   await page.goto("/docs/connecting.html");
-  const tabs = page.getByRole("tablist", { name: "Language" }).getByRole("tab");
+  // One group of programs that read a topic, one of those that write to one.
+  const [reading, writing] = [
+    page.locator("[data-code-tabs]").first(),
+    page.locator("[data-code-tabs]").last(),
+  ];
+  const tabs = reading.getByRole("tablist", { name: "Language" }).getByRole("tab");
   await expect(tabs).toHaveText(["Java", "Python", "Go", "Node.js", "Command line"]);
+  await expect(writing.getByRole("tab")).toHaveText(["Java", "Python", "Go", "Node.js"]);
   await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
-  const panel = page.getByRole("tabpanel");
+  const panel = reading.getByRole("tabpanel");
   await expect(panel).toHaveCount(1);
   await expect(panel).toContainText("The Java client reads client.properties as it is.");
 
-  await page.getByRole("tab", { name: "Python" }).click();
+  await reading.getByRole("tab", { name: "Python" }).click();
   await expect(panel).toContainText("pip install confluent-kafka");
   await expect(panel).not.toContainText("The Java client");
   // The arrow keys move along the tabs, and choose as they go.
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: "Go" })).toBeFocused();
+  await expect(reading.getByRole("tab", { name: "Go" })).toBeFocused();
   await expect(panel).toContainText("go get github.com/twmb/franz-go");
+  await expect(writing.getByRole("tabpanel")).toContainText("producer.ProduceSync");
   // Tab leads into the panel, to what shows there.
   await page.keyboard.press("Tab");
   await expect(page.locator(":focus")).toHaveText("franz-go");
   // A link elsewhere on the page keeps the choice.
   await page.evaluate(() => (location.hash = "#if-you-cannot-connect"));
-  await expect(page.getByRole("tab", { name: "Go" })).toHaveAttribute("aria-selected", "true");
+  await expect(reading.getByRole("tab", { name: "Go" })).toHaveAttribute("aria-selected", "true");
 
   // The next visit starts with the last choice, and a link opens its tab.
   await page.reload();
-  await expect(page.getByRole("tab", { name: "Go" })).toHaveAttribute("aria-selected", "true");
+  await expect(reading.getByRole("tab", { name: "Go" })).toHaveAttribute("aria-selected", "true");
+
+  // A choice in the second group changes the first one's height too, and
+  // stays under the reader's pointer.
+  const java = writing.getByRole("tab", { name: "Java" });
+  await java.scrollIntoViewIfNeeded();
+  const before = (await java.boundingBox())!.y;
+  await java.click();
+  await expect(panel).toContainText("The Java client");
+  expect(Math.abs((await java.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+
   await page.goto("/docs/consumer-groups.html");
   await page.locator('a[href$="connecting.html#command-line"]').first().click();
   await expect(page.getByRole("tab", { name: "Command line" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  const list = page.getByRole("tablist", { name: "Language" });
+  const list = reading.getByRole("tablist", { name: "Language" });
   await expect(list).toBeInViewport();
   // Every tab fits, on a phone too.
   const [listBox, tabBox] = [
@@ -674,9 +691,12 @@ test.describe("without JavaScript", () => {
 
   test("the docs show every language's example, one after another", async ({ page }) => {
     await page.goto("/docs/connecting.html");
-    await expect(page.locator("[data-tablist]")).toBeHidden();
+    for (const list of await page.locator("[data-tablist]").all()) {
+      await expect(list).toBeHidden();
+    }
     const headings = page.locator("[data-panel] > h3");
-    await expect(headings).toHaveText(["Java#", "Python#", "Go#", "Node.js#", "Command line#"]);
+    const languages = ["Java#", "Python#", "Go#", "Node.js#"];
+    await expect(headings).toHaveText([...languages, "Command line#", ...languages]);
     for (const heading of await headings.all()) {
       await expect(heading).toBeVisible();
     }

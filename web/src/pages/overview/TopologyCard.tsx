@@ -46,7 +46,7 @@ const lagText = (seconds: number) =>
  * the pipelines from source tables to warehouse tables in words. Pointing
  * at a node picks out its edges.
  */
-export function TopologyCard() {
+export function TopologyCard({ admin }: { admin: boolean }) {
   const envPath = useEnvironmentPath();
   const topology = useTopology();
   const alerts = useAlerts();
@@ -113,16 +113,7 @@ export function TopologyCard() {
         )}
         <div ref={box} className="relative -mx-1 overflow-x-auto px-1">
           {layout && layout.nodes.length === 0 && topology.data?.pipelines.length === 0 && (
-            <p className="text-muted-foreground">
-              Nothing flows yet. Once clients produce and consume, they show here.{" "}
-              <Link
-                to={envPath("/connect")}
-                className="text-foreground underline underline-offset-4"
-              >
-                Connect an app
-              </Link>
-              .
-            </p>
+            <NothingFlows path={envPath} admin={admin} />
           )}
           {layout && layout.nodes.length > 0 && (
             <TopologyMap
@@ -149,6 +140,28 @@ export function TopologyCard() {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * What an empty map says: where to start, for an app that writes, which is
+ * a source, and for one that reads. Members see the sources, whose page
+ * says whom to ask for one.
+ */
+export function NothingFlows({ path, admin }: { path: (page: string) => string; admin: boolean }) {
+  const link = "text-foreground underline underline-offset-4";
+  return (
+    <p className="text-muted-foreground">
+      Nothing flows yet. Once clients produce and consume, they show here. For an app that writes,{" "}
+      <Link to={path(admin ? "/sources/new" : "/sources")} className={link}>
+        {admin ? "add a source" : "see the sources"}
+      </Link>
+      . For one that reads,{" "}
+      <Link to={path("/connect")} className={link}>
+        connect it
+      </Link>
+      .
+    </p>
   );
 }
 

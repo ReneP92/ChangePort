@@ -139,9 +139,6 @@ cat >"$work/java/pom.xml" <<POM
 </project>
 POM
 
-# Trusts the local CA besides the public ones, as the system does.
-# shellcheck disable=SC2016 # these expand in the containers
-trust='mkdir -p /etc/ssl/certs && cat /config/ca.crt >>/etc/ssl/certs/ca-certificates.crt && export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt'
 # Runs a language's example once as the doc has it against one topic, then
 # its copy once per order against the other, in one container that installs
 # its client as the doc says.
@@ -172,20 +169,21 @@ run_example java "$MAVEN_IMAGE" '
   example() { java -cp "target/classes:$(cat classpath)" Example; }'
 run_example python "$PYTHON_IMAGE" "
   pip install -q --root-user-action=ignore --disable-pip-version-check 'confluent-kafka[avro]==$CONFLUENT_KAFKA_PYTHON'
-  $trust
+  $TRUST_LOCAL_CA
   example() { python example.py; }"
 run_example go "$GO_IMAGE" "
   for copy in shown shared; do (
     cd \$copy && go mod init example 2>/dev/null
-    go get github.com/twmb/franz-go@$FRANZ_GO github.com/twmb/franz-go/pkg/sr@$FRANZ_GO_SR github.com/twmb/avro@$TWMB_AVRO
-    go mod tidy && go vet . && go build -o example .
+    go get github.com/twmb/franz-go/pkg/kgo@$FRANZ_GO github.com/twmb/franz-go/pkg/sasl/scram@$FRANZ_GO \
+      github.com/twmb/franz-go/pkg/sr@$FRANZ_GO_SR github.com/twmb/avro@$TWMB_AVRO
+    go vet . && go build -o example .
   ) done
-  $trust
+  $TRUST_LOCAL_CA
   example() { ./example; }"
 run_example node "$NODE_IMAGE" "
   npm install --loglevel=error --no-audit --no-fund @confluentinc/kafka-javascript@$CONFLUENT_KAFKA_JAVASCRIPT \
     @confluentinc/schemaregistry@$CONFLUENT_SCHEMAREGISTRY_JAVASCRIPT >/dev/null
-  $trust && export NODE_EXTRA_CA_CERTS=/config/ca.crt
+  $TRUST_LOCAL_CA && export NODE_EXTRA_CA_CERTS=/config/ca.crt
   example() { node example.js; }"
 
 log "Reading back what the examples wrote"

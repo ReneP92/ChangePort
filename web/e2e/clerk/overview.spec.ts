@@ -4,6 +4,7 @@ import {
   card,
   connect,
   expectFits,
+  expectNoSidewaysScroll,
   kafka,
   openEnvironment,
   openOverview,
@@ -59,12 +60,28 @@ test("an admin downloads client.properties and produces with it", async ({ page 
     "one\ntwo\nthree\n",
   );
 
-  // The examples write to it once picked.
+  // The examples read it once picked, and for the formats a custom source
+  // doesn't take, write to it.
   await page.reload();
-  const examples = card(page, "Examples");
-  await examples.getByRole("combobox", { name: "Topic" }).click();
-  await page.getByRole("option", { name: topic, exact: true }).click();
-  await expect(examples).toContainText(`export TOPIC=${topic}`);
+  const reading = card(page, "Read a topic");
+  const writing = card(page, "Write without a source");
+  await expect(writing.getByRole("tab")).toHaveCount(0);
+  await writing.getByRole("button", { name: "Show examples" }).click();
+  for (const [examples, client] of [
+    [reading, "consumer.subscribe"],
+    [writing, "producer.produce"],
+  ] as const) {
+    await examples.getByRole("combobox", { name: "Topic" }).click();
+    await page.getByRole("option", { name: topic, exact: true }).click();
+    await expect(examples).toContainText(`export TOPIC=${topic}`);
+    await expect(examples).toContainText(client);
+  }
+  await expectNoSidewaysScroll(page);
+
+  // An app that writes is sent to add a source instead.
+  await main.getByRole("link", { name: "Add a custom source" }).click();
+  await expect(page).toHaveURL(/\/e\/production\/sources\/new\/custom$/);
+  await expect(page.getByRole("heading", { name: "Add a custom source" })).toBeVisible();
 
   // The topic shows on the overview, with its size once the brokers'
   // metrics have it.
@@ -105,6 +122,9 @@ test("a member sees how to connect, but not the credentials", async ({ page }) =
   ).toBeVisible();
   await expect(main.getByRole("button", { name: "Download client.properties" })).toHaveCount(0);
   await expect(connection.getByText("Ask an admin of your organization")).toBeVisible();
+  await expect(main.getByRole("link", { name: "Add a custom source" })).toHaveCount(0);
+  await main.getByRole("link", { name: "See the sources" }).click();
+  await expect(page).toHaveURL(/\/e\/production\/sources$/);
 });
 
 test("the throughput chart switches ranges", async ({ page }) => {
