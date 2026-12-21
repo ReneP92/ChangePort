@@ -7,9 +7,10 @@ its own, which may write its topics and nothing else, and holds its messages
 to a few rules, so that whoever reads them can rely on their shape.
 
 For a Postgres database you need no program:
-[a Postgres source](postgres.md) streams its tables. For a program that only
-reads, or writes something other than Avro, see
-[Connecting to your Kafka cluster](connecting.md).
+[a Postgres source](postgres.md) streams its tables. For a program that
+writes something other than Avro, see
+[Connecting to your Kafka cluster](connecting.md), and for one that reads
+your sources' topics, [Reading your sources' topics](reading-sources.md).
 
 ## Adding a source
 

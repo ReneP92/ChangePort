@@ -58,6 +58,8 @@ primary key, so a row's changes stay in order.
 Messages are Avro. Their schemas are in your schema registry, at the
 address the console shows, which takes the same user name and password as
 your cluster. Point your Avro deserializer's `schema.registry.url` at it.
+[Reading your sources' topics](reading-sources.md) says what a message
+holds, with examples in four languages.
 
 A source's topics keep its retention, 7 days unless you chose another when
 adding it. While the source keeps them, they are its own: you and your

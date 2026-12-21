@@ -1,8 +1,8 @@
 import { ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import type { Customer, Topic } from "@/api/client";
-import { useConnection, useTopics } from "@/api/queries";
+import { useConnection, useSourceOptions, useTopics } from "@/api/queries";
 import { DocsLink } from "@/components/DocsLink";
 import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
@@ -26,10 +26,11 @@ import {
 import connectingExamples from "@/lib/connecting-examples.json";
 import {
   exampleEnvironment,
-  exampleTopics,
   readingEnvironment,
   startersFirst,
+  writableTopics,
 } from "@/lib/examples";
+import readingSourcesExamples from "@/lib/reading-sources-examples.json";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { Examples } from "@/pages/connect/Examples";
@@ -37,6 +38,7 @@ import { ConnectionCard } from "@/pages/overview/ConnectionCard";
 
 const reading = startersFirst(connectingExamples.reading);
 const writing = startersFirst(connectingExamples.writing);
+const readingSources = startersFirst(readingSourcesExamples);
 
 /** A card's header with its action under the text on phones, where beside it would squeeze it. */
 const stackedHeader =
@@ -47,9 +49,10 @@ const placeholderTopic = "my-topic";
 
 /**
  * How the environment's apps that read connect to its cluster: the address
- * and credentials, client.properties for admins, and the connection guide's
- * examples (docs/console.md). Apps that write are sources, which the page
- * says first; those a custom source doesn't take find their examples last.
+ * and credentials, client.properties for admins, and the docs' examples for
+ * any topic, which for a source's decode its Avro (docs/console.md). Apps
+ * that write are sources, which the page says first; those a custom source
+ * doesn't take find their examples last.
  */
 export function ConnectPage() {
   return (
@@ -64,6 +67,7 @@ function ConnectView({ customer, admin }: { customer: Customer; admin: boolean }
   const envPath = useEnvironmentPath();
   const connection = useConnection();
   const topics = useTopics();
+  const options = useSourceOptions();
   const credentials = {
     bootstrap: connection.data?.bootstrapAddress ?? customer.bootstrapAddress ?? "",
     username: connection.data?.username ?? "admin",
@@ -83,6 +87,7 @@ function ConnectView({ customer, admin }: { customer: Customer; admin: boolean }
           <ReadingCard
             path={envPath}
             topics={topics.data}
+            registryURL={options.isPending ? undefined : (options.data?.registryURL ?? null)}
             credentials={credentials}
             admin={admin}
           />
@@ -128,25 +133,30 @@ interface Credentials {
 }
 
 /**
- * The connection guide's examples that read a topic, in every language it
- * has, for the first topic or another the viewer picks. Topics a source
- * writes are left out, as they hold Avro, which the examples don't decode.
- * Without topics, as when they can't be loaded, it says nothing of them.
+ * The examples that read a topic, in every language they have, for the first
+ * topic that no source writes or another the viewer picks. A source's topic
+ * holds Avro, which its examples decode with the schemas of the registry,
+ * at registryURL: undefined while it loads, null without one. Without
+ * topics, as when they can't be loaded, it says nothing of them.
  */
 export function ReadingCard({
   path,
   topics,
+  registryURL,
   credentials,
   admin,
 }: {
   path: EnvironmentPath;
   topics: Topic[] | undefined;
+  registryURL: string | null | undefined;
   credentials: Credentials;
   admin: boolean;
 }) {
-  const readable = exampleTopics(topics ?? []);
   const [picked, setPicked] = useState<string>();
-  const topic = (readable.find((t) => t.name === picked) ?? readable[0])?.name;
+  const all = topics ?? [];
+  const topic = all.find((t) => t.name === picked) ?? writableTopics(all)[0] ?? all[0];
+  const avro = topic !== undefined && topic.sources.length > 0;
+  const connection = { ...credentials, topic: topic?.name ?? placeholderTopic };
   return (
     <Card>
       <CardHeader>
@@ -158,9 +168,15 @@ export function ReadingCard({
           {admin ? "" : ", which an admin of your organization can give you"}, and pick your
           language. Each example reads the topic as a consumer group, from its oldest message, until
           you stop it.{" "}
-          <DocsLink page="connecting.html" className="text-foreground underline">
-            Read the connection guide
-          </DocsLink>
+          {avro ? (
+            <DocsLink page="reading-sources.html" className="text-foreground underline">
+              Read about your sources&apos; topics
+            </DocsLink>
+          ) : (
+            <DocsLink page="connecting.html" className="text-foreground underline">
+              Read the connection guide
+            </DocsLink>
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">
@@ -182,42 +198,63 @@ export function ReadingCard({
         {topic !== undefined && (
           <ExampleTopic
             id="reading-topic"
-            topics={readable}
-            topic={topic}
+            topics={all}
+            topic={topic.name}
             onPick={setPicked}
-            note="Your other consumers of the topic still get every message."
+            note={
+              avro ? (
+                <>
+                  {writtenBy(topic)}, in Avro: the examples decode each message with the schema it
+                  was written with, from your schema registry. Your other consumers of the topic
+                  still get every message.{" "}
+                  <DocsLink
+                    page="reading-sources.html#what-a-message-holds"
+                    className="text-foreground underline"
+                  >
+                    What a message holds
+                  </DocsLink>
+                </>
+              ) : (
+                "Your other consumers of the topic still get every message."
+              )
+            }
           />
         )}
-        {topics && readable.length < topics.length && (
-          <SourceTopicsNote topics={topics} all={readable.length === 0} />
+        {!avro && (
+          <Examples
+            key="text"
+            programs={[{ examples: reading }]}
+            environment={readingEnvironment(connection)}
+          />
         )}
-        <Examples
-          programs={[{ examples: reading }]}
-          environment={readingEnvironment({ ...credentials, topic: topic ?? placeholderTopic })}
-        />
+        {avro && registryURL === null && (
+          <p className="text-muted-foreground">
+            The examples show here once your schema registry is ready.
+          </p>
+        )}
+        {avro && registryURL && (
+          <Examples
+            key="avro"
+            programs={[{ examples: readingSources }]}
+            environment={readingEnvironment(connection, registryURL)}
+          />
+        )}
       </CardContent>
     </Card>
   );
 }
 
-/** Why the examples leave out the topics sources write, and where the docs say how to read those. */
-function SourceTopicsNote({ topics, all }: { topics: Topic[]; all: boolean }) {
-  const postgres = topics.some((topic) => topic.sources.some((s) => s.kind === "postgres"));
-  return (
-    <p className="text-muted-foreground">
-      {all
-        ? `Sources write all of this cluster's topics, so the examples read ${placeholderTopic}. Your topics`
-        : "Topics your sources write aren't listed. They"}{" "}
-      hold Avro, which takes an Avro deserializer and the schema registry.{" "}
-      <DocsLink
-        page={postgres ? "postgres.html#what-arrives-in-kafka" : "custom-sources.html#the-rules"}
-        className="text-foreground underline"
-      >
-        {postgres ? "What arrives in Kafka" : "What custom sources write"}
-      </DocsLink>
-    </p>
-  );
+/** Which sources write a topic, such as "Postgres source shop writes it". */
+function writtenBy(topic: Topic): string {
+  const [only, ...more] = topic.sources;
+  if (only !== undefined && more.length === 0) {
+    return `${only.kind === "postgres" ? "Postgres" : "Custom"} source ${only.name} writes it`;
+  }
+  return `Sources ${names.format(topic.sources.map((source) => source.name))} write it`;
 }
+
+/** Lists names as the console's copy does, without a comma before "and". */
+const names = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
 /**
  * The guide's examples that write to a topic, for the apps a custom source
@@ -231,7 +268,7 @@ export function WritingCard({
   topics: Topic[] | undefined;
   credentials: Credentials;
 }) {
-  const writable = exampleTopics(topics ?? []);
+  const writable = writableTopics(topics ?? []);
   const [picked, setPicked] = useState<string>();
   const [open, setOpen] = useState(false);
   const topic = writable.find((t) => t.name === picked)?.name;
@@ -304,7 +341,7 @@ function ExampleTopic({
   topics: Topic[];
   topic: string | undefined;
   onPick: (topic: string) => void;
-  note: string;
+  note: ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-2">

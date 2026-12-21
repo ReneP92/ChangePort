@@ -28,6 +28,7 @@ export const navigation: { title: string; pages: string[] }[] = [
       "delivery-guarantees",
       "postgres",
       "custom-sources",
+      "reading-sources",
       "snowflake",
     ],
   },
@@ -58,7 +59,8 @@ export const navigation: { title: string; pages: string[] }[] = [
  * Every block of code the docs have, by page, the heading it is under and
  * its language. hack/connecting-guide-test.sh runs or checks each tested
  * one of the connection guide on kind, hack/custom-source-examples-test.sh
- * each of the custom sources page, and internal/snowflake's tests each
+ * each of the custom sources page, hack/reading-sources-test.sh each of the
+ * page on reading sources' topics, and internal/snowflake's tests each
  * of the Snowflake page, taking it by the same heading. The two AWS
  * commands of client.rack need an AWS account, and go untested. A block not listed
  * fails the build, as nothing would test it, and so does a listed one the
@@ -84,6 +86,11 @@ const code: { page: string; heading: string; language: string; tested: boolean }
   { page: "custom-sources", heading: "Python", language: "python", tested: true },
   { page: "custom-sources", heading: "Go", language: "go", tested: true },
   { page: "custom-sources", heading: "Node.js", language: "js", tested: true },
+  // hack/reading-sources-test.sh runs these.
+  { page: "reading-sources", heading: "Java", language: "java", tested: true },
+  { page: "reading-sources", heading: "Python", language: "python", tested: true },
+  { page: "reading-sources", heading: "Go", language: "go", tested: true },
+  { page: "reading-sources", heading: "Node.js", language: "js", tested: true },
   // internal/snowflake's TestTheDocsSetupSQLIsTheConsoles and
   // TestTheDocsViewHidesDeletedRows test these.
   { page: "snowflake", heading: "The setup SQL", language: "sql", tested: true },

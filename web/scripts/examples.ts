@@ -1,7 +1,8 @@
 // Writes the client examples the console shows from the customer docs in
 // site/content/docs, for bun run generate: the connection guide's to
-// src/lib/connecting-examples.json, and the custom sources doc's to
-// src/lib/custom-source-examples.json.
+// src/lib/connecting-examples.json, the custom sources doc's to
+// src/lib/custom-source-examples.json, and those that read a source's topic
+// to src/lib/reading-sources-examples.json.
 import { extractExamples } from "../src/lib/examples.ts";
 
 const doc = (name: string) =>
@@ -20,4 +21,8 @@ await write("connecting-examples.json", {
 await write(
   "custom-source-examples.json",
   extractExamples(await doc("custom-sources.md"), "Examples"),
+);
+await write(
+  "reading-sources-examples.json",
+  extractExamples(await doc("reading-sources.md"), "Examples"),
 );

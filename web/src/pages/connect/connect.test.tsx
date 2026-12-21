@@ -45,28 +45,72 @@ describe("WritersCard", () => {
 });
 
 describe("ReadingCard", () => {
-  const card = (topics: Topic[] | undefined, admin = true) =>
-    show(<ReadingCard path={path} topics={topics} credentials={credentials} admin={admin} />);
+  const registryURL = "https://registry.acme.kafka.changeport.io";
+  /** The card, with the registry's address, unless one is given, undefined among them. */
+  const card = (
+    topics: Topic[] | undefined,
+    options: { admin?: boolean; registry?: string | null | undefined } = {},
+  ) =>
+    show(
+      <ReadingCard
+        path={path}
+        topics={topics}
+        registryURL={"registry" in options ? options.registry : registryURL}
+        credentials={credentials}
+        admin={options.admin ?? true}
+      />,
+    );
+  const blocks = (container: HTMLElement) =>
+    [...container.querySelectorAll("pre")].map((pre) => pre.textContent);
 
   test("reads the first topic that no source writes, in every language", () => {
     const { container } = card([...written, ...own]);
-    const [shell, , code] = [...container.querySelectorAll("pre")].map((pre) => pre.textContent);
+    const [shell, , code] = blocks(container);
     expect(shell).toContain("export KAFKA_CLIENT_RACK=");
+    expect(shell).not.toContain("SCHEMA_REGISTRY_URL");
     expect(shell).toEndWith("export TOPIC=clicks");
     expect(code).toContain("consumer.subscribe");
     expect(code).not.toContain("Producer");
     expect(tabs()).toEqual(["Python", "Go", "JavaScript (Node.js)", "Java", "Command line"]);
+    expect(link(/^Read the connection guide/)).toBe(`${testDocsUrl}/connecting.html`);
   });
 
-  test("says why the topics of sources are missing, only when there are some", () => {
-    card([...own, ...written]);
-    expect(screen.getByText(/Topics your sources write aren't listed/)).toBeDefined();
-    expect(link(/^What arrives in Kafka/)).toBe(
-      `${testDocsUrl}/postgres.html#what-arrives-in-kafka`,
+  test("decodes a source's topic with the registry's schemas, and says who writes it", () => {
+    const { container } = card(written);
+    const [shell, install, code] = blocks(container);
+    expect(shell).toEndWith(`export SCHEMA_REGISTRY_URL=${registryURL}\nexport TOPIC=payments`);
+    expect(install).toBe('pip install "confluent-kafka[avro]"');
+    expect(code).toContain("AvroDeserializer(registry)");
+    expect(tabs()).toEqual(["Python", "Go", "JavaScript (Node.js)", "Java"]);
+    expect(screen.getByText(/Custom source pos writes it, in Avro/)).toBeDefined();
+    expect(link(/^What a message holds/)).toBe(
+      `${testDocsUrl}/reading-sources.html#what-a-message-holds`,
     );
+    expect(link(/^Read about your sources' topics/)).toBe(`${testDocsUrl}/reading-sources.html`);
+  });
+
+  test("names the sources of a topic several write, and a Postgres source as one", () => {
+    const shared = topic("payments", {
+      sources: [
+        { name: "pos", kind: "custom" },
+        { name: "till", kind: "custom" },
+        { name: "web", kind: "custom" },
+      ],
+    });
+    card([shared]);
+    expect(screen.getByText(/Sources pos, till and web write it/)).toBeDefined();
     cleanup();
-    card(own);
-    expect(screen.queryByText(/Topics your sources write/)).toBeNull();
+    card(written.slice(1));
+    expect(screen.getByText(/Postgres source shop writes it/)).toBeDefined();
+  });
+
+  test("waits for the registry's address before it shows a source's examples", () => {
+    const { container } = card(written, { registry: undefined });
+    expect(container.querySelector("pre")).toBeNull();
+    expect(screen.queryByText(/once your schema registry is ready/)).toBeNull();
+    cleanup();
+    card(written, { registry: null });
+    expect(screen.getByText(/once your schema registry is ready/)).toBeDefined();
   });
 
   test("names a placeholder until there is a topic", () => {
@@ -75,15 +119,8 @@ describe("ReadingCard", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByRole("link", { name: "Create one on the overview" })).toBeDefined();
     cleanup();
-    card([], false);
+    card([], { admin: false });
     expect(screen.getByText(/Ask an admin of your organization to create one/)).toBeDefined();
-  });
-
-  test("asks for no topic when sources write them all, and says how to read those", () => {
-    card(written.slice(0, 1));
-    expect(screen.getByText(/Sources write all of this cluster's topics/)).toBeDefined();
-    expect(screen.queryByRole("link", { name: "Create one on the overview" })).toBeNull();
-    expect(link(/^What custom sources write/)).toBe(`${testDocsUrl}/custom-sources.html#the-rules`);
   });
 
   test("says nothing of the cluster's topics when they can't be loaded", () => {

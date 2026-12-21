@@ -86,8 +86,10 @@ while IFS= read -r file; do
   # The customer docs: Go's tests check the alerts' links into them, the web
   # app's tests and just generate read the examples in them, and the core
   # suite runs the connection guide's, the sources suite the custom sources
-  # doc's.
-  site/content/docs/custom-sources.md) mark "$file" site go web e2e_sources ;;
+  # doc's, and the cdc suite the reading sources doc's, writing to a custom
+  # source with the custom sources doc's Python example.
+  site/content/docs/custom-sources.md) mark "$file" site go web e2e_sources e2e_cdc ;;
+  site/content/docs/reading-sources.md) mark "$file" site go web e2e_cdc ;;
   site/content/docs/*) mark "$file" site go web e2e_core ;;
   site/*) mark "$file" site ;;
   # The console's tests of Snowflake destinations, which reach the test
@@ -141,7 +143,7 @@ while IFS= read -r file; do
     failover-test.sh | alerting-test.sh) mark "$file" e2e_failover ;;
     load.sh) mark "$file" e2e_failover e2e_chaos ;;
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
-    cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh) mark "$file" e2e_cdc ;;
+    cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh | reading-sources-test.sh) mark "$file" e2e_cdc ;;
     custom-source-test.sh | custom-source-examples-test.sh) mark "$file" e2e_sources ;;
     snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh) mark "$file" e2e_alerts ;;

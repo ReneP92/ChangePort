@@ -91,12 +91,16 @@ credentials may do far more. So the page, from the top:
   and members to the sources, telling them to ask an admin for one.
 - **Connection** shows the bootstrap address, the security settings and the
   user, with `client.properties` for admins (members are told to ask one).
-- **Read a topic** has the connection guide's programs that read, in every
-  language it has, Python, Go and JavaScript first as on the welcome page,
-  for the first of the topics or another the viewer picks: a consumer group
-  of its own takes nothing from the topic's others. Topics a source writes
-  are not offered, and the card says why: they hold Avro, which the programs
-  don't decode. Until there is one to read, the programs name `my-topic`; a
+- **Read a topic** has programs that read, in every language they have,
+  Python, Go and JavaScript first as on the welcome page, for the first
+  topic that no source writes, or another the viewer picks: a consumer group
+  of its own takes nothing from the topic's others. For a topic of the
+  customer's own, they are the connection guide's. A topic a source writes
+  holds Avro, so for one the card names its sources and shows the programs
+  of the docs' page on reading sources' topics, which decode each message
+  with its schema from the registry, whose address it sets as
+  `SCHEMA_REGISTRY_URL` (CHA-139). Those programs show only once the
+  console has the address. Without a topic, the programs name `my-topic`; a
   cluster without any topic links admins to create one and tells members to
   ask an admin.
 - **Write without a source**, folded, has the programs that write, for what
