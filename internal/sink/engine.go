@@ -98,8 +98,6 @@ const (
 	DefaultBatchChanges = 100_000
 	// DefaultBatchBytes is the most bytes of messages a batch holds.
 	DefaultBatchBytes = 64 << 20
-	// pollTimeout is how long a read waits for a record it knows is there.
-	pollTimeout = 30 * time.Second
 	// attempts is how often a table's catch-up is tried in a row when it
 	// fails for a transient reason.
 	attempts = 3
@@ -124,6 +122,9 @@ type Engine struct {
 	// Backoff is how long a table waits before it is tried again after a
 	// transient failure; a second by default, and longer each time.
 	Backoff time.Duration
+	// PollTimeout is how long a read waits for a record it knows is there;
+	// 30 seconds by default.
+	PollTimeout time.Duration
 	// Concurrent is how many tables, of all destinations, catch up at once,
 	// each holding a batch; DefaultConcurrent by default. It bounds the
 	// sink's memory however many destinations it runs.
@@ -374,13 +375,37 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 
 // topicState is what the catch-up needs of a table's topic.
 type topicState struct {
-	exists     bool
-	id         string
-	start, end int64
+	exists bool
+	id     string
+	// partitions are the topic's partitions' first offsets and the ends of
+	// what the source committed, by partition.
+	partitions []partitionState
+	// err is why the partitions' offsets could not be listed, which the
+	// table's catch-up fails with, to be tried again.
+	err error
 }
 
-// listTopics returns the topics' IDs, first offsets and the ends of what
-// the source committed.
+type partitionState struct{ start, end int64 }
+
+// partitioned reports whether the topic has more than one partition.
+func (k topicState) partitioned() bool { return len(k.partitions) > 1 }
+
+// ends returns the ends of what the source committed, by partition.
+func (k topicState) ends() []int64 {
+	ends := make([]int64, len(k.partitions))
+	for p, partition := range k.partitions {
+		ends[p] = partition.end
+	}
+	return ends
+}
+
+// started reports whether retention dropped the start of any partition.
+func (k topicState) started() bool {
+	return slices.ContainsFunc(k.partitions, func(p partitionState) bool { return p.start > 0 })
+}
+
+// listTopics returns the topics' IDs, and their partitions' first offsets
+// and the ends of what the source committed.
 func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[string]topicState, error) {
 	metadata, err := admin.Metadata(ctx, topics...)
 	if err != nil {
@@ -397,12 +422,24 @@ func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[s
 	states := map[string]topicState{}
 	for _, topic := range topics {
 		detail, ok := metadata.Topics[topic]
-		start, okStart := starts.Lookup(topic, 0)
-		end, okEnd := ends.Lookup(topic, 0)
-		if !ok || detail.Err != nil || !okStart || !okEnd || start.Err != nil || end.Err != nil {
+		if !ok || detail.Err != nil || len(detail.Partitions) == 0 {
 			continue
 		}
-		states[topic] = topicState{exists: true, id: hex.EncodeToString(detail.ID[:]), start: start.Offset, end: end.Offset}
+		state := topicState{exists: true, id: hex.EncodeToString(detail.ID[:]), partitions: make([]partitionState, len(detail.Partitions))}
+		for p := range state.partitions {
+			start, okStart := starts.Lookup(topic, int32(p))
+			end, okEnd := ends.Lookup(topic, int32(p))
+			switch {
+			case !okStart || !okEnd:
+				state.err = fmt.Errorf("the offsets of partition %d of the topic %s were not listed", p, topic)
+			case start.Err != nil:
+				state.err = fmt.Errorf("list the start of partition %d of the topic %s: %w", p, topic, start.Err)
+			case end.Err != nil:
+				state.err = fmt.Errorf("list the end of partition %d of the topic %s: %w", p, topic, end.Err)
+			}
+			state.partitions[p] = partitionState{start: start.Offset, end: end.Offset}
+		}
+		states[topic] = state
 	}
 	return states, nil
 }
@@ -462,7 +499,7 @@ func (r *tableRun) catchUp(ctx context.Context) {
 		for _, cannot := range []struct {
 			err  error
 			kind string
-		}{{ErrUndecodable, kindChange}, {ErrCannotEvolve, snowflake.KindSchemaChange}} {
+		}{{ErrUndecodable, kindChange}, {ErrKeyMoved, kindChange}, {ErrCannotEvolve, snowflake.KindSchemaChange}} {
 			if errors.Is(err, cannot.err) {
 				fault, kind, reason = snowflake.TableFault, cannot.kind, sentence(strings.ReplaceAll(err.Error(), cannot.err.Error()+": ", ""))
 			}
@@ -507,6 +544,9 @@ func (r *tableRun) attempt(ctx context.Context) error {
 		r.report(ctx, r.progress)
 		return nil
 	}
+	if r.kafka.err != nil {
+		return r.kafka.err
+	}
 	position, found, err := r.session.Position(ctx, r.target)
 	if err != nil {
 		return err
@@ -520,31 +560,31 @@ func (r *tableRun) attempt(ctx context.Context) error {
 		}
 		r.merged = r.copy.Merged
 	}
-	if stopped := r.positionProblem(found); stopped != "" {
+	if stopped, copyFailed := r.positionProblem(found); stopped != "" {
 		if r.copy != nil {
-			r.failCopy(ctx, strings.ReplaceAll(stopped, ": resync the table.", ", so the copy misses changes: resync the table again."))
+			r.failCopy(ctx, copyFailed)
 			return nil
 		}
 		r.progress.State, r.progress.Message = v1alpha1.TableStopped, stopped
 		if r.resyncing {
-			r.progress.State, r.progress.Message = v1alpha1.TablePending, "A resync copies the table anew, as its topic no longer holds all of its changes."
+			r.progress.State, r.progress.Message = v1alpha1.TablePending, "A resync copies the table anew. "+strings.TrimSuffix(stopped, ": resync the table.")+"."
 		}
 		r.engine.report(ctx, r.destination, r.progress)
 		return nil
 	}
 	if !found {
-		r.position = Position{Topic: r.topic, TopicID: r.kafka.id, Next: 0, TruncatedAt: -1}
+		r.position = startPosition(r.topic, r.kafka.id, len(r.kafka.partitions))
 	} else {
 		// Said while the table catches up, as each merge reports.
 		r.progress.Message = addedNote(r.added)
 	}
-	if r.position.Next < r.kafka.end {
+	if behind(r.position.nexts(), r.kafka.ends()) >= 0 {
 		if err := r.read(ctx); err != nil {
 			return err
 		}
 	}
 	r.caughtUp = true
-	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, r.kafka.end, r.copy != nil)
+	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, r.kafka.ends(), r.copy != nil)
 	r.progress.State, r.progress.caughtUp = r.state(), true
 	if !r.merged {
 		r.progress.Message = "Waiting for the table's first change."
@@ -572,17 +612,46 @@ func (r *tableRun) report(ctx context.Context, progress Progress) {
 }
 
 // positionProblem says why the table cannot catch up from its position, if
-// it cannot: its changes are no longer all in its topic.
-func (r *tableRun) positionProblem(found bool) string {
-	switch {
-	case found && r.position.TopicID != r.kafka.id:
-		return fmt.Sprintf("The source's topic %s was made again, as when the table was removed from the source and added back, so it no longer holds the changes the warehouse table has merged: resync the table.", r.topic)
-	case !found && r.kafka.start > 0:
-		return fmt.Sprintf("The source's topic %s no longer holds the table's first changes, which its retention dropped: resync the table.", r.topic)
-	case found && r.position.Next < r.kafka.start:
-		return fmt.Sprintf("The table fell behind the source's topic %s, whose retention dropped its changes from offset %d to %d: resync the table.", r.topic, r.position.Next, r.kafka.start)
+// it cannot, and why a resync's copy then fails: its changes are no longer
+// all in its topic, or no longer in the partitions they were.
+func (r *tableRun) positionProblem(found bool) (stopped, copyFailed string) {
+	missed := func(stopped string) (string, string) {
+		return stopped, strings.ReplaceAll(stopped, ": resync the table.", ", so the copy misses changes: resync the table again.")
 	}
-	return ""
+	if !found {
+		if r.kafka.started() {
+			return missed(fmt.Sprintf("The source's topic %s no longer holds the table's first changes, which its retention dropped: resync the table.", r.topic))
+		}
+		return "", ""
+	}
+	if r.position.TopicID != r.kafka.id {
+		return missed(fmt.Sprintf("The source's topic %s was made again, as when the table was removed from the source and added back, so it no longer holds the changes the warehouse table has merged: resync the table.", r.topic))
+	}
+	if had, has := len(r.position.Partitions), len(r.kafka.partitions); had != has {
+		stopped = fmt.Sprintf("The source's topic %s has %d partitions, and had %d when the table started, so a key's changes may be in more than one: resync the table.", r.topic, has, had)
+		return stopped, strings.ReplaceAll(stopped, ": resync the table.", ": resync the table again.")
+	}
+	for p, partition := range r.kafka.partitions {
+		if next := r.position.Partitions[p].Next; next < partition.start {
+			where := "the source's topic " + r.topic
+			if r.kafka.partitioned() {
+				where = fmt.Sprintf("partition %d of the source's topic %s", p, r.topic)
+			}
+			return missed(fmt.Sprintf("The table fell behind %s, whose retention dropped its changes from offset %d to %d: resync the table.", where, next, partition.start))
+		}
+	}
+	return "", ""
+}
+
+// behind returns the first partition whose next offset is before its end,
+// or -1 if none is.
+func behind(next, ends []int64) int {
+	for p := range next {
+		if next[p] < ends[p] {
+			return p
+		}
+	}
+	return -1
 }
 
 // state is the table's state once its changes merged, or Pending before
@@ -598,20 +667,41 @@ func (r *tableRun) state() string {
 }
 
 // read reads the table's topic from its position to the end the source
-// had committed, with the transactions' markers, which take offsets too,
-// and merges its changes batch by batch.
+// had committed, every partition, with the transactions' markers, which
+// take offsets too, and merges its changes batch by batch. A batch may hold
+// changes of several partitions; each key's are all in one, in order.
 func (r *tableRun) read(ctx context.Context) error {
+	ends := r.kafka.ends()
+	next := r.position.nexts()
+	consume := map[int32]kgo.Offset{}
+	for p := range next {
+		if next[p] < ends[p] {
+			consume[int32(p)] = kgo.NewOffset().At(next[p])
+		}
+	}
+	// An offset retention dropped meanwhile fails the read, which the next
+	// attempt finds behind its partition's start, rather than going on from
+	// the partition's start.
 	client, err := kgo.NewClient(append(append([]kgo.Opt{}, r.engine.Kafka...),
-		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{r.topic: {0: kgo.NewOffset().At(r.position.Next)}}),
+		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{r.topic: consume}), kgo.ConsumeResetOffset(kgo.NoResetOffset()),
 		kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.KeepControlRecords())...)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
+	// A partition read to its end is fetched no more, so that the others'
+	// records cannot hide one that gives none, which the poll's timeout
+	// then finds.
+	pauseAtEnd := func(p int32) {
+		if next[p] >= ends[p] {
+			client.PauseFetchPartitions(map[string][]int32{r.topic: {p}})
+		}
+	}
 	maxChanges, maxBytes := cmp.Or(r.engine.BatchChanges, DefaultBatchChanges), cmp.Or(r.engine.BatchBytes, DefaultBatchBytes)
+	pollTimeout := cmp.Or(r.engine.PollTimeout, 30*time.Second)
 	var batch []Change
 	size := 0
-	for consumed := r.position.Next; consumed < r.kafka.end; {
+	for p := behind(next, ends); p >= 0; p = behind(next, ends) {
 		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 		fetches := client.PollFetches(pollCtx)
 		stalled := pollCtx.Err() != nil
@@ -620,70 +710,83 @@ func (r *tableRun) read(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if stalled {
-			return fmt.Errorf("the topic %s gave no records after offset %d within %s, though it has them to %d", r.topic, consumed, pollTimeout, r.kafka.end)
+			return fmt.Errorf("the topic %s gave no records of partition %d after offset %d within %s, though it has them to %d", r.topic, p, next[p], pollTimeout, ends[p])
 		}
 		if err := fetches.Err(); err != nil {
 			return fmt.Errorf("read the topic %s: %w", r.topic, err)
 		}
 		for _, record := range fetches.Records() {
-			if record.Offset < consumed || record.Offset >= r.kafka.end {
+			p := record.Partition
+			if int(p) >= len(next) || record.Offset < next[p] || record.Offset >= ends[p] {
 				continue
 			}
-			consumed = record.Offset + 1
+			// Until the record is handled, a flush puts the partition at it.
+			next[p] = record.Offset
 			if record.Attrs.IsControl() {
+				next[p]++
+				pauseAtEnd(p)
 				continue
 			}
-			change, ok, err := r.engine.Decoder.Decode(ctx, record.Offset, record.Key, record.Value)
+			at := Place{Partition: p, Offset: record.Offset, Partitioned: r.kafka.partitioned()}
+			change, ok, err := r.engine.Decoder.Decode(ctx, at, record.Key, record.Value)
 			if err != nil {
 				// The changes before it land, and the table resumes from
 				// it; if they do not, they are tried again first.
-				if flushErr := r.flush(ctx, batch, record.Offset); flushErr != nil {
+				if flushErr := r.flush(ctx, batch, next); flushErr != nil {
 					return flushErr
 				}
 				return err
 			}
 			if !ok {
+				next[p]++
+				pauseAtEnd(p)
 				continue
 			}
 			change.Size = len(record.Key) + len(record.Value)
 			if change.Op == OpTruncate {
-				if err := r.flush(ctx, batch, record.Offset); err != nil {
+				if err := r.flush(ctx, batch, next); err != nil {
 					return err
 				}
 				batch, size = nil, 0
+				if r.kafka.partitioned() {
+					return fmt.Errorf("%w: the change at %s truncates the table, which a topic of several partitions cannot order against the changes in its other partitions: resync the table", ErrUndecodable, at)
+				}
 				if err := r.truncate(ctx, change); err != nil {
 					return err
 				}
+				next[p]++
+				pauseAtEnd(p)
 				continue
 			}
 			if len(batch) > 0 && (len(batch) >= maxChanges || size >= maxBytes || !batch[0].Table.SameColumns(change.Table)) {
-				if err := r.flush(ctx, batch, record.Offset); err != nil {
+				if err := r.flush(ctx, batch, next); err != nil {
 					return err
 				}
 				batch, size = nil, 0
 			}
 			batch, size = append(batch, change), size+len(record.Value)
+			next[p]++
+			pauseAtEnd(p)
 		}
 	}
-	if len(batch) == 0 && r.merged && r.kafka.end > r.position.Next {
+	if len(batch) == 0 && r.merged && behind(r.position.nexts(), ends) >= 0 {
 		// Only the transactions' markers, or aborted ones' changes, since
 		// the position: it moves past them, so that the topic's retention
 		// does not seem to have dropped changes once it drops them.
-		position := r.position
-		position.Next = r.kafka.end
+		position := r.position.movedTo(ends)
 		if err := r.session.Record(ctx, r.target, position, r.copy != nil); err != nil {
 			return err
 		}
 		r.position = position
 		return nil
 	}
-	return r.flush(ctx, batch, r.kafka.end)
+	return r.flush(ctx, batch, ends)
 }
 
-// flush merges a batch, recording the position as to, the offset of the
-// first record after it. A batch without changes, of only the
-// transactions' markers, is not worth a transaction.
-func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
+// flush merges a batch, recording each partition's position as to's, the
+// offset of its first record after the batch. A batch without changes, of
+// only the transactions' markers, is not worth a transaction.
+func (r *tableRun) flush(ctx context.Context, batch []Change, to []int64) error {
 	if len(batch) == 0 {
 		return nil
 	}
@@ -699,9 +802,15 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	rows, err := Fold(table, batch)
 	if changeErr := (*ChangeError)(nil); errors.As(err, &changeErr) {
 		// The changes before it land, as with one that cannot be decoded.
-		before := slices.IndexFunc(batch, func(c Change) bool { return c.Offset >= changeErr.Offset })
-		if flushErr := r.flush(ctx, batch[:before], changeErr.Offset); flushErr != nil {
+		before := slices.IndexFunc(batch, func(c Change) bool { return c.place() == changeErr.At })
+		if before < 0 {
+			return err
+		}
+		if flushErr := r.flush(ctx, batch[:before], positionsBefore(batch, before, to)); flushErr != nil {
 			return flushErr
+		}
+		if errors.Is(err, ErrKeyMoved) {
+			return r.keyMoved(changeErr.At)
 		}
 		return fmt.Errorf("%w: %w", ErrUndecodable, err)
 	}
@@ -715,12 +824,13 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	if err := r.engine.stepped("loaded"); err != nil {
 		return err
 	}
-	to = max(to, r.position.Next)
-	position := r.position
-	position.Next = to
-	merged, err := r.session.Merge(ctx, r.target, table, position, r.copy != nil)
+	position := r.position.movedTo(to)
+	merged, moved, err := r.session.Merge(ctx, r.target, table, position, r.copy != nil)
 	if err != nil {
 		return err
+	}
+	if moved {
+		return r.landBeforeMoved(ctx, table, batch, to)
 	}
 	r.position, r.merged = position, true
 	if r.copy != nil {
@@ -731,12 +841,68 @@ func (r *tableRun) flush(ctx context.Context, batch []Change, to int64) error {
 	if err := r.engine.stepped("merged"); err != nil {
 		return err
 	}
-	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, to, r.copy != nil)
+	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, position.nexts(), r.copy != nil)
 	if err := r.engine.stepped("copied"); err != nil {
 		return err
 	}
 	r.recordMerge(ctx, merged, batch[len(batch)-1].CommittedAt)
 	return r.engine.stepped("reported")
+}
+
+// landBeforeMoved lands the changes of a batch, still loaded, before the
+// first change of a key the warehouse table holds from another partition,
+// then stops the table.
+func (r *tableRun) landBeforeMoved(ctx context.Context, table *Table, batch []Change, to []int64) error {
+	moved, err := r.session.MovedRows(ctx, r.target, table)
+	if err != nil {
+		return err
+	}
+	keys := map[string]bool{}
+	for _, row := range moved {
+		i := slices.IndexFunc(batch, func(c Change) bool { return c.Partition == row.Partition && c.Offset == row.Offset })
+		if i < 0 {
+			return fmt.Errorf("the batch has no change at partition %d, offset %d, which the warehouse table holds from another partition", row.Partition, row.Offset)
+		}
+		key, err := keyOf(batch[i])
+		if err != nil {
+			return err
+		}
+		keys[key] = true
+	}
+	first := slices.IndexFunc(batch, func(c Change) bool {
+		key, err := keyOf(c)
+		return err == nil && keys[key]
+	})
+	if first < 0 {
+		// The table changed meanwhile, as when a resync replaced it: the
+		// batch is tried again.
+		return errors.New("the keys that moved partitions are no longer in the batch")
+	}
+	if err := r.flush(ctx, batch[:first], positionsBefore(batch, first, to)); err != nil {
+		return err
+	}
+	return r.keyMoved(batch[first].place())
+}
+
+// keyMoved is the error of a key whose changes are in more than one of the
+// topic's partitions, the change at at in another than its earlier ones.
+func (r *tableRun) keyMoved(at Place) error {
+	return fmt.Errorf("%w of the source's topic %s, at %s: its writers must hash keys alike, as Java's clients and franz-go do with murmur2, and librdkafka's with the partitioner murmur2_random. Once they do, resync the table", ErrKeyMoved, r.topic, at)
+}
+
+// positionsBefore returns each partition's offset to go on from after the
+// changes of a batch before index i land: that of its first change from i
+// on, or to's if it has none.
+func positionsBefore(batch []Change, i int, to []int64) []int64 {
+	next := slices.Clone(to)
+	seen := map[int32]bool{}
+	for _, change := range batch[i:] {
+		if !seen[change.Partition] {
+			seen[change.Partition] = true
+			next[change.Partition] = change.Offset
+		}
+	}
+	return next
 }
 
 func batchSize(batch []Change) int64 {
@@ -775,7 +941,7 @@ func (r *tableRun) takeColumns(ctx context.Context, table *Table) error {
 	}
 	// A table just created is checked too, which proves the type mapping
 	// reads back as it wrote.
-	warehouse, err := r.session.Evolve(ctx, r.target, table)
+	warehouse, err := r.session.Evolve(ctx, r.target, table, r.kafka.partitioned())
 	if err != nil {
 		return err
 	}
@@ -791,8 +957,8 @@ func (r *tableRun) takeColumns(ctx context.Context, table *Table) error {
 // truncate marks every row of the warehouse table deleted that a truncate
 // deleted, with the position after it.
 func (r *tableRun) truncate(ctx context.Context, change Change) error {
-	position := r.position
-	position.Next = max(change.Offset+1, r.position.Next)
+	position := r.position.clone()
+	position.Partitions[0].Next = max(change.Offset+1, position.Partitions[0].Next)
 	// The warehouse table may not exist yet: none of the table's changes
 	// merged, only truncates. Then it holds none of the table's rows.
 	exists := r.columns != nil
@@ -807,7 +973,7 @@ func (r *tableRun) truncate(ctx context.Context, change Change) error {
 	if exists {
 		marked, err = r.session.Truncate(ctx, r.target, change.Offset, change.CommittedAt, position, r.copy != nil)
 	}
-	position.TruncatedAt = max(position.TruncatedAt, change.Offset)
+	position.Partitions[0].TruncatedAt = max(position.Partitions[0].TruncatedAt, change.Offset)
 	if !exists {
 		err = r.session.Record(ctx, r.target, position, r.copy != nil)
 	}
@@ -819,7 +985,7 @@ func (r *tableRun) truncate(ctx context.Context, change Change) error {
 		r.copy.Merged = true
 	}
 	r.merged = r.merged || r.copy == nil || exists
-	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, position.Next, r.copy != nil)
+	r.engine.copyPosition(ctx, r.admin, r.destination, r.topic, position.nexts(), r.copy != nil)
 	r.recordMerge(ctx, marked, change.CommittedAt)
 	return nil
 }
@@ -836,15 +1002,17 @@ func (r *tableRun) recordMerge(ctx context.Context, merged int64, committedAt ti
 	r.progress.Merged, r.progress.LatestChangeAt = 0, time.Time{}
 }
 
-// copyPosition commits a table's position to the destination's consumer
-// group, as a copy for the lag and the alerts; a failure only delays it. A
-// resync's copy's position is no table's.
-func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destination, topic string, next int64, copy bool) {
+// copyPosition commits a table's position in each partition to the
+// destination's consumer group, as a copy for the lag and the alerts; a
+// failure only delays it. A resync's copy's position is no table's.
+func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destination, topic string, next []int64, copy bool) {
 	if copy {
 		return
 	}
 	var offsets kadm.Offsets
-	offsets.Add(kadm.Offset{Topic: topic, Partition: 0, At: next, LeaderEpoch: -1})
+	for p, at := range next {
+		offsets.Add(kadm.Offset{Topic: topic, Partition: int32(p), At: at, LeaderEpoch: -1})
+	}
 	responses, err := admin.CommitOffsets(ctx, Group(d.Name), offsets)
 	if err == nil {
 		err = responses.Error()

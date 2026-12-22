@@ -3,6 +3,7 @@ package sink
 import (
 	"bytes"
 	"crypto/md5" //nolint:gosec // G501: Java's name-based UUID, not a hash for security
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,8 +12,9 @@ import (
 
 // Row is a key's latest change in a batch, as the batch table loads it.
 type Row struct {
-	// Offset is the latest change's offset.
-	Offset int64
+	// Offset is the latest change's offset, in Partition.
+	Offset    int64
+	Partition int32
 	// Deleted reports whether the latest change deleted the row.
 	Deleted bool
 	// CommittedAt is when the latest change committed.
@@ -51,8 +53,10 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 		if !ok {
 			s = &state{known: map[int]*string{}}
 			keys[key], order = s, append(order, key)
+		} else if s.row.Partition != change.Partition {
+			return nil, &ChangeError{At: change.place(), Err: ErrKeyMoved}
 		}
-		s.row.Offset, s.row.CommittedAt, s.row.Deleted = change.Offset, change.CommittedAt, change.Op == OpDelete
+		s.row.Offset, s.row.Partition, s.row.CommittedAt, s.row.Deleted = change.Offset, change.Partition, change.CommittedAt, change.Op == OpDelete
 		for i, column := range change.Table.Columns {
 			value, ok := change.Row[change.Table.Fields[i]]
 			if !ok || unavailable(value) || change.Op == OpDelete && !isKey(change.Table, i) {
@@ -60,7 +64,7 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 			}
 			text, err := column.Text(value)
 			if err != nil {
-				return nil, &ChangeError{Offset: change.Offset, Err: err}
+				return nil, &ChangeError{At: change.place(), Err: err}
 			}
 			s.known[i] = text
 		}
@@ -86,15 +90,20 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 // ChangeError is a change a batch cannot hold, such as one of a value
 // Snowflake's type does not.
 type ChangeError struct {
-	Offset int64
-	Err    error
+	At  Place
+	Err error
 }
 
 func (e *ChangeError) Error() string {
-	return fmt.Sprintf("the change at offset %d: %v", e.Offset, e.Err)
+	return fmt.Sprintf("the change at %s: %v", e.At, e.Err)
 }
 
 func (e *ChangeError) Unwrap() error { return e.Err }
+
+// ErrKeyMoved is a key whose changes are in more than one partition of its
+// topic, whose writers do not hash keys alike: their order is lost, as
+// Kafka orders a partition's messages alone. The table stops.
+var ErrKeyMoved = errors.New("a key moved to another partition")
 
 func isKey(table *Table, i int) bool { return slices.Contains(table.Key, i) }
 
@@ -105,10 +114,10 @@ func keyOf(change Change) (string, error) {
 	for n, i := range table.Key {
 		text, err := table.Columns[i].Text(change.Row[table.Fields[i]])
 		if err != nil {
-			return "", &ChangeError{Offset: change.Offset, Err: err}
+			return "", &ChangeError{At: change.place(), Err: err}
 		}
 		if text == nil {
-			return "", &ChangeError{Offset: change.Offset, Err: fmt.Errorf("no value of its key's column %s", table.Columns[i].Name)}
+			return "", &ChangeError{At: change.place(), Err: fmt.Errorf("no value of its key's column %s", table.Columns[i].Name)}
 		}
 		parts[n] = *text
 	}

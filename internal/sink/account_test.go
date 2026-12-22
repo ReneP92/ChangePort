@@ -113,3 +113,17 @@ func query(t *testing.T, db *sql.DB, statement string, args ...any) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// onePartition is a position in the topic topic-1 of one partition, as a
+// Postgres source's.
+func onePartition(topic string, next, truncatedAt int64) Position {
+	return Position{Topic: topic, TopicID: "topic-1", Partitions: []PartitionPosition{{Next: next, TruncatedAt: truncatedAt}}}
+}
+
+// only is the position's one partition's, or none's if it has none.
+func (p Position) only() PartitionPosition {
+	if len(p.Partitions) == 0 {
+		return PartitionPosition{}
+	}
+	return p.Partitions[0]
+}

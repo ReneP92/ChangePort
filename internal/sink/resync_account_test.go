@@ -446,7 +446,7 @@ func TestNoResyncRunsTwiceOrAcrossMissedChanges(t *testing.T) {
 		t.Fatalf("resync %+v", r.resync)
 	}
 	session := openSession(t, db)
-	if err := session.startAttempt(t.Context(), "NOTES", request, newAttempt(), notesTopic, topicState{exists: true, id: "topic", end: 9}); err != nil {
+	if err := session.startAttempt(t.Context(), "NOTES", request, newAttempt(), notesTopic, topicState{exists: true, id: "topic", partitions: []partitionState{{end: 9}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, attempt, err := session.resyncRows(t.Context(), "NOTES"); err != nil || attempt != nil {

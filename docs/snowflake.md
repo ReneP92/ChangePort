@@ -85,7 +85,8 @@ drops them. A destination that is deleted leaves them in place.
   - It decodes each change through the customer's schema registry, with the
     registry client the console's topic tail uses (`internal/tail`).
 - **Catching up:** at the destination's pace, the sink reads each of its
-  tables' topics from the table's offset to the topic's end, in batches of up
+  tables' topics, every partition, from the table's offset in it to the
+  partition's end, in batches of up
   to about 100,000 changes, and merges each batch; all of the destination's
   tables catch up together, so the warehouse wakes once for them. Nothing is
   kept between catch-ups. For each batch:
@@ -101,9 +102,9 @@ drops them. A destination that is deleted leaves them in place.
   2. Any change to the warehouse table's columns comes first, on its own,
      as Snowflake commits DDL at once (see [Changing tables](#changing-tables)).
   3. One request, one transaction, MERGEs the batch into the warehouse table
-     and records the next offset in the offsets table, the offset of the
-     first record after the batch, change or marker, so that a topic ending
-     in a transaction's marker is not read again:
+     and records each partition's next offset in the offsets table, the
+     offset of its first record after the batch, change or marker, so that
+     a topic ending in a transaction's marker is not read again:
      `BEGIN; UPDATE <offsets> ... ; MERGE ...; MERGE INTO <offsets> ...; COMMIT;`,
      where `<offsets>` is `_CHANGEPORT_OFFSETS_<NAME>_<ID>` and the first
      UPDATE takes the lock (see below).
@@ -111,8 +112,14 @@ drops them. A destination that is deleted leaves them in place.
      table and partition, with the topic's ID: a topic deleted and made
      again under the same name, as when the customer deletes a table's
      topic, starts again at offset 0, so a new ID stops the table for a resync
-     rather than comparing its offsets with the old topic's. The next offset only ever grows, so that a
-     sink thought dead but still running cannot move it back.
+     rather than comparing its offsets with the old topic's. Each transaction
+     writes every partition's row, and a catch-up's last moves each to the
+     end it read to, so a partition with no new changes, or only markers,
+     moves to its end too, and its retention dropping everything it held
+     stops nothing. A partition read to its end is fetched no more, so that
+     one that gives no records fails the read after the poll's timeout
+     however busy the others are. The next offsets only ever grow, so
+     that a sink thought dead but still running cannot move them back.
   4. Once it commits, the sink commits the same offsets to its consumer
      group, as a copy, so that the agent's lag and the alerts see how far
      behind the destination is.
@@ -144,12 +151,50 @@ drops them. A destination that is deleted leaves them in place.
     sessions of the user, open no transactions. A statement waits at most
     five minutes for a lock (`LOCK_TIMEOUT`), so that a lock left behind
     fails a batch, which is tried again, rather than stalling the table.
-  - **Behind retention:** were a table's next offset older than the topic's
-    first, as after a destination is paused for longer than the source's
+  - **Behind retention:** were a table's next offset in a partition older
+    than the partition's first, as after a destination is paused for longer than the source's
     retention, the changes between are gone: the table stops with the
     reason, and the console offers to resync it. So does the source's
     recovery from a lost replication slot, which copies every table again
     (cdc.md).
+- **Partitions:** a Postgres source's topics have one partition; a custom
+  source's may have several ([custom-sources.md](custom-sources.md#landing-in-snowflake)).
+  A key's changes stay in order because every writer sends a key to the same
+  partition, which orders its messages:
+  - A table's position is one row of the offsets table per partition, as
+    many as the topic had when the table started, all written in the merge's
+    transaction. A batch may hold changes of several partitions. A change
+    the sink cannot land stops the table after the batch's changes before
+    it, each partition resuming at its first change not landed.
+  - The warehouse row records its partition in `_CHANGEPORT_PARTITION`, and
+    the MERGE compares offsets, which only order changes of one partition.
+  - **A key moved to another partition** stops the table, after the changes
+    before it land, naming the change's partition and offset and the
+    partitioner (Java's clients and franz-go hash
+    keys with murmur2; librdkafka's do with `partitioner: murmur2_random`).
+    Within a batch, the fold finds it. Against the warehouse table, the
+    merge's request counts the batch's keys held from another partition
+    into `$MOVED` (`IS DISTINCT FROM`, so a null counts) after the lock,
+    and its MERGE and positions do nothing unless it is 0; the sink then
+    lands the batch's changes before the moved key's first and stops. A
+    topic of one partition skips the count, as no key can move there.
+  - **A changed partition count** stops the table, asking for a resync:
+    added partitions send keys elsewhere. A resync's copy whose topic's
+    count changes fails its attempt.
+  - **A truncate** in a topic of several partitions stops the table: it has
+    no key, so nothing orders it against the other partitions' changes.
+  - **Schema versions:** one partition may be read past a new version of
+    the topic's schemas while another still holds the one before. Of such a
+    topic, a batch lacking a column marks it dropped no more than one
+    having it adds it again; the rows keep their values in it. Until every
+    partition is past the new version, batches end where the version
+    changes, so they are smaller and merge more often.
+  - Existing tables gain `_CHANGEPORT_PARTITION NUMBER(10,0) NOT NULL
+    DEFAULT 0` before their next batch, or before a resync replaces them,
+    and their rows are partition 0's, the one partition of a Postgres topic.
+    The default also keeps a sink of an earlier version inserting.
+    Snowflake refuses `ADD COLUMN IF NOT EXISTS` of a column the table has,
+    so the sink looks first.
 - **Deletes:** a deleted row stays in the warehouse table, marked with
   `_CHANGEPORT_DELETED = TRUE`, with its last values: a delete carries only
   the row's key, as Postgres logs only that of a deleted row unless the
@@ -184,13 +229,14 @@ drops them. A destination that is deleted leaves them in place.
 - **Columns Changeport adds** to every table:
   - `_CHANGEPORT_DELETED`: whether the source deleted the row;
   - `_CHANGEPORT_OFFSET`: the position of the row's latest change in its
-    topic, which orders changes;
+    partition, which orders changes;
+  - `_CHANGEPORT_PARTITION`: the partition of its topic the change is in;
   - `_CHANGEPORT_CHANGED_AT`: when the change committed in Postgres;
   - `_CHANGEPORT_SYNCED_AT`: when it landed in Snowflake.
 - **Starting a table:** a source's topics keep its retention, 7 days by
   default, so a destination added later may find its tables' first rows
-  gone. A new table starts from the topic's first offset when the topic
-  still holds everything the source wrote, and otherwise starts in place:
+  gone. A new table starts from each partition's first offset when the
+  topic still holds everything the source wrote, and otherwise starts in place:
   the source copies the table again, and the table starts where the topic
   ended then (see Resyncing a table). Snapshot rows arrive at least once;
   merging by key, the warehouse sees each once.
@@ -420,6 +466,8 @@ the table, and rows the customer changed by hand.
   attempt replaces; `RESYNC_FROM`, the offset it started from;
   `RESYNC_MERGED`, whether its copy merged into its table; `RESYNC_FAILED`,
   why it failed; and `RESYNCED_AT`, when a table's last resync was done. A
+  table and a copy have a row per partition; `RESYNC_FROM` is each
+  partition's, and the rest is written alike on every row. A
   table's request is done when its row's `REQUEST` holds it, in progress or
   failed while an attempt's row holds it, and otherwise new. The sink
   reports the resync into the table's status from those rows at every
@@ -428,10 +476,10 @@ the table, and rows the customer changed by hand.
 - **An attempt** has an ID of its own, 8 random characters, so that a
   restarted attempt never counts the scan of an earlier one. Its copy is the
   table `_CHANGEPORT_RESYNC_<ATTEMPT>` (names starting `_CHANGEPORT_` are
-  Changeport's), and its row in the offsets table is the copy's position:
+  Changeport's), and its rows in the offsets table are the copy's position:
   `TABLE_NAME` the copy's name, `RESYNC_OF` the warehouse table, `REQUEST`
   the request, `RESYNC_FROM` and `NEXT_OFFSET` the end `E` of what the
-  source had committed to the topic when it started. Starting is one locked
+  source had committed to each partition when it started. Starting is one locked
   transaction, which inserts the row only if no attempt holds the request,
   so that two sinks start one, and deletes the table's other attempts'
   rows. It inserts nothing either when the table's row holds the request,
@@ -496,17 +544,19 @@ the table, and rows the customer changed by hand.
      run only once the replace is due, and a column changed this way reads
      empty until the replace commits.
   3. One request, one transaction, after the lock row: it decides once
-     whether to replace, into a variable, `$OK`: the attempt's row exists
-     and is not failed, and either the table has no row, or its row is of
-     another topic, or the copy's position is not behind the table's. Every
+     whether to replace, into a variable, `$OK`: the attempt's rows exist
+     and are not failed, and no row of the table of the copy's topic is
+     ahead of the copy's of its partition (rows of another topic are not). Every
      statement after it does nothing unless `$OK`: it keeps the table's rows
      in a temporary table made before the transaction, deletes them, and
      inserts the copy's, taking from the kept rows the columns the copy
      does not have (dropped from the source, or the customer's own) and
-     those `_CHANGEPORT_UNSEEN` lists; then it sets the table's row to the
-     copy's position and topic, `TRUNCATED_AT` to the greater of the copy's
-     and `E - 1`, and `REQUEST` to the request, and deletes the attempt's
-     row. Its last statement returns `$OK`.
+     those `_CHANGEPORT_UNSEEN` lists; then it replaces the table's rows
+     with the copy's, each with its position and topic, `TRUNCATED_AT` the
+     greater of the copy's and its partition's `E - 1`, and `REQUEST` the
+     request, so that a topic made again with fewer partitions leaves no
+     row of the old one, and deletes the attempt's rows. Its last
+     statement returns `$OK`.
   4. Only a replace that returned `$OK` drops the copy table and reports
      the resync done. Otherwise another sink moved the table past the copy,
      or replaced it already, and the next catch-up looks again. A replace

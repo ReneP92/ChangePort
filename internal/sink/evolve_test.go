@@ -86,7 +86,7 @@ func TestTheWarehouseTableFollowsItsSourceTable(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			plan, err := evolve(warehouse, c.table)
+			plan, err := evolve(warehouse, c.table, false)
 			if c.cannotFollow != "" {
 				if !errors.Is(err, ErrCannotEvolve) || !strings.HasSuffix(err.Error(), ": "+c.cannotFollow) {
 					t.Fatalf("err = %v, want it cannot follow: %s", err, c.cannotFollow)
@@ -112,10 +112,10 @@ func TestDroppedColumns(t *testing.T) {
 	warehouse.dropped = []string{"NOTE"}
 	delete(warehouse.own, "NOTE")
 	delete(warehouse.own, "MINE")
-	if plan, err := evolve(warehouse, columnsOf("ID:NUMBER(38,0)")); err != nil || !plan.empty() {
+	if plan, err := evolve(warehouse, columnsOf("ID:NUMBER(38,0)"), false); err != nil || !plan.empty() {
 		t.Errorf("plan %+v, %v, want nothing to do", plan, err)
 	}
-	_, err := evolve(warehouse, columnsOf("ID:NUMBER(38,0)", "NOTE:TEXT"))
+	_, err := evolve(warehouse, columnsOf("ID:NUMBER(38,0)", "NOTE:TEXT"), false)
 	if want := "its column NOTE was dropped from the source table and added again, so the warehouse table's rows unchanged since hold values Postgres no longer has: resync the table"; !errors.Is(err, ErrCannotEvolve) || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("err = %v, want %s", err, want)
 	}
@@ -127,7 +127,7 @@ func TestAKeyInAnotherOrderIsTheSameKey(t *testing.T) {
 	table.Key = []int{0, 1}
 	warehouse := warehouseOf(table)
 	warehouse.key = []string{"B", "A"}
-	if plan, err := evolve(warehouse, table); err != nil || !plan.empty() {
+	if plan, err := evolve(warehouse, table, false); err != nil || !plan.empty() {
 		t.Errorf("plan %+v, %v", plan, err)
 	}
 }

@@ -206,8 +206,12 @@ func (e evolution) empty() bool { return len(e.add) == 0 && len(e.widen) == 0 &&
 // of more digits at the same scale, widens; any other change of type
 // cannot be followed, as Snowflake changes no scale or timestamp's
 // precision and no type to another, and neither can a dropped column
-// added again.
-func evolve(warehouse warehouseTable, table *Table) (evolution, error) {
+// added again. Of a topic of several partitions, whose batches may each
+// hold another version of the topic's schemas, as one partition is read
+// past a new version while another still holds the one before, a batch
+// lacking a column marks it dropped no more than one having it adds it
+// again: its rows keep their values in it.
+func evolve(warehouse warehouseTable, table *Table, partitioned bool) (evolution, error) {
 	key := make([]string, len(table.Key))
 	for i, column := range table.Key {
 		key[i] = table.Columns[column].Name
@@ -223,7 +227,7 @@ func evolve(warehouse warehouseTable, table *Table) (evolution, error) {
 		case !ok:
 			e.add = append(e.add, column)
 			continue
-		case slices.Contains(warehouse.dropped, column.Name):
+		case slices.Contains(warehouse.dropped, column.Name) && !partitioned:
 			return evolution{}, fmt.Errorf("%w: its column %s was dropped from the source table and added again, so the warehouse table's rows unchanged since hold values Postgres no longer has: resync the table",
 				ErrCannotEvolve, column.Name)
 		case have == column.Type:
@@ -243,7 +247,7 @@ func evolve(warehouse warehouseTable, table *Table) (evolution, error) {
 		// Changeport's own columns, and the customer's, are no source
 		// table's.
 		ours := warehouse.own[name] || slices.Contains(warehouse.added, name)
-		if gone && ours && !strings.HasPrefix(name, metadataPrefix) {
+		if gone && ours && !partitioned && !strings.HasPrefix(name, metadataPrefix) {
 			e.drop = append(e.drop, name)
 		}
 	}
@@ -281,8 +285,9 @@ func sorted(s []string) []string {
 // transaction, and a second sink may make the same change meanwhile: a
 // change that fails is planned again from the table as it then is, which
 // finds it made. Every plan comes from the table as it is, so that a sink
-// that read it long ago never narrows a column another widened.
-func (s *Session) Evolve(ctx context.Context, name string, table *Table) (warehouseTable, error) {
+// that read it long ago never narrows a column another widened. A table
+// made before tables had their partition column gets it first.
+func (s *Session) Evolve(ctx context.Context, name string, table *Table, partitioned bool) (warehouseTable, error) {
 	var changeErr error
 	for attempt := 1; ; attempt++ {
 		warehouse, found, err := s.shape(ctx, name)
@@ -292,7 +297,10 @@ func (s *Session) Evolve(ctx context.Context, name string, table *Table) (wareho
 		if !found {
 			return warehouseTable{}, fmt.Errorf("the warehouse table %s is gone", name)
 		}
-		plan, err := evolve(warehouse, table)
+		if warehouse, err = s.withPartitionColumn(ctx, warehouse); err != nil {
+			return warehouseTable{}, err
+		}
+		plan, err := evolve(warehouse, table, partitioned)
 		if err != nil || plan.empty() {
 			return warehouse, err
 		}
@@ -301,6 +309,28 @@ func (s *Session) Evolve(ctx context.Context, name string, table *Table) (wareho
 		}
 		changeErr = s.change(ctx, name, plan)
 	}
+}
+
+// withPartitionColumn adds the partition column to a warehouse table or a
+// copy made before they had it, which fills its rows with partition 0's,
+// the one partition of the topics before, and returns the table as it then
+// is. Snowflake refuses ADD COLUMN IF NOT EXISTS of a column the table has,
+// so a second sink adding it at once fails, and finds it added.
+func (s *Session) withPartitionColumn(ctx context.Context, table warehouseTable) (warehouseTable, error) {
+	if table.hasColumn(columnPartition) {
+		return table, nil
+	}
+	_, addErr := s.conn.ExecContext(ctx, "ALTER TABLE "+snowflake.Identifier(table.table)+" ADD COLUMN "+partitionColumnSQL)
+	now, found, err := s.shape(ctx, table.table)
+	switch {
+	case err != nil:
+		return warehouseTable{}, err
+	case !found:
+		return warehouseTable{}, fmt.Errorf("the warehouse table %s is gone", table.table)
+	case !now.hasColumn(columnPartition):
+		return warehouseTable{}, fmt.Errorf("add the column %s to %s: %w", columnPartition, table.table, addErr)
+	}
+	return now, nil
 }
 
 // change makes a plan's changes, one statement each, as Snowflake runs

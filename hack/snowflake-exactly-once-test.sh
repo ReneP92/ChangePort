@@ -18,8 +18,12 @@
 # compared row by row: no row lost, none twice, and marked deleted every
 # row deleted while the source streamed and no row Postgres kept. It prints how long the run took and how long the
 # destination kept the warehouse awake, which decides its credits.
+# With PARTITIONS above 1, each table's topic is made with that many
+# partitions before the source starts, which Debezium's producer then
+# spreads the keys over, as a custom source's topic may be (CHA-112): every
+# partition must land exactly once, and the warehouse rows come from all.
 # Without the test account in the environment or .env, it skips.
-# Usage: hack/snowflake-exactly-once-test.sh [customer-id] (default demo)
+# Usage: [PARTITIONS=n] hack/snowflake-exactly-once-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=snowflake-lib.sh
@@ -27,6 +31,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/snowflake-lib.sh"
 
 customer=${1:-demo}
 namespace=customer-$customer
+partitions=${PARTITIONS:-1}
 
 if ! snowflake_test_account; then
   log "Snowflake exactly-once test skipped: no $SNOWFLAKE_MISSING in the environment or .env (README.md, Snowflake)"
@@ -132,7 +137,7 @@ trap cleanup EXIT
 prepare_kafka_client "$customer" "$work"
 bootstrap=$(sed -n 's/^bootstrap.servers=//p' "$work/client.properties")
 
-log "Snowflake exactly-once test for customer $customer: tables $accounts and $events"
+log "Snowflake exactly-once test for customer $customer: tables $accounts and $events, in topics of $partitions partitions"
 # The writer runs until told to stop, each step a transaction of its own:
 # 20 events inserted and one deleted, about 60 accounts updated, and every
 # few steps an account inserted, an older one deleted, or a deleted one
@@ -185,6 +190,13 @@ END
 SQL
 cdcsql -step role -password "$password" | pg
 cdcsql -step tables -tables "$tables" | pg
+if ((partitions > 1)); then
+  # Made with the settings the source gives the topics it makes.
+  for table in "$accounts" "$events"; do
+    kafka kafka-topics.sh --command-config /config/client.properties --create --topic "$source_name.public.$table" --partitions "$partitions" \
+      --config cleanup.policy=delete --config retention.ms=3600000 --config local.retention.ms=3600000 >/dev/null
+  done
+fi
 create_source_as_console "$namespace" "$source_name" "$source_id" "$password" "$tables" 3600000
 # From before the snapshot, which copies the tables while they change.
 pg -c "CALL $writer_procedure()" >/dev/null &
@@ -394,6 +406,8 @@ for table in "$accounts" "$events"; do
   [[ -z $missed ]] || die "the warehouse table of $table does not mark these rows, deleted in Postgres, deleted: $(head -5 <<<"$missed" | xargs)"
   [[ -s $work/$table.gone-since.rows ]] || die "the writer deleted no rows of $table while the source streamed"
   log "$table: $(wc -l <"$work/$table.deleted.rows" | tr -d ' ') rows marked deleted, $(wc -l <"$work/$table.gone-since.rows" | tr -d ' ') of them deleted while the source streamed"
+  landed=$(echo "SELECT COUNT(DISTINCT _CHANGEPORT_PARTITION) FROM $(warehouse_table "$table");" | snowflake)
+  [[ $landed == "$partitions" ]] || die "the warehouse table of $table holds rows of $landed of its topic's $partitions partitions"
 done
 
 # How long the destination kept the warehouse awake: its queries on the

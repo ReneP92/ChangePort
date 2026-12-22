@@ -36,7 +36,7 @@ func mergeRows(t *testing.T, session *Session, warehouseTable string, table *Tab
 	if err := session.Load(t.Context(), table, rows); err != nil {
 		t.Fatal(err)
 	}
-	merged, err := session.Merge(t.Context(), warehouseTable, table, Position{Topic: "app.public." + warehouseTable, TopicID: "topic-1", Next: next, TruncatedAt: -1}, false)
+	merged, _, err := session.Merge(t.Context(), warehouseTable, table, onePartition("app.public."+warehouseTable, next, -1), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestEveryTypeMergesAlikeFromArraysAndFiles(t *testing.T) {
 	if values := query(t, db, "SELECT "+strings.Join(notNull, " + ")+" FROM ARRAYS WHERE ID = 3"); values != "0" {
 		t.Errorf("row 3 has values besides its key")
 	}
-	if position, ok, err := arrays.Position(t.Context(), "ARRAYS"); err != nil || !ok || position.Next != 10 || position.TopicID != "topic-1" || position.TruncatedAt != -1 {
+	if position, ok, err := arrays.Position(t.Context(), "ARRAYS"); err != nil || !ok || position.only().Next != 10 || position.TopicID != "topic-1" || position.only().TruncatedAt != -1 {
 		t.Errorf("position %+v, %t, %v", position, ok, err)
 	}
 
@@ -110,8 +110,8 @@ func TestEveryTypeMergesAlikeFromArraysAndFiles(t *testing.T) {
 	if again := query(t, db, "SELECT MAX("+columnSyncedAt+") FROM ARRAYS"); again != synced {
 		t.Errorf("rows written again at %s", again)
 	}
-	if position, _, _ := arrays.Position(t.Context(), "ARRAYS"); position.Next != 10 {
-		t.Errorf("an earlier batch moved the position to %d", position.Next)
+	if position, _, _ := arrays.Position(t.Context(), "ARRAYS"); position.only().Next != 10 {
+		t.Errorf("an earlier batch moved the position to %d", position.only().Next)
 	}
 }
 
@@ -181,7 +181,7 @@ func TestATruncateMarksEveryRowDeleted(t *testing.T) {
 	mergeRows(t, session, "NOTES", table, fold(t, table, before), 3)
 
 	at := time.Date(2026, 11, 29, 13, 0, 0, 0, time.UTC)
-	marked, err := session.Truncate(t.Context(), "NOTES", 4, at, Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 5, TruncatedAt: -1}, false)
+	marked, err := session.Truncate(t.Context(), "NOTES", 4, at, onePartition("app.public.notes", 5, -1), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestATruncateMarksEveryRowDeleted(t *testing.T) {
 	if got := state(); got != want {
 		t.Fatalf("after the truncate:\n%s\nwant\n%s", got, want)
 	}
-	if position, _, _ := session.Position(t.Context(), "NOTES"); position.Next != 5 || position.TruncatedAt != 4 {
+	if position, _, _ := session.Position(t.Context(), "NOTES"); position.only().Next != 5 || position.only().TruncatedAt != 4 {
 		t.Errorf("position %+v", position)
 	}
 
@@ -212,7 +212,7 @@ func TestATruncateMarksEveryRowDeleted(t *testing.T) {
 	}
 
 	// The truncate again changes nothing.
-	if marked, err := session.Truncate(t.Context(), "NOTES", 4, at, Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 5, TruncatedAt: 4}, false); err != nil || marked != 0 {
+	if marked, err := session.Truncate(t.Context(), "NOTES", 4, at, onePartition("app.public.notes", 5, 4), false); err != nil || marked != 0 {
 		t.Errorf("the truncate again marked %d rows, %v", marked, err)
 	}
 }
@@ -223,16 +223,16 @@ func TestThePositionLandsOnlyInATransaction(t *testing.T) {
 	session := openSession(t, db)
 	// As when the transaction ended before the position's statement, which
 	// then runs alone.
-	if _, err := session.conn.ExecContext(t.Context(), positionSQL(session.offsets, write{}), "NOTES", "app.public.notes", "topic-1", 0, 10, -1); err != nil {
+	if _, err := session.conn.ExecContext(t.Context(), positionSQL(session.offsets, write{}, 1), "NOTES", "app.public.notes", "topic-1", 0, 10, -1); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := session.Position(t.Context(), "NOTES"); ok || err != nil {
 		t.Errorf("the position landed outside a transaction: %t, %v", ok, err)
 	}
-	if err := session.Record(t.Context(), "NOTES", Position{Topic: "app.public.notes", TopicID: "topic-1", Next: 10, TruncatedAt: -1}, false); err != nil {
+	if err := session.Record(t.Context(), "NOTES", onePartition("app.public.notes", 10, -1), false); err != nil {
 		t.Fatal(err)
 	}
-	if position, ok, err := session.Position(t.Context(), "NOTES"); !ok || err != nil || position.Next != 10 {
+	if position, ok, err := session.Position(t.Context(), "NOTES"); !ok || err != nil || position.only().Next != 10 {
 		t.Errorf("in a transaction: %+v, %t, %v", position, ok, err)
 	}
 }
@@ -249,11 +249,11 @@ func TestOlderOffsetsTablesGainTheirColumns(t *testing.T) {
 	session := openSession(t, db)
 	table := textTable(t)
 	mergeRows(t, session, "NOTES", table, fold(t, table, []Change{textChange(0, 1, OpCreate, "a")}), 1)
-	if position, ok, err := session.Position(t.Context(), "NOTES"); !ok || err != nil || position.Next != 1 || position.TruncatedAt != -1 {
+	if position, ok, err := session.Position(t.Context(), "NOTES"); !ok || err != nil || position.only().Next != 1 || position.only().TruncatedAt != -1 {
 		t.Errorf("%+v, %t, %v", position, ok, err)
 	}
 	live, _, err := session.resyncRows(t.Context(), "NOTES")
-	if err != nil || live == nil || live.Request != "" || live.ResyncFrom != -1 || live.Failed != "" {
+	if err != nil || live == nil || live.Request != "" || live.from() != -1 || live.Failed != "" {
 		t.Errorf("the table's resync columns = %+v, %v", live, err)
 	}
 }

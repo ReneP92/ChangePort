@@ -502,8 +502,8 @@ func TestATableWhoseTopicEndsInMarkersKeepsUp(t *testing.T) {
 	catchUp(t, e, db, d)
 	next := end(t, s)
 	session := openSession(t, db)
-	if position, _, _ := session.Position(t.Context(), "NOTES"); position.Next != next {
-		t.Errorf("the position is %d, want the topic's end %d", position.Next, next)
+	if position, _, _ := session.Position(t.Context(), "NOTES"); position.only().Next != next {
+		t.Errorf("the position is %d, want the topic's end %d", position.only().Next, next)
 	}
 	s.dropFirst(next)
 	catchUp(t, e, db, d)

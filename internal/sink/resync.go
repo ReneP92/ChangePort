@@ -20,8 +20,10 @@ import (
 // A resync copies a table anew from the source beside its warehouse table,
 // and replaces the warehouse table's rows with the copy once it has caught
 // up (docs/snowflake.md, Resyncing a table). Its truth is in the offsets
-// table: a table's row says which resync it last had, and an attempt's copy
-// has a row of its own.
+// table: a table's rows, one per partition of its topic, say which resync it
+// last had, and an attempt's copy has rows of its own. What the rows say of
+// the resync, all but where it started in each partition, is written alike
+// on each.
 
 // copyPrefix starts the name of an attempt's copy, _CHANGEPORT_RESYNC_<ID>.
 const copyPrefix = "_CHANGEPORT_RESYNC_"
@@ -34,18 +36,20 @@ const columnUnseen = "_CHANGEPORT_UNSEEN"
 // while a replace takes the columns the copy lacks from them.
 const oldRowsTable = `"_CHANGEPORT_OLD_ROWS"`
 
-// offsetsRow is a row of the offsets table, as a resync reads it.
+// offsetsRow is the rows of the offsets table of a table or a copy, one per
+// partition, as a resync reads them.
 type offsetsRow struct {
 	Table    string
 	Position Position
-	// Request is, of a table's row, the resync it last had; of a copy's,
+	// Request is, of a table's rows, the resync it last had; of a copy's,
 	// the request its attempt serves.
 	Request string
-	// ResyncOf is, of a copy's row, the warehouse table it replaces.
+	// ResyncOf is, of a copy's rows, the warehouse table it replaces.
 	ResyncOf string
-	// ResyncFrom is the offset the resync started from, the end of what
-	// the source had committed then; -1 once a start in place is done.
-	ResyncFrom int64
+	// ResyncFrom are the offsets the resync started from, by partition, the
+	// ends of what the source had committed then; -1 once a start in place
+	// is done.
+	ResyncFrom []int64
 	// Merged says whether a copy merged into its table.
 	Merged bool
 	// Failed says why the resync failed, if it did.
@@ -57,10 +61,25 @@ type offsetsRow struct {
 // attempt is the ID of a copy's attempt.
 func (row *offsetsRow) attempt() string { return strings.TrimPrefix(row.Table, copyPrefix) }
 
-// startingInPlace reports whether a table's row is of a start in place that
-// is not done.
+// from is the offset the resync started from in the first partition, which
+// names a start in place, and is -1 once it is done.
+func (row *offsetsRow) from() int64 { return row.ResyncFrom[0] }
+
+// startingInPlace reports whether a table's rows are of a start in place
+// that is not done.
 func (row *offsetsRow) startingInPlace() bool {
-	return row != nil && row.Request == v1alpha1.ResyncStart && row.ResyncFrom >= 0 && row.Failed == ""
+	return row != nil && row.Request == v1alpha1.ResyncStart && row.from() >= 0 && row.Failed == ""
+}
+
+// behind reports whether a copy's position is behind a table's in any of
+// the table's partitions, which another sink may have moved on.
+func (row *offsetsRow) behind(table *offsetsRow) bool {
+	for p, at := range table.Position.Partitions {
+		if p >= len(row.Position.Partitions) || row.Position.Partitions[p].Next < at.Next {
+			return true
+		}
+	}
+	return false
 }
 
 // startKey is the attempt name of a table's start in place, which names it to
@@ -80,50 +99,89 @@ func newAttempt() string {
 
 const offsetsRowColumns = "TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT, REQUEST, RESYNC_OF, RESYNC_FROM, RESYNC_MERGED, RESYNC_FAILED, RESYNCED_AT"
 
-func scanOffsetsRow(rows *sql.Rows) (offsetsRow, error) {
-	var row offsetsRow
-	err := rows.Scan(&row.Table, &row.Position.Topic, &row.Position.TopicID, &row.Position.Partition, &row.Position.Next, &row.Position.TruncatedAt,
-		&row.Request, &row.ResyncOf, &row.ResyncFrom, &row.Merged, &row.Failed, &row.ResyncedAt)
-	return row, err
+// scanOffsetsRows reads rows of offsetsRowColumns, ordered by table and
+// partition, into each table's or copy's, by name.
+func scanOffsetsRows(rows *sql.Rows) (map[string]*offsetsRow, error) {
+	tables := map[string]*offsetsRow{}
+	for rows.Next() {
+		var row offsetsRow
+		var partition int32
+		var at PartitionPosition
+		var from int64
+		var merged bool
+		if err := rows.Scan(&row.Table, &row.Position.Topic, &row.Position.TopicID, &partition, &at.Next, &at.TruncatedAt,
+			&row.Request, &row.ResyncOf, &from, &merged, &row.Failed, &row.ResyncedAt); err != nil {
+			return nil, err
+		}
+		table, ok := tables[row.Table]
+		if !ok {
+			table = &row
+			tables[row.Table] = table
+		}
+		if int(partition) != len(table.Position.Partitions) {
+			return nil, fmt.Errorf("the offsets table has no row of partition %d of %s", len(table.Position.Partitions), row.Table)
+		}
+		table.Position.Partitions = append(table.Position.Partitions, at)
+		table.ResyncFrom = append(table.ResyncFrom, from)
+		table.Merged = table.Merged || merged
+	}
+	return tables, rows.Err()
 }
 
-// resyncRows returns a warehouse table's row and its attempt's, if any. A
+// resyncRows returns a warehouse table's rows and its attempt's, if any. A
 // table has one attempt at most, as starting one deletes the others' rows.
 func (s *Session) resyncRows(ctx context.Context, warehouseTable string) (live, attempt *offsetsRow, err error) {
-	rows, err := s.conn.QueryContext(ctx, "SELECT "+offsetsRowColumns+" FROM "+s.offsets+" WHERE TABLE_NAME = ? OR RESYNC_OF = ?", warehouseTable, warehouseTable) //nolint:gosec // G202: constant names
+	rows, err := s.conn.QueryContext(ctx, "SELECT "+offsetsRowColumns+" FROM "+s.offsets+" WHERE TABLE_NAME = ? OR RESYNC_OF = ? ORDER BY TABLE_NAME, PARTITION", warehouseTable, warehouseTable) //nolint:gosec // G202: constant names
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the resync of %s: %w", warehouseTable, err)
 	}
 	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		row, err := scanOffsetsRow(rows)
-		if err != nil {
-			return nil, nil, err
-		}
+	tables, err := scanOffsetsRows(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	for name, row := range tables {
 		switch {
-		case row.Table == warehouseTable:
-			live = &row
-		case attempt == nil || row.ResyncFrom > attempt.ResyncFrom:
-			attempt = &row
+		case name == warehouseTable:
+			live = row
+		case attempt == nil || row.from() > attempt.from():
+			attempt = row
 		}
 	}
-	return live, attempt, rows.Err()
+	return live, attempt, nil
+}
+
+// insertRowsSQL inserts the rows of a table or a copy, one per partition,
+// each of which the statement's VALUES bind as (name, partition, offset),
+// with the columns given, unless the condition holds.
+func insertRowsSQL(offsets, columns, values string, partitions int, unless string) string {
+	rows := strings.TrimSuffix(strings.Repeat("(?, ?, ?), ", partitions), ", ")
+	return "INSERT INTO " + offsets + " (TABLE_NAME, PARTITION, NEXT_OFFSET, RESYNC_FROM, TRUNCATED_AT, " + columns + ")" +
+		" SELECT COLUMN1, COLUMN2, COLUMN3, COLUMN3, -1, " + values + " FROM VALUES " + rows + " WHERE NOT EXISTS (" + unless + ")"
+}
+
+// partitionRows are the bound values of insertRowsSQL's rows: each
+// partition at the end of what the source had committed.
+func partitionRows(name string, kafka topicState) []any {
+	var args []any
+	for p, end := range kafka.ends() {
+		args = append(args, name, p, end)
+	}
+	return args
 }
 
 // startAttempt starts an attempt of a resync request from the topic's end,
 // unless another sink did, or finished it already, as a sink that read the
-// rows before may think: one locked transaction inserts its row only if
-// neither the table's row nor an attempt of the table holds the request,
+// rows before may think: one locked transaction inserts its rows only if
+// neither the table's rows nor an attempt of the table holds the request,
 // and, if it did, deletes the rows of the table's attempts of other
 // requests.
 func (s *Session) startAttempt(ctx context.Context, warehouseTable, request, attempt string, topic string, kafka topicState) error {
 	copyTable := copyPrefix + attempt
+	insert := insertRowsSQL(s.offsets, "TOPIC, TOPIC_ID, REQUEST, RESYNC_OF", "?, ?, ?, ?", len(kafka.partitions),
+		"SELECT 1 FROM "+s.offsets+" WHERE (RESYNC_OF = ? OR TABLE_NAME = ?) AND REQUEST = ?")
 	_, err := s.transact(ctx, []statement{
-		{
-			"INSERT INTO " + s.offsets + " (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT, REQUEST, RESYNC_OF, RESYNC_FROM)" +
-				" SELECT ?, ?, ?, 0, ?, -1, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM " + s.offsets + " WHERE (RESYNC_OF = ? OR TABLE_NAME = ?) AND REQUEST = ?)",
-			[]any{copyTable, topic, kafka.id, kafka.end, request, warehouseTable, kafka.end, warehouseTable, warehouseTable, request},
-		},
+		{insert, append(append([]any{topic, kafka.id, request, warehouseTable}, partitionRows(copyTable, kafka)...), warehouseTable, warehouseTable, request)},
 		{
 			"DELETE FROM " + s.offsets + " WHERE RESYNC_OF = ? AND REQUEST <> ? AND EXISTS (SELECT 1 FROM " + s.offsets + " WHERE TABLE_NAME = ?)",
 			[]any{warehouseTable, request, copyTable},
@@ -133,27 +191,29 @@ func (s *Session) startAttempt(ctx context.Context, warehouseTable, request, att
 }
 
 // startInPlace records a table's start in place at the topic's end, unless
-// it has a row already.
+// it has rows already.
 func (s *Session) startInPlace(ctx context.Context, warehouseTable, topic string, kafka topicState) error {
+	insert := insertRowsSQL(s.offsets, "TOPIC, TOPIC_ID, REQUEST", "?, ?, ?", len(kafka.partitions), "SELECT 1 FROM "+s.offsets+" WHERE TABLE_NAME = ?")
 	_, err := s.transact(ctx, []statement{{
-		"INSERT INTO " + s.offsets + " (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT, REQUEST, RESYNC_FROM)" +
-			" SELECT ?, ?, ?, 0, ?, -1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM " + s.offsets + " WHERE TABLE_NAME = ?)",
-		[]any{warehouseTable, topic, kafka.id, kafka.end, v1alpha1.ResyncStart, kafka.end, warehouseTable},
+		insert, append(append([]any{topic, kafka.id, v1alpha1.ResyncStart}, partitionRows(warehouseTable, kafka)...), warehouseTable),
 	}}, -1)
 	return err
 }
 
-// finishInPlace records that a table's start in place is done.
+// finishInPlace records on each of a table's rows that its start in place,
+// from offset from of the first partition, is done.
 func (s *Session) finishInPlace(ctx context.Context, warehouseTable string, from int64) error {
 	_, err := s.transact(ctx, []statement{{
-		"UPDATE " + s.offsets + " SET RESYNC_FROM = -1, RESYNCED_AT = CURRENT_TIMESTAMP() WHERE TABLE_NAME = ? AND REQUEST = ? AND RESYNC_FROM = ?",
-		[]any{warehouseTable, v1alpha1.ResyncStart, from},
+		"UPDATE " + s.offsets + " SET RESYNC_FROM = -1, RESYNCED_AT = CURRENT_TIMESTAMP() WHERE TABLE_NAME = ? AND REQUEST = ?" +
+			" AND EXISTS (SELECT 1 FROM " + s.offsets + " F WHERE F.TABLE_NAME = ? AND F.PARTITION = 0 AND F.RESYNC_FROM = ?)",
+		[]any{warehouseTable, v1alpha1.ResyncStart, warehouseTable, from},
 	}}, -1)
 	return err
 }
 
-// failResync records why a resync failed, on its copy's row or, for a start
-// in place, the table's; it is not tried again until the next request.
+// failResync records why a resync failed, on its copy's rows or, for a
+// start in place, the table's; it is not tried again until the next
+// request.
 func (s *Session) failResync(ctx context.Context, rowTable, reason string) error {
 	_, err := s.transact(ctx, []statement{{
 		"UPDATE " + s.offsets + " SET RESYNC_FAILED = ? WHERE TABLE_NAME = ? AND RESYNC_FAILED = ''", []any{reason, rowTable},
@@ -269,6 +329,9 @@ func (s *Session) alignColumns(ctx context.Context, warehouseTable string, copie
 		if err != nil {
 			return nil, err
 		}
+	}
+	if live, err = s.withPartitionColumn(ctx, live); err != nil {
+		return nil, err
 	}
 	// The copy's own column, which a sink killed after making the table
 	// like the copy may have left.
@@ -443,16 +506,17 @@ func (s *Session) checkPolicies(ctx context.Context, warehouseTable string, copi
 
 // replace replaces a warehouse table's rows with its copy's, in one request
 // and one transaction, and reports whether it did. After the lock, it
-// decides once, into $OK, whether to: the attempt's row exists and has not
-// failed, and the table has no row, or its row is of another topic, or the
-// copy's position is not behind the table's, which another sink may have
-// moved on meanwhile. Every statement after does nothing unless $OK: it keeps
-// the table's rows in the session's temporary table, deletes them, inserts
-// the copy's, with the columns the copy lacks and those a row of it never
-// had a value in taken from the kept rows, sets the table's row to the
-// copy's position and topic, with TRUNCATED_AT at least just before the
-// copy started, so that a batch from before cannot bring back a row the
-// copy left out, and deletes the attempt's row. Readers see the table's old
+// decides once, into $OK, whether to: the attempt's rows exist and have not
+// failed, and none of the table's rows of the copy's topic is ahead of the
+// copy's of its partition, which another sink may have moved on meanwhile;
+// rows of another topic are not. Every statement after does nothing unless
+// $OK: it keeps the table's rows in the session's temporary table, deletes
+// them, inserts the copy's, with the columns the copy lacks and those a row
+// of it never had a value in taken from the kept rows, replaces the table's
+// rows of the offsets table with the copy's, each with TRUNCATED_AT at least
+// just before the copy started in its partition, so that a batch from
+// before cannot bring back a row the copy left out, and deletes the
+// attempt's rows. Readers see the table's old
 // rows until it commits, then the copy's; the table itself, with its grants
 // and policies, stays. A copy that has no table, having merged nothing,
 // replaces the rows with none.
@@ -462,10 +526,13 @@ func (s *Session) replace(ctx context.Context, warehouseTable string, attempt *o
 		return false, err
 	}
 	name := snowflake.Identifier(warehouseTable)
-	ok := "(SELECT COUNT(*) > 0 FROM " + s.offsets + " A WHERE A.TABLE_NAME = ? AND A.RESYNC_FAILED = '' AND (" +
-		"NOT EXISTS (SELECT 1 FROM " + s.offsets + " L WHERE L.TABLE_NAME = ?) OR " +
-		"EXISTS (SELECT 1 FROM " + s.offsets + " L WHERE L.TABLE_NAME = ? AND (L.TOPIC_ID <> A.TOPIC_ID OR A.NEXT_OFFSET >= L.NEXT_OFFSET))))"
-	statements := []statement{{"SET OK = " + ok, []any{attempt.Table, warehouseTable, warehouseTable}}}
+	// Snowflake sets a variable from one subquery, and evaluates no
+	// correlated one there.
+	ok := "(SELECT COUNT(*) > 0 FROM " + s.offsets + " WHERE TABLE_NAME = ? AND PARTITION = 0 AND RESYNC_FAILED = '' AND " +
+		"NOT EXISTS (SELECT 1 FROM " + s.offsets + " L LEFT JOIN " + s.offsets + " C ON C.TABLE_NAME = ? AND C.PARTITION = L.PARTITION" +
+		" WHERE L.TABLE_NAME = ? AND L.TOPIC_ID = (SELECT TOPIC_ID FROM " + s.offsets + " WHERE TABLE_NAME = ? AND PARTITION = 0)" +
+		" AND (C.NEXT_OFFSET IS NULL OR C.NEXT_OFFSET < L.NEXT_OFFSET)))"
+	statements := []statement{{"SET OK = " + ok, []any{attempt.Table, attempt.Table, warehouseTable, attempt.Table}}}
 	if liveFound {
 		if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+oldRowsTable+" LIKE "+name); err != nil {
 			return false, fmt.Errorf("make the table for %s's rows: %w", warehouseTable, err)
@@ -478,13 +545,11 @@ func (s *Session) replace(ctx context.Context, warehouseTable string, attempt *o
 		}
 	}
 	statements = append(statements,
+		statement{"DELETE FROM " + s.offsets + " WHERE TABLE_NAME = ? AND $OK", []any{warehouseTable}},
 		statement{
-			"MERGE INTO " + s.offsets + " T USING (SELECT ? AS TABLE_NAME, A.TOPIC, A.TOPIC_ID, A.PARTITION, A.NEXT_OFFSET, GREATEST(A.TRUNCATED_AT, A.RESYNC_FROM - 1) AS TRUNCATED_AT, A.REQUEST" +
-				" FROM " + s.offsets + " A WHERE A.TABLE_NAME = ? AND $OK) S ON T.TABLE_NAME = S.TABLE_NAME AND T.PARTITION = S.PARTITION" +
-				" WHEN MATCHED THEN UPDATE SET TOPIC = S.TOPIC, TOPIC_ID = S.TOPIC_ID, NEXT_OFFSET = S.NEXT_OFFSET, TRUNCATED_AT = S.TRUNCATED_AT," +
-				" REQUEST = S.REQUEST, RESYNC_FROM = -1, RESYNC_FAILED = '', RESYNCED_AT = CURRENT_TIMESTAMP()" +
-				" WHEN NOT MATCHED THEN INSERT (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT, REQUEST, RESYNCED_AT)" +
-				" VALUES (S.TABLE_NAME, S.TOPIC, S.TOPIC_ID, S.PARTITION, S.NEXT_OFFSET, S.TRUNCATED_AT, S.REQUEST, CURRENT_TIMESTAMP())",
+			"INSERT INTO " + s.offsets + " (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT, REQUEST, RESYNCED_AT)" +
+				" SELECT ?, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, GREATEST(TRUNCATED_AT, RESYNC_FROM - 1), REQUEST, CURRENT_TIMESTAMP()" +
+				" FROM " + s.offsets + " WHERE TABLE_NAME = ? AND $OK",
 			[]any{warehouseTable, attempt.Table},
 		},
 		statement{"DELETE FROM " + s.offsets + " WHERE TABLE_NAME = ? AND $OK", []any{attempt.Table}},
@@ -597,11 +662,11 @@ func resyncStatus(live, attempt *offsetsRow, scan Scan, destination string) *v1a
 			Message: scan.waiting(destination + "/" + attempt.attempt()),
 		}
 	case live != nil && live.Request == v1alpha1.ResyncStart && live.Failed != "":
-		return &v1alpha1.TableResync{RequestedAt: live.Request, Attempt: startKey(live.ResyncFrom), State: v1alpha1.ResyncFailed, Message: live.Failed}
+		return &v1alpha1.TableResync{RequestedAt: live.Request, Attempt: startKey(live.from()), State: v1alpha1.ResyncFailed, Message: live.Failed}
 	case live.startingInPlace():
 		return &v1alpha1.TableResync{
-			RequestedAt: live.Request, Attempt: startKey(live.ResyncFrom), State: v1alpha1.ResyncCopying,
-			Message: scan.waiting(destination + "/" + startKey(live.ResyncFrom)),
+			RequestedAt: live.Request, Attempt: startKey(live.from()), State: v1alpha1.ResyncCopying,
+			Message: scan.waiting(destination + "/" + startKey(live.from())),
 		}
 	case live != nil && live.Request != "" && live.ResyncedAt.Valid:
 		at := metav1.NewTime(live.ResyncedAt.Time.UTC().Truncate(time.Second))

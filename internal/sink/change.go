@@ -33,10 +33,14 @@ const (
 
 // Change is one change of a table, as its topic holds it.
 type Change struct {
-	// Offset is the change's offset in the table's partition, which orders
-	// the changes of a key.
+	// Offset is the change's offset in its partition, which orders the
+	// changes of a key, as a key's changes are all in one partition.
 	Offset int64
-	Op     Op
+	// Partition is the partition of the table's topic the change is in.
+	Partition int32
+	// partitioned says the topic has several partitions.
+	partitioned bool
+	Op          Op
 	// Row is the row's columns after the change, by field name, or for a
 	// delete those of the row's key before it; nil for a truncate.
 	Row map[string]any
@@ -49,6 +53,27 @@ type Change struct {
 	// Size is the bytes of the change's message in its topic, key and
 	// value, which the sink counts as delivered once it merges.
 	Size int
+}
+
+// Place is where a message is in its topic.
+type Place struct {
+	Partition int32
+	Offset    int64
+	// Partitioned says the topic has several partitions, so that the place
+	// names its partition.
+	Partitioned bool
+}
+
+func (p Place) String() string {
+	if p.Partitioned {
+		return fmt.Sprintf("partition %d, offset %d", p.Partition, p.Offset)
+	}
+	return fmt.Sprintf("offset %d", p.Offset)
+}
+
+// place is where the change is in its topic.
+func (c Change) place() Place {
+	return Place{Partition: c.Partition, Offset: c.Offset, Partitioned: c.partitioned}
 }
 
 // Table is a table's columns as a version of its topic's schemas has them.
@@ -87,7 +112,7 @@ var ErrUndecodable = errors.New("not a change")
 // without a change: the tombstone after a delete, which Kafka's compaction
 // uses. The registry's errors are returned as they are, to be retried; a
 // message that cannot be decoded is ErrUndecodable.
-func (d *Decoder) Decode(ctx context.Context, offset int64, key, value []byte) (Change, bool, error) {
+func (d *Decoder) Decode(ctx context.Context, at Place, key, value []byte) (Change, bool, error) {
 	if value == nil {
 		return Change{}, false, nil
 	}
@@ -97,14 +122,14 @@ func (d *Decoder) Decode(ctx context.Context, offset int64, key, value []byte) (
 	}
 	valueSchema, err := d.Schemas.Schema(ctx, valueID)
 	if err != nil {
-		return Change{}, false, fmt.Errorf("the schema of the change at offset %d: %w", offset, err)
+		return Change{}, false, fmt.Errorf("the schema of the change at %s: %w", at, err)
 	}
 	var envelope map[string]any
 	if err := avro.Unmarshal(valueSchema, valueData, &envelope); err != nil {
-		return Change{}, false, fmt.Errorf("%w: the change at offset %d: %w", ErrUndecodable, offset, err)
+		return Change{}, false, fmt.Errorf("%w: the change at %s: %w", ErrUndecodable, at, err)
 	}
 	op, _ := envelope["op"].(string)
-	change := Change{Offset: offset, Op: Op(firstByte(op)), CommittedAt: committedAt(envelope)}
+	change := Change{Offset: at.Offset, Partition: at.Partition, partitioned: at.Partitioned, Op: Op(firstByte(op)), CommittedAt: committedAt(envelope)}
 	switch change.Op {
 	case OpTruncate:
 		return change, true, nil
@@ -113,17 +138,17 @@ func (d *Decoder) Decode(ctx context.Context, offset int64, key, value []byte) (
 	case OpDelete:
 		change.Row = record(envelope["before"])
 	default:
-		return Change{}, false, fmt.Errorf("%w: the change at offset %d has the op %q", ErrUndecodable, offset, op)
+		return Change{}, false, fmt.Errorf("%w: the change at %s has the op %q", ErrUndecodable, at, op)
 	}
 	if change.Row == nil {
-		return Change{}, false, fmt.Errorf("%w: the change at offset %d has no row", ErrUndecodable, offset)
+		return Change{}, false, fmt.Errorf("%w: the change at %s has no row", ErrUndecodable, at)
 	}
 	keyID, _, err := wire(key)
 	if err != nil {
 		return Change{}, false, err
 	}
 	if change.Table, err = d.table(ctx, keyID, valueID, valueSchema); err != nil {
-		return Change{}, false, fmt.Errorf("the change at offset %d: %w", offset, err)
+		return Change{}, false, fmt.Errorf("the change at %s: %w", at, err)
 	}
 	return change, true, nil
 }

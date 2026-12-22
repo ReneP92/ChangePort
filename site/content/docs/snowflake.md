@@ -119,15 +119,20 @@ When the source table changes:
 
 ## Deletes and Changeport's columns
 
-Changeport adds four columns to every warehouse table, each starting with
+Changeport adds five columns to every warehouse table, each starting with
 `_CHANGEPORT_`:
 
-| Column                   | What it holds                                                       |
-| ------------------------ | ------------------------------------------------------------------- |
-| `_CHANGEPORT_DELETED`    | `TRUE` once the row was deleted in Postgres                         |
-| `_CHANGEPORT_OFFSET`     | where the row's latest change is in its topic, which orders changes |
-| `_CHANGEPORT_CHANGED_AT` | when the row's latest change committed in Postgres                  |
-| `_CHANGEPORT_SYNCED_AT`  | when that change landed in Snowflake                                |
+| Column                   | What it holds                                                           |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `_CHANGEPORT_DELETED`    | `TRUE` once the row was deleted in Postgres                             |
+| `_CHANGEPORT_OFFSET`     | where the row's latest change is in its partition, which orders changes |
+| `_CHANGEPORT_CHANGED_AT` | when the row's latest change committed in Postgres                      |
+| `_CHANGEPORT_SYNCED_AT`  | when that change landed in Snowflake                                    |
+| `_CHANGEPORT_PARTITION`  | the partition of its topic the row's latest change is in                |
+
+Older tables gain `_CHANGEPORT_PARTITION` at their next change, with 0 in
+every row: a Postgres source's topics have one partition. A statement that copies every column, such as
+`INSERT INTO ... SELECT *` into a table of fixed columns, needs it too.
 
 A deleted row is marked, not removed: it stays in the warehouse table with
 `_CHANGEPORT_DELETED` set to `TRUE` and the values it had before the
@@ -140,7 +145,7 @@ A view of the rows Postgres has now, without Changeport's columns:
 
 ```sql
 CREATE OR REPLACE VIEW ANALYTICS.SHOP.ORDERS_CURRENT AS
-SELECT * EXCLUDE (_CHANGEPORT_DELETED, _CHANGEPORT_OFFSET, _CHANGEPORT_CHANGED_AT, _CHANGEPORT_SYNCED_AT)
+SELECT * EXCLUDE (_CHANGEPORT_DELETED, _CHANGEPORT_OFFSET, _CHANGEPORT_CHANGED_AT, _CHANGEPORT_SYNCED_AT, _CHANGEPORT_PARTITION)
 FROM ANALYTICS.SHOP.ORDERS
 WHERE NOT _CHANGEPORT_DELETED;
 ```

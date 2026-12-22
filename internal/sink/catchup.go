@@ -48,12 +48,12 @@ func (c *tableCatchUp) run(ctx context.Context, full bool) error {
 		run.resyncing = attempt != nil && attempt.Failed == ""
 		run.catchUp(ctx)
 		if live.startingInPlace() {
-			key := resyncKey(c.destination.Name, startKey(live.ResyncFrom))
+			key := resyncKey(c.destination.Name, startKey(live.from()))
 			switch reason := t.Scan.failed(key); {
 			case reason != "":
 				err = c.session.failResync(ctx, t.Warehouse, reason)
 			case t.Scan.done(key) && run.caughtUp:
-				err = c.session.finishInPlace(ctx, t.Warehouse, live.ResyncFrom)
+				err = c.session.finishInPlace(ctx, t.Warehouse, live.from())
 			}
 			if err != nil {
 				return err
@@ -127,15 +127,16 @@ func (c *tableCatchUp) tableRun() *tableRun {
 // as one taken over from an earlier destination, resyncs into a copy.
 func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) error {
 	t := c.table
-	if !c.kafka.exists {
-		return nil
+	if !c.kafka.exists || c.kafka.err != nil {
+		// A partition whose offsets were not listed would start at none.
+		return c.kafka.err
 	}
 	request := c.destination.Requests[t.Table]
 	if request == "" || (live != nil && live.Request == request) || (attempt != nil && attempt.Request == request) ||
 		t.CopyOnly && !requestedSince(request, t.MissedChangesSince) {
 		request = ""
 	}
-	if request == "" && live == nil && attempt == nil && c.kafka.start > 0 && !t.CopyOnly {
+	if request == "" && live == nil && attempt == nil && c.kafka.started() && !t.CopyOnly {
 		exists, err := c.session.exists(ctx, t.Warehouse)
 		if err != nil {
 			return err
@@ -150,7 +151,7 @@ func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) err
 		return nil
 	}
 	id := newAttempt()
-	c.engine.logger().Info("a resync starts", "destination", c.destination.Name, "table", t.Table.String(), "request", request, "attempt", id, "from", c.kafka.end)
+	c.engine.logger().Info("a resync starts", "destination", c.destination.Name, "table", t.Table.String(), "request", request, "attempt", id, "from", c.kafka.ends())
 	if err := c.session.startAttempt(ctx, t.Warehouse, request, id, c.topic, c.kafka); err != nil {
 		return fmt.Errorf("start the resync: %w", err)
 	}
@@ -182,12 +183,18 @@ func (c *tableCatchUp) finish(ctx context.Context) error {
 	if err != nil || attempt == nil || attempt.Failed != "" {
 		return err
 	}
-	if live != nil && live.Position.TopicID == attempt.Position.TopicID && attempt.Position.Next < live.Position.Next {
+	if live != nil && live.Position.TopicID == attempt.Position.TopicID && attempt.behind(live) {
 		return nil
 	}
 	copied, found, err := c.session.shape(ctx, attempt.Table)
 	if err != nil {
 		return err
+	}
+	if found {
+		// A copy made by a sink of an earlier version lacks it.
+		if copied, err = c.session.withPartitionColumn(ctx, copied); err != nil {
+			return err
+		}
 	}
 	var from *warehouseTable
 	var remade []string
