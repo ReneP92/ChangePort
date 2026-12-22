@@ -127,8 +127,13 @@ func (s *Server) ListSources(ctx context.Context, _ api.ListSourcesRequestObject
 	for i := range sources {
 		all = append(all, named{sources[i].Name, sourceOf(toAPISource(&sources[i]))})
 	}
+	activity := s.customSourcesActivity(ctx, caller.id(), custom, "", time.Now())
 	for i := range custom {
-		all = append(all, named{custom[i].Name, customSourceOf(toAPICustomSource(&custom[i], nil))})
+		view := toAPICustomSource(&custom[i], nil)
+		if a, ok := activity[custom[i].Name]; ok {
+			view.Activity = &a
+		}
+		all = append(all, named{custom[i].Name, customSourceOf(view)})
 	}
 	slices.SortFunc(all, func(a, b named) int { return strings.Compare(a.name, b.name) })
 	list := api.ListSources200JSONResponse{Sources: make([]api.Source, len(all))}

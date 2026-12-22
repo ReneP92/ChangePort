@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { Topic } from "@/api/client";
 import customSourceExamples from "@/lib/custom-source-examples.json";
-import { someTopics, sourceEnvironment, unpickableTopic } from "@/lib/customSources";
+import {
+  activitySentence,
+  activitySummary,
+  someTopics,
+  sourceEnvironment,
+  unpickableTopic,
+} from "@/lib/customSources";
 
 const topic = (extra: Partial<Topic> = {}): Topic => ({
   name: "orders",
@@ -68,5 +74,34 @@ describe("someTopics", () => {
     expect(someTopics(["orders"])).toEqual({ named: ["orders"], more: 0 });
     expect(someTopics(["a", "b", "c"])).toEqual({ named: ["a", "b", "c"], more: 0 });
     expect(someTopics(["a", "b", "c", "d", "e"])).toEqual({ named: ["a", "b", "c"], more: 2 });
+  });
+});
+
+describe("activity", () => {
+  const now = Date.parse("2026-12-20T15:00:00Z");
+  const user = "source-shop-app";
+  test("a source that writes says its rate", () => {
+    const writing = { state: "writing", bytesPerSecond: 2_100_000 } as const;
+    expect(activitySummary(writing, now)).toBe("2.1 MB/s");
+    expect(activitySentence(writing, user, now)).toBe(
+      "Writing 2.1 MB/s as user source-shop-app, over the last 2 minutes.",
+    );
+  });
+  test("an idle source says since when, or that it is longer than the store keeps", () => {
+    const idle = { state: "idle", bytesPerSecond: 0, lastWriteAt: "2026-12-20T12:00:00Z" } as const;
+    expect(activitySummary(idle, now)).toBe("for 3 hours");
+    expect(activitySentence(idle, user, now)).toMatch(
+      /^Idle: nothing written as user source-shop-app since .+, 3 hours ago\.$/,
+    );
+    const long = { state: "idle", bytesPerSecond: 0 } as const;
+    expect(activitySummary(long, now)).toBe("over 30 days");
+    expect(activitySentence(long, user, now)).toBe(
+      "Idle: nothing written as user source-shop-app in the last 30 days.",
+    );
+  });
+  test("a waiting source says so, and has no summary", () => {
+    const waiting = { state: "waiting", bytesPerSecond: 0 } as const;
+    expect(activitySummary(waiting, now)).toBeNull();
+    expect(activitySentence(waiting, user, now)).toStartWith("Waiting for its first write");
   });
 });

@@ -15,6 +15,7 @@ import (
 	"github.com/ReneP92/changeport/internal/clusters"
 	"github.com/ReneP92/changeport/internal/console/api"
 	"github.com/ReneP92/changeport/internal/metrics"
+	"github.com/ReneP92/changeport/internal/provisioning"
 	"github.com/ReneP92/changeport/internal/snowflake"
 	"github.com/ReneP92/changeport/internal/topics"
 )
@@ -92,7 +93,7 @@ func (s *Server) GetTopology(ctx context.Context, _ api.GetTopologyRequestObject
 	if err != nil {
 		return nil, err
 	}
-	topology := buildTopology(settings, groups, postgresTopics(sources), values)
+	topology := buildTopology(settings, groups, sources, values)
 	topology.Pipelines = buildPipelines(pipelineInputs{
 		sources: sourceList, destinations: destinations, thresholds: thresholds, values: values, merged: merged, now: now,
 	})
@@ -115,8 +116,19 @@ func value(series metrics.Series) float64 {
 }
 
 // buildTopology puts the cluster's topics, its groups' members and the
-// metrics together.
-func buildTopology(settings []TopicSettings, described []ConsumerGroup, sources map[string]string, values map[metrics.Query][]metrics.Series) api.Topology {
+// metrics together, with the sources that write each topic: a Postgres
+// source's topic is its own, and a producer that connects as a custom
+// source's user is that source's.
+func buildTopology(settings []TopicSettings, described []ConsumerGroup, owners map[string][]api.TopicSource, values map[metrics.Query][]metrics.Series) api.Topology {
+	sources := postgresTopics(owners)
+	custom := map[string]string{}
+	for _, owned := range owners {
+		for _, source := range owned {
+			if source.Kind == api.SourceKindCustom {
+				custom["User:"+provisioning.CustomSourceUser(source.Name)] = source.Name
+			}
+		}
+	}
 	out := api.Topology{
 		Producers: []api.TopologyProducer{}, Topics: []api.TopologyTopic{}, Groups: []api.TopologyGroup{},
 		Writes: []api.TopologyWrite{}, Reads: []api.TopologyRead{}, Pipelines: []api.TopologyPipeline{},
@@ -158,6 +170,9 @@ func buildTopology(settings []TopicSettings, described []ConsumerGroup, sources 
 		producer, ok := producers[id]
 		if !ok {
 			producer = &api.TopologyProducer{Id: id, ClientId: clientID, Principal: principal}
+			if source, ok := custom[principal]; ok {
+				producer.Source = ptr.To(source)
+			}
 			producers[id] = producer
 		}
 		rate := value(series)

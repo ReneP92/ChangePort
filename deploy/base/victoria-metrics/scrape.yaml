@@ -54,6 +54,11 @@ scrape_configs:
     metric_relabel_configs:
       - if: '{__name__!~"clients_.*"}'
         action: drop
+      # The platform's own clients, which connect with certificates: nothing
+      # reads them, and they would use up the customer's series, as the
+      # schema registry's clients take a new client ID at every start.
+      - if: '{principal=~"User:CN=.*"}'
+        action: drop
   # The Kafka agent next to every customer's cluster.
   - job_name: kafka-agent
     kubernetes_sd_configs:

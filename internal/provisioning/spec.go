@@ -207,6 +207,13 @@ type CustomSource struct {
 // customer's own user.
 func CustomSourceUser(name string) string { return "source-" + name }
 
+// QuotaWindow is how far back the brokers' rates of users with a quota
+// look, such as a custom source's (docs/custom-sources.md): 41 samples of a
+// second (quota.window.num), longer than the metrics store's 30-second
+// scrapes, so that every write shows in one. Kafka's 11 would miss most of
+// a program's single writes.
+const QuotaWindow = 41 * time.Second
+
 // customSourceByteRate is each custom source's quota, in bytes a second per
 // broker: far above what any profile's brokers take, so that it never
 // throttles. With a quota, the brokers measure what each source writes.

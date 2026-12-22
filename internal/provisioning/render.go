@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -100,6 +101,10 @@ type templateValues struct {
 	DedicatedNodeCPULimit int
 
 	TieredStoragePrefix string
+
+	// QuotaWindowSamples is how many one-second samples the brokers' rates
+	// of users with a quota span, QuotaWindow.
+	QuotaWindowSamples int
 
 	// DeletionProtectionLabel labels the namespace when DeletionProtection
 	// is set.
@@ -333,6 +338,8 @@ func RenderYAML(spec Spec) ([]byte, error) {
 		ZoneTopologyKey: zoneTopologyKey,
 		Profile:         spec.Profile,
 		Platform:        spec.Platform,
+
+		QuotaWindowSamples: int(QuotaWindow / time.Second),
 
 		Domain:                 spec.Domain(),
 		BrokerHostTemplate:     spec.BrokerHostTemplate(),

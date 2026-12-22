@@ -146,8 +146,9 @@ need attention carry a mark, whose reasons show on pointing at them.
 Pointing at a node picks out its edges, and topics and groups lead to their
 pages.
 
-Producers show once they report their own metrics (KIP-714), as clients of
-Kafka 3.7 and newer, and of librdkafka 2.5 and newer, do; what the brokers
+Producers show once they report their writes per topic (KIP-714), as Java
+clients of Kafka 3.7 and newer do; librdkafka's clients push only metrics
+without a topic. What the brokers
 receive that no producer reports shows as clients without telemetry, so no
 traffic goes missing. Producers that share a client ID and Kafka user show
 as one. The platform's own clients, topics and groups are left out, as are
@@ -479,8 +480,17 @@ with two schema versions, and says why by the field. A topic that held
 messages may join, and its page says that what came before won't land.
 
 A custom source's page shows its status (Starting until its user's password
-is made, Ready, or what holds it up), how its programs connect (the
-bootstrap address, its username, the schema registry), and its topics. For
+is made, then Waiting for its first write, Writing with its rate, or Idle
+since its last write, or what holds it up), how its programs connect (the
+bootstrap address, its username, the schema registry), and its topics, each
+with the bytes, records and errors a second its programs report and the
+clients writing it. The list of sources shows each one's status, with its
+rate while it writes and how long it has been idle. The status comes from
+the brokers' produce rate of its user, which every client has; the detail
+from client telemetry filtered by its user, which only Java clients from 3.7
+send per topic, so the page says where both come from. The map
+labels a producer that connects as a source's user with the source, and
+leads to it. Without the metrics store, a source shows Ready. For
 admins: **Download client.properties**, saved under that name, by which the
 examples read it, which waits until its password is
 made and no new one is asked for, so that no download holds a password about

@@ -68,7 +68,7 @@ spec:
           image: victoriametrics/victoria-metrics:v1.154.1
           args:
             - -storageDataPath=/storage
-            # The console's metrics.SinkCaughtUp looks back as far.
+            # The console's queries look back as far (metrics.Retention).
             - -retentionPeriod=30d
             - -promscrape.config=/config/scrape.yaml
           env:

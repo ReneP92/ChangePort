@@ -7,16 +7,19 @@ import {
   downloadClientProperties,
   expectNoSidewaysScroll,
   kafka,
+  kafkaInBackground,
   openOverview,
   signedIn,
+  stopKafkaTools,
 } from "./helpers";
 
 // A custom source of customer A (docs/custom-sources.md), added in the
 // console with a topic that holds messages and one it creates on the way,
 // written to with the client.properties it downloads, looked at by a member,
 // its password rotated, its topics changed, and deleted, as its admin
-// would; with every refusal the form shows on the way, and its pages looked
-// at with a long name and many topics, narrow and dark.
+// would; with every refusal the form shows on the way, whether it and
+// another source write, and its pages looked at with a long name and many
+// topics, narrow and dark.
 
 let fixtures: ReturnType<typeof readFixtures>;
 let namespace: string;
@@ -156,7 +159,7 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   browser,
   request,
 }, testInfo) => {
-  test.setTimeout(15 * 60_000);
+  test.setTimeout(22 * 60_000);
   const a = fixtures.customers.a;
   /** Keeps a screenshot of the page, in the report and as a file. */
   const shot = async (title: string) => {
@@ -209,14 +212,15 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   await main.getByRole("button", { name: "Add source" }).click();
 
   // Its page: Starting until its user's password is made, which the
-  // download waits for, then ready.
+  // download waits for, then waiting for its first write.
   await expect(main.getByRole("heading", { name, level: 1 })).toBeVisible();
   const download = main.getByRole("button", { name: "Download client.properties" });
   if (await status(page, "Starting").isVisible()) {
     await expect(download).toBeDisabled();
     await expect(main.getByText("Its password is being made.", { exact: false })).toBeVisible();
   }
-  await expect(status(page, "Ready")).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(status(page, "Waiting")).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(main.getByRole("status").getByText(/^Waiting for its first write/)).toBeVisible();
   await expect(download).toBeEnabled({ timeout: 2 * 60_000 });
   await expect(main.getByText(`source-${name}`, { exact: true })).toBeVisible();
   const topics = main.getByRole("list", { name: "Topics" });
@@ -356,10 +360,92 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   const created = await callAPI(request, "POST", "/api/customer/sources", admin, {
     kind: "custom",
     name: wide,
-    topics: many,
+    topics: [...many, orders],
   });
   await admin.close();
   expect(created.status, JSON.stringify(created.body)).toBe(201);
+
+  // Both sources write orders: this one's Java program reports its own
+  // metrics, the long one's doesn't, as franz-go wouldn't. Each source
+  // shows what its own user writes, from the brokers, and what its own
+  // programs report.
+  await page.goto(`/e/production/sources/${wide}`);
+  await expect(download).toBeEnabled({ timeout: 3 * 60_000 });
+  const wideProperties = testInfo.outputPath("wide.properties");
+  const downloadingWide = page.waitForEvent("download");
+  await download.click();
+  await (await downloadingWide).saveAs(wideProperties);
+  const loader = `orders-loader-${fixtures.run}`;
+  const quiet = `quiet-loader-${fixtures.run}`;
+  const write = (properties: string, clientID: string, ...props: string[]) =>
+    kafkaInBackground(a.id, properties, "kafka-producer-perf-test.sh", [
+      "--topic",
+      orders,
+      "--num-records",
+      "12000",
+      "--throughput",
+      "20",
+      "--record-size",
+      "100",
+      "--producer.config",
+      "/config/client.properties",
+      "--producer-props",
+      `bootstrap.servers=bootstrap.${a.id}.kafka.changeport.test:9094`,
+      `client.id=${clientID}`,
+      ...props,
+    ]).catch(() => "");
+  const writing = [
+    write(rotated, loader),
+    write(wideProperties, quiet, "enable.metrics.push=false"),
+  ];
+  try {
+    await page.goto(`/e/production/sources/${name}`);
+    await expect(status(page, "Writing")).toBeVisible({ timeout: 90_000 });
+    await expect(
+      main.getByRole("status").getByText(`as user source-${name}, over the last 2 minutes.`, {
+        exact: false,
+      }),
+    ).toBeVisible();
+    const clients = main.getByRole("list", { name: `Clients writing ${orders}` });
+    // A rate the client reports, and its topic's, which take two of its pushes.
+    await expect(
+      clients.getByRole("listitem").filter({ hasText: loader }).locator("span").last(),
+    ).toHaveText(/(?:^|, )(?:[1-9][\d.]*|0\.\d*[1-9]\d*) [KMG]?B\/s$/, { timeout: 3 * 60_000 });
+    await expect(clients.locator("..")).not.toContainText("no records");
+    await shot("custom source writing, 1280 px");
+    await page.goto(`/e/production/sources/${wide}`);
+    await expect(status(page, "Writing")).toBeVisible({ timeout: 90_000 });
+    await expect(main.getByText(/so its status comes from the brokers alone/)).toBeVisible();
+    await expect(main.getByRole("list", { name: /^Clients writing/ })).toHaveCount(0);
+    await page.goto("/e/production/sources");
+    await expect(
+      main
+        .getByRole("row")
+        .filter({ hasText: name })
+        .getByText(/^[\d.]+ [KMG]?B\/s$/),
+    ).toBeVisible();
+
+    // The map names the source a producer writes for, and leads to it.
+    await page.goto("/e/production");
+    const map = page.getByRole("group", { name: "Topology map" });
+    const producer = map.getByTitle(new RegExp(`^${loader}, a program of custom source ${name}: `));
+    await expect(producer).toBeVisible({ timeout: 2 * 60_000 });
+    await expect(producer).toContainText(`Source ${name}`);
+    await producer.click();
+    await expect(main.getByRole("heading", { name, level: 1 })).toBeVisible();
+  } finally {
+    stopKafkaTools(loader);
+    stopKafkaTools(quiet);
+  }
+
+  // Stopped, it is idle, since about when it stopped.
+  await Promise.all(writing);
+  await expect(status(page, "Idle")).toBeVisible({ timeout: 4 * 60_000 });
+  await expect(
+    main.getByRole("status").getByText(`Idle: nothing written as user source-${name} since`, {
+      exact: false,
+    }),
+  ).toBeVisible();
   await page.goto("/e/production/sources");
   await expect(main.getByRole("link", { name: wide })).toBeVisible();
   await expect(main.getByRole("row").filter({ hasText: name }).getByText("Custom")).toBeVisible();
@@ -367,7 +453,7 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   await shot("sources, 1280 px");
   await page.goto(`/e/production/sources/${wide}`);
   await expect(main.getByRole("list", { name: "Topics" }).getByRole("listitem")).toHaveCount(
-    many.length,
+    many.length + 1,
   );
   await expectNoSidewaysScroll(page);
   await page.setViewportSize({ width: 390, height: 844 });

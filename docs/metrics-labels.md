@@ -190,7 +190,7 @@ the broker's labels:
 
 | Metric | Meaning |
 | --- | --- |
-| `kafka_server_produce_byte_rate` | Bytes per second the user wrote to the broker over the quota's window, 0 once it stops |
+| `kafka_server_produce_byte_rate` | Bytes per second the user wrote to the broker over the quota's window, 41 seconds (`quota.window.num`), so that every write shows in a 30-second scrape; 0 once it stops |
 
 That includes users without a quota: on kind, with two custom sources,
 `admin` and `CN=changeport-registry` (URL-encoded) had a series too. A user's
@@ -238,7 +238,9 @@ position there.
 ## Client telemetry
 
 Kafka clients push their own metrics to a broker (KIP-714): Java clients
-from Kafka 3.7 on do by default, librdkafka-based clients from 2.5 on. The
+from Kafka 3.7 on do by default, all of them, per topic too; librdkafka-based
+clients from 2.5 on push only KIP-714's required ones, such as request
+latency and throttle time, without a topic; franz-go pushes none. The
 brokers run Strimzi's metrics reporter built with KIP-714 support
 (`images/kafka`), which exposes what clients push as `clients_*` series on
 the same port 9404, such as
@@ -378,8 +380,12 @@ Client telemetry depends on how many clients a customer runs and how often
 they restart, since every start brings a new `client_instance_id`. The
 design partner's assumed 30 client instances come to about 750 series per
 cluster. The `kafka-clients` scrape job takes at most **2,000** unique series
-per broker in 24 hours (`series_limit`); past that, VictoriaMetrics drops new
-client series, the broker's own series are unaffected, and
+per broker in 24 hours (`series_limit`), of the customer's own clients: it
+drops the platform's, which connect with certificates (`User:CN=...`), which
+nothing reads, and whose schema registry clients take a new client ID at
+every start: on kind they had used up the limit, and a customer's new
+clients showed nothing. Past the limit, VictoriaMetrics drops new client series, the
+broker's own series are unaffected, and
 `scrape_series_limit_samples_dropped` counts what was dropped. Alert on
 `scrape_series_current / scrape_series_limit > 0.9` before customers reach
 it. At the limit, 50 three-broker clusters would add 300,000 series; at the

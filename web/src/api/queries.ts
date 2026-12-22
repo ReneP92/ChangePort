@@ -876,6 +876,26 @@ export function useSource(name: string) {
   });
 }
 
+/**
+ * What a custom source's programs report writing to each of its topics, over the last 5
+ * minutes, refreshed like the rates elsewhere.
+ */
+export function useSourceActivity(name: string, enabled: boolean) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  return useQuery({
+    queryKey: ["customer", "sources", organization, name, "activity"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/customer/sources/{source}/activity", {
+          params: { path: { source: name } },
+        }),
+      ),
+    enabled,
+    refetchInterval: 15_000,
+  });
+}
+
 /** The SQL of a new source's steps, which the first step's answer alone holds a password in. */
 export function useSetupSQL() {
   const api = useApi();

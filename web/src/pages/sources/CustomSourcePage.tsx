@@ -1,11 +1,17 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { errorText, type CustomSource, type SourceOptions } from "@/api/client";
+import {
+  errorText,
+  type CustomSource,
+  type CustomSourceActivityDetail,
+  type SourceOptions,
+} from "@/api/client";
 import {
   useChangeSource,
   useConnection,
   useDownloadSourceClientProperties,
   useRotateSourcePassword,
+  useSourceActivity,
   useSourceOptions,
   useTopics,
 } from "@/api/queries";
@@ -33,9 +39,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import customSourceExamples from "@/lib/custom-source-examples.json";
-import { sourceEnvironment } from "@/lib/customSources";
+import { activitySentence, sourceEnvironment } from "@/lib/customSources";
 import { startersFirst } from "@/lib/examples";
 import { breakable, nameBreaks } from "@/lib/breakable";
+import { formatRate } from "@/lib/format";
+import { formatPerSecond } from "@/lib/pipelines";
+import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 import { useEnvironmentPath } from "@/lib/useEnvironment";
 import { Examples } from "@/pages/connect/Examples";
@@ -50,7 +59,7 @@ const examples = startersFirst(customSourceExamples);
 
 /**
  * A custom source's status, as a badge: Starting until its user's password
- * is made, Ready once its programs may write, or what holds it up.
+ * is made, then whether its programs write, or what holds it up.
  */
 export function CustomStatusBadge({ source }: { source: CustomSource }) {
   if (source.deleting) {
@@ -59,7 +68,17 @@ export function CustomStatusBadge({ source }: { source: CustomSource }) {
   switch (source.reason) {
     case "Ready":
       // Also while the controller has yet to see a change of its topics.
-      return <Badge>Ready</Badge>;
+      switch (source.activity?.state) {
+        case "writing":
+          return <Badge>Writing</Badge>;
+        case "idle":
+          return <Badge variant="outline">Idle</Badge>;
+        case "waiting":
+          return <Badge variant="secondary">Waiting</Badge>;
+        default:
+          // The metrics store can't say whether it writes.
+          return <Badge>Ready</Badge>;
+      }
     case "TopicRefused":
       return <Badge variant="destructive">Topic refused</Badge>;
     case "Unreachable":
@@ -88,6 +107,7 @@ export function CustomSourceView({
   const options = useSourceOptions();
   const connection = useConnection();
   const deleting = source.deleting ?? false;
+  const activity = useSourceActivity(source.name, !deleting);
   return (
     <Page
       crumbs={crumbs}
@@ -95,7 +115,7 @@ export function CustomSourceView({
       badge={<CustomStatusBadge source={source} />}
       description={`Custom source: your program writes ${countTopics(source.topics.length)} as its own Kafka user.`}
     >
-      <CustomStatusNote source={source} />
+      <CustomStatusNote source={source} detail={activity.data} />
       {deleting && (
         <Card>
           <CardHeader>
@@ -110,7 +130,11 @@ export function CustomSourceView({
         </Card>
       )}
       {!deleting && <ConnectCard source={source} options={options.data} admin={admin} />}
-      <TopicsCard source={source} />
+      <TopicsCard
+        source={source}
+        detail={activity.data}
+        detailError={activity.isError ? errorText(activity.error) : undefined}
+      />
       {!deleting && (
         <ExamplesCard
           source={source}
@@ -128,22 +152,39 @@ function countTopics(n: number) {
   return n === 1 ? "1 topic" : `${String(n)} topics`;
 }
 
-/** What the source does, or waits for, in words. */
-function CustomStatusNote({ source }: { source: CustomSource }) {
+/** What the source does, or waits for, in words, and the errors its programs report. */
+export function CustomStatusNote({
+  source,
+  detail,
+}: {
+  source: CustomSource;
+  detail: CustomSourceActivityDetail | undefined;
+}) {
+  const now = useNow();
   const refused = source.reason === "TopicRefused" || source.reason === "Unreachable";
   const ready = source.ready && !source.deleting;
+  const errors = ready ? (detail?.errorsPerSecond ?? 0) : 0;
+  let text = source.message;
+  if (ready) {
+    text = source.activity
+      ? activitySentence(source.activity, source.user, now)
+      : `Its programs can write its topics as user ${source.user}, with the schemas their serializers register.`;
+  }
   return (
-    <p
+    <div
       role="status"
       className={cn(
-        "rounded-lg border p-3 text-sm",
+        "flex flex-col gap-1 rounded-lg border p-3 text-sm",
         refused ? "border-destructive/40 bg-destructive/5 text-destructive" : "bg-muted/40",
       )}
     >
-      {ready
-        ? `Its programs can write its topics as user ${source.user}, with the schemas their serializers register.`
-        : source.message}
-    </p>
+      <p>{text}</p>
+      {errors > 0 && (
+        <p className="text-destructive">
+          Its programs report failing to send {formatPerSecond(errors, "record")}.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -289,8 +330,19 @@ function RotatePasswordDialog({ source }: { source: CustomSource }) {
   );
 }
 
-/** The topics the source writes, each with whether it joined and what it held before. */
-function TopicsCard({ source }: { source: CustomSource }) {
+/**
+ * The topics the source writes, each with whether it joined, what it held before, and what
+ * its programs report writing to it.
+ */
+function TopicsCard({
+  source,
+  detail,
+  detailError,
+}: {
+  source: CustomSource;
+  detail: CustomSourceActivityDetail | undefined;
+  detailError: string | undefined;
+}) {
   const envPath = useEnvironmentPath();
   return (
     <Card>
@@ -323,6 +375,11 @@ function TopicsCard({ source }: { source: CustomSource }) {
                     destinations.
                   </span>
                 )}
+                <TopicActivity
+                  activity={detail?.topics.find(
+                    (reportedTopic) => reportedTopic.name === topic.name,
+                  )}
+                />
               </div>
               {topic.joined ? (
                 <Badge variant="secondary" className="self-start">
@@ -336,8 +393,76 @@ function TopicsCard({ source }: { source: CustomSource }) {
             </li>
           ))}
         </ul>
+        {!source.deleting && (
+          <ActivityNote source={source} detail={detail} detailError={detailError} />
+        )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Where the topics' rates and clients come from, and why they are missing: a source that
+ * writes, of whose programs none reports its metrics, has its status from the brokers alone.
+ */
+export function ActivityNote({
+  source,
+  detail,
+  detailError,
+}: {
+  source: CustomSource;
+  detail: CustomSourceActivityDetail | undefined;
+  detailError: string | undefined;
+}) {
+  const reported = detail?.topics.some((topic) => topic.clients.length > 0) ?? false;
+  return (
+    <div className="mt-4 flex flex-col gap-2">
+      <p className="text-muted-foreground">
+        {source.activity?.state === "writing" && detail && !reported
+          ? "None of its programs report their writes per topic, so its status comes from the brokers alone. Java clients from 3.7 report them; clients built on librdkafka, such as Python's and Node.js's, and Go's franz-go don't."
+          : "Rates and clients per topic, over the last 5 minutes, come from programs that report them: Java clients from 3.7. Others show in the status alone."}
+      </p>
+      {detailError && (
+        <p className="text-destructive" role="alert">
+          {detailError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What a source's programs report writing to one of its topics, and which programs. */
+export function TopicActivity({
+  activity,
+}: {
+  activity: CustomSourceActivityDetail["topics"][number] | undefined;
+}) {
+  if (!activity || activity.clients.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-muted-foreground tabular-nums">
+        {formatRate(activity.bytesPerSecond)},{" "}
+        {formatPerSecond(activity.recordsPerSecond, "record")}
+        {activity.errorsPerSecond > 0 && (
+          <span className="text-destructive">
+            , {formatPerSecond(activity.errorsPerSecond, "error")}
+          </span>
+        )}
+      </span>
+      <ul aria-label={`Clients writing ${activity.name}`} className="flex flex-col gap-0.5">
+        {activity.clients.map((client) => (
+          <li key={client.clientId} className="flex flex-wrap gap-x-2">
+            <span className="[overflow-wrap:anywhere]">{client.clientId || "(no client ID)"}</span>
+            <span className="text-muted-foreground tabular-nums">
+              {client.instances > 1 ? `${String(client.instances)} instances, ` : ""}
+              {formatRate(client.bytesPerSecond)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

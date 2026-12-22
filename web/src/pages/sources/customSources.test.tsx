@@ -4,12 +4,19 @@ import { MemoryRouter } from "react-router";
 import {
   ApiError,
   type CustomSource,
+  type CustomSourceActivityDetail,
   type NewCustomSource,
   type SourceOptions,
   type Topic,
 } from "@/api/client";
 import { testDocsUrl, withConfig } from "@/lib/withConfig";
-import { CustomStatusBadge, ExamplesCard } from "@/pages/sources/CustomSourcePage";
+import {
+  ActivityNote,
+  CustomStatusBadge,
+  CustomStatusNote,
+  ExamplesCard,
+  TopicActivity,
+} from "@/pages/sources/CustomSourcePage";
 import { CustomSourceFields, SourceKinds } from "@/pages/sources/NewCustomSource";
 
 afterEach(cleanup);
@@ -262,11 +269,115 @@ describe("CustomStatusBadge", () => {
       [{ ready: false, reason: "RotatingPassword", phase: "Pending" }, "New password"],
       [{ ready: false, reason: "Unreachable", phase: "Pending" }, "Retrying"],
       [{ deleting: true, phase: "Deleting" }, "Being deleted"],
+      // Whether its programs write, once they may.
+      [{ activity: { state: "writing", bytesPerSecond: 2000 } }, "Writing"],
+      [{ activity: { state: "idle", bytesPerSecond: 0 } }, "Idle"],
+      [{ activity: { state: "waiting", bytesPerSecond: 0 } }, "Waiting"],
+      [
+        {
+          ready: false,
+          reason: "WaitingForUser",
+          phase: "Pending",
+          activity: { state: "waiting", bytesPerSecond: 0 },
+        },
+        "Starting",
+      ],
     ];
     for (const [change, want] of cases) {
       const { unmount } = render(<CustomStatusBadge source={{ ...source, ...change }} />);
       expect(screen.getByText(want)).toBeDefined();
       unmount();
     }
+  });
+});
+
+describe("activity", () => {
+  const shop: CustomSource = {
+    ...source,
+    topics: [
+      { name: "orders", joined: true, heldData: false },
+      { name: "refunds", joined: true, heldData: false },
+    ],
+    activity: { state: "writing", bytesPerSecond: 6000 },
+  };
+  const detail: CustomSourceActivityDetail = {
+    errorsPerSecond: 1.5,
+    topics: [
+      {
+        name: "orders",
+        bytesPerSecond: 6000,
+        recordsPerSecond: 24,
+        errorsPerSecond: 0.5,
+        clients: [
+          { clientId: "checkout-batch", instances: 1, bytesPerSecond: 4000, recordsPerSecond: 4 },
+          { clientId: "checkout-api", instances: 2, bytesPerSecond: 2000, recordsPerSecond: 20 },
+        ],
+      },
+      { name: "refunds", bytesPerSecond: 0, recordsPerSecond: 0, errorsPerSecond: 0, clients: [] },
+    ],
+  };
+  test("says how much the source writes and the errors its programs report", () => {
+    render(<CustomStatusNote source={shop} detail={detail} />);
+    const note = screen.getByRole("status");
+    expect(note.textContent).toContain(
+      "Writing 6.0 KB/s as user source-shop-app, over the last 2 minutes.",
+    );
+    expect(note.textContent).toContain("Its programs report failing to send 1.5 records/s.");
+  });
+
+  test("leaves out errors while the source can't write, and says what it waits for", () => {
+    render(
+      <CustomStatusNote
+        source={{ ...shop, ready: false, reason: "WaitingForUser", message: "Making its user." }}
+        detail={detail}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Making its user.");
+  });
+
+  test("shows a topic's rates and the clients writing it", () => {
+    const { container } = render(<TopicActivity activity={detail.topics[0]} />);
+    expect(container.textContent).toStartWith("6.0 KB/s, 24 records/s, 30 errors/min");
+    const clients = screen.getByRole("list", { name: "Clients writing orders" });
+    expect(
+      within(clients)
+        .getAllByRole("listitem")
+        .map((client) => client.textContent),
+    ).toEqual(["checkout-batch4.0 KB/s", "checkout-api2 instances, 2.0 KB/s"]);
+  });
+
+  test("shows nothing of a topic no program reports writing", () => {
+    const { container } = render(<TopicActivity activity={detail.topics[1]} />);
+    expect(container.textContent).toBe("");
+  });
+
+  test("says where the rates come from", () => {
+    render(<ActivityNote source={shop} detail={detail} detailError={undefined} />);
+    expect(
+      screen.getByText(/come from programs that report them: Java clients from 3\.7/),
+    ).toBeDefined();
+  });
+
+  test("says the status comes from the brokers when no program reports its metrics", () => {
+    const unreported = detail.topics.map((topic) => ({ ...topic, clients: [] }));
+    render(
+      <ActivityNote
+        source={shop}
+        detail={{ errorsPerSecond: 0, topics: unreported }}
+        detailError={undefined}
+      />,
+    );
+    expect(screen.getByText(/so its status comes from the brokers alone/)).toBeDefined();
+  });
+
+  test("says why the detail is missing", () => {
+    render(
+      <ActivityNote
+        source={shop}
+        detail={undefined}
+        detailError="The metrics store did not answer."
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe("The metrics store did not answer.");
   });
 });

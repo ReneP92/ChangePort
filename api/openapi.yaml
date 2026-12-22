@@ -638,6 +638,27 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/NotConfigured"
+  /api/customer/sources/{source}/activity:
+    parameters:
+      - $ref: "#/components/parameters/SourceName"
+    get:
+      operationId: getSourceActivity
+      summary: What a custom source's programs report writing to each of its topics
+      responses:
+        "200":
+          description: Its topics' rates and the clients writing them
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomSourceActivityDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
   /api/customer/sources/{source}/rotate-password:
     parameters:
       - $ref: "#/components/parameters/SourceName"
@@ -2988,6 +3009,74 @@ components:
           format: date-time
         deleting:
           type: boolean
+        activity:
+          $ref: "#/components/schemas/CustomSourceActivity"
+    CustomSourceActivity:
+      type: object
+      description: >-
+        Whether the source's programs write, as the brokers measure its user: every program's, whether or not it
+        reports its own metrics. Left out while the metrics store can't say.
+      required: [state, bytesPerSecond]
+      properties:
+        state:
+          type: string
+          enum: [waiting, writing, idle]
+          description: >-
+            waiting for its first write; writing within the last 2 minutes; idle since lastWriteAt, or for longer
+            than the metrics store keeps when that is left out
+        bytesPerSecond:
+          type: number
+          description: The bytes it wrote per second over the last 2 minutes
+        lastWriteAt:
+          type: string
+          format: date-time
+          description: When it last wrote, while it is idle
+    CustomSourceActivityDetail:
+      type: object
+      description: >-
+        What a custom source's programs report writing over the last 5 minutes (KIP-714): only Java clients from
+        3.7 report their writes per topic; librdkafka's report none of it, and franz-go reports nothing
+      required: [topics, errorsPerSecond]
+      properties:
+        topics:
+          type: array
+          description: Each of the source's topics, in its order
+          items:
+            $ref: "#/components/schemas/CustomSourceTopicActivity"
+        errorsPerSecond:
+          type: number
+          description: The records per second its programs failed to send, including those they refused before sending
+    CustomSourceTopicActivity:
+      type: object
+      required: [name, bytesPerSecond, recordsPerSecond, errorsPerSecond, clients]
+      properties:
+        name:
+          type: string
+        bytesPerSecond:
+          type: number
+        recordsPerSecond:
+          type: number
+        errorsPerSecond:
+          type: number
+          description: The records per second its programs failed to deliver to the topic
+        clients:
+          type: array
+          description: The clients writing the topic, by client ID, the most bytes first
+          items:
+            $ref: "#/components/schemas/CustomSourceClient"
+    CustomSourceClient:
+      type: object
+      required: [clientId, instances, bytesPerSecond, recordsPerSecond]
+      properties:
+        clientId:
+          type: string
+        instances:
+          type: integer
+          description: How many of its instances reported writing the topic
+        bytesPerSecond:
+          type: number
+        recordsPerSecond:
+          type: number
     CustomSourceTopic:
       type: object
       required: [name, joined, heldData]
@@ -3999,6 +4088,9 @@ components:
           type: string
         principal:
           type: string
+        source:
+          type: string
+          description: The custom source whose user the producer connects as
         bytesPerSecond:
           type: number
     TopologyTopic:

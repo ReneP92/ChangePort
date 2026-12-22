@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/ReneP92/changeport/internal/provisioning"
 )
 
 // The tests here run the console's queries on a VictoriaMetrics that holds
@@ -283,5 +285,62 @@ func TestFleetAgainstVictoriaMetrics(t *testing.T) {
 	}
 	if _, ok := volumes[healthy]; ok {
 		t.Errorf("%s reports no volumes, but has %v", healthy, volumes[healthy])
+	}
+}
+
+// TestCustomSourceUsersAgainstVictoriaMetrics: what the brokers measure of
+// custom sources' users, as their quotas have them (docs/custom-sources.md):
+// one writing on two brokers, one that wrote and stopped, whose series
+// Kafka then dropped, and one that never wrote, whose series is 0 from its
+// first connection; another user is no source's.
+func TestCustomSourceUsersAgainstVictoriaMetrics(t *testing.T) {
+	at := time.Now().Truncate(time.Minute)
+	const step = 30 * time.Second
+	rate := func(user, broker string, from, to time.Time, value func(time.Time) float64) imported {
+		s := imported{Metric: map[string]string{"__name__": "kafka_server_produce_byte_rate", "user": user, "client_id": "", "node_id": broker}}
+		for t := from; !t.After(to); t = t.Add(step) {
+			s.Values, s.Timestamps = append(s.Values, value(t)), append(s.Timestamps, t.UnixMilli())
+		}
+		return s
+	}
+	stopped := at.Add(-90 * time.Minute)
+	writingFrom := func(start time.Time, bytes float64) func(time.Time) float64 {
+		return func(t time.Time) float64 {
+			if t.Before(start) {
+				return 0
+			}
+			return bytes
+		}
+	}
+	client, tenant := importSeries(t, "source-users-test",
+		rate("source-writing", "0", at.Add(-time.Hour), at, writingFrom(at.Add(-10*time.Minute), 1000)),
+		rate("source-writing", "1", at.Add(-time.Hour), at, writingFrom(at.Add(-10*time.Minute), 500)),
+		rate("source-stopped", "0", at.Add(-3*time.Hour), at.Add(-30*time.Minute), func(t time.Time) float64 {
+			if t.Before(at.Add(-2*time.Hour)) || !t.Before(stopped) {
+				return 0
+			}
+			return 2000 + float64(t.Unix()%7)
+		}),
+		rate("source-waiting", "0", at.Add(-time.Hour), at, func(time.Time) float64 { return 0 }),
+		rate("admin", "0", at.Add(-time.Hour), at, func(time.Time) float64 { return 9000 }),
+	)
+
+	bytes := eventually(t, client, tenant, UserBytesIn, Filter{Window: 2 * time.Minute}, at, "user", 2)
+	want := map[string]float64{"source-writing": 1500, "source-waiting": 0}
+	if fmt.Sprint(bytes) != fmt.Sprint(want) {
+		t.Errorf("UserBytesIn = %v, want %v: the stopped source's series is gone, and admin is no source", bytes, want)
+	}
+	// Its rate fell to 0 once its last write left the rate's window.
+	wrote := stopped.Add(-provisioning.QuotaWindow)
+	last := eventually(t, client, tenant, UserLastWrite, Filter{}, at, "user", 2)
+	if got := last["source-stopped"]; got != float64(wrote.Unix()) {
+		t.Errorf("source-stopped last wrote at %v, want %v, a window before its rate fell to 0", time.Unix(int64(got), 0), wrote)
+	}
+	if _, ok := last["source-waiting"]; ok {
+		t.Errorf("source-waiting, which never wrote, last wrote at %v", time.Unix(int64(last["source-waiting"]), 0))
+	}
+	one := eventually(t, client, tenant, UserLastWrite, Filter{User: "source-stopped"}, at, "user", 1)
+	if len(one) != 1 || one["source-stopped"] != float64(wrote.Unix()) {
+		t.Errorf("UserLastWrite of source-stopped alone = %v", one)
 	}
 }
