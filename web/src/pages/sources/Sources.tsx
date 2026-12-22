@@ -1,4 +1,4 @@
-import { errorText } from "@/api/client";
+import { errorText, type CustomSource } from "@/api/client";
 import { Link } from "react-router";
 import { useSources } from "@/api/queries";
 import { NameCell } from "@/components/NameCell";
@@ -8,7 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { breakable, nameBreaks } from "@/lib/breakable";
 import { formatBytes } from "@/lib/format";
 import { CustomerArea } from "@/pages/CustomerArea";
-import { someTopics } from "@/lib/customSources";
+import { activitySummary, someTopics } from "@/lib/customSources";
+import { useNow } from "@/lib/useNow";
 import { CustomStatusBadge } from "@/pages/sources/CustomSourcePage";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
@@ -22,6 +23,7 @@ function SourceList({ admin }: { admin: boolean }) {
   const envPath = useEnvironmentPath();
   const crumbs = useEnvironmentCrumb();
   const sources = useSources();
+  const now = useNow();
   return (
     <Page
       crumbs={crumbs}
@@ -86,7 +88,10 @@ function SourceList({ admin }: { admin: boolean }) {
                         {source.kind === "postgres" ? (
                           <PhaseBadge source={source} />
                         ) : (
-                          <CustomStatusBadge source={source} />
+                          <span className="flex items-center gap-2">
+                            <CustomStatusBadge source={source} />
+                            <ActivitySummary source={source} now={now} />
+                          </span>
                         )}
                       </td>
                       {source.kind === "postgres" ? (
@@ -116,6 +121,15 @@ function SourceList({ admin }: { admin: boolean }) {
       </Card>
     </Page>
   );
+}
+
+/** A ready custom source's rate while it writes, or how long it has been idle. */
+function ActivitySummary({ source, now }: { source: CustomSource; now: number }) {
+  const summary =
+    source.reason === "Ready" && !source.deleting && source.activity
+      ? activitySummary(source.activity, now)
+      : null;
+  return summary && <span className="text-muted-foreground tabular-nums">{summary}</span>;
 }
 
 function tablesOf(n: number) {

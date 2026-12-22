@@ -157,10 +157,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # Keeps a Mac from idle sleep until the calling script exits: a sleep pauses
 # kind, and outlasts the timeouts of the tests that run on it, as a consumer
 # group that waited 11 minutes to form did while the Mac slept. Every script
-# that sources this file stays awake, a test run on its own too.
+# that sources this file stays awake, a test run on its own too. Disowned,
+# so that a script's bare wait does not wait for it, which waits for the
+# script.
 stay_awake() {
   if command -v caffeinate >/dev/null; then
     caffeinate -i -w $$ &
+    disown
   fi
 }
 stay_awake

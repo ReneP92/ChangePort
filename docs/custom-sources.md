@@ -121,7 +121,10 @@ The design builds on these, mapped from the code:
   ignored; enums, maps, fixed and nested records don't map.
 - **Client telemetry** (KIP-714) is labelled by `principal` and `client_id`
   (`internal/agent/telemetry.go:84-90`), so a per-source user makes metrics
-  attributable. Only Java 3.7+ and librdkafka 2.5+ clients report.
+  attributable. Only Java 3.7+ clients report their writes per topic:
+  librdkafka's push only KIP-714's required metrics (connections, latency,
+  throttling, queue time), without a topic, and franz-go pushes none, as
+  seen on kind (CHA-110).
 - **The console's code examples** come from `site/content/docs/connecting.md`
   (Java, Python, Go, Node.js, command line), all with string serializers, and
   run on kind by `hack/connecting-guide-test.sh`.
@@ -461,10 +464,45 @@ source `GET .../client-properties` and `POST .../rotate-password`. The
 `Sources` interface (`internal/console/sources.go:25-50`) gains the custom
 kind, and the console's ClusterRole gets `customsources`.
 
-**Activity:** status comes from the brokers' per-user produce rate
-(every client), detail from client telemetry filtered by principal (clients
-that report). The metrics `Filter` gains a principal. "Idle since" is the
-last time the rate was above zero, from a range query.
+**Activity:** (CHA-110) status comes from the brokers' per-user produce
+rate (every client), detail from client telemetry filtered by the source's
+user (clients that report). The metrics `Filter` gains a `User`, which
+selects `principal="User:<user>"` of client series and `user="<user>"` of
+the brokers' (`metrics.UserBytesIn`, `metrics.UserLastWrite`). Each source
+in `GET /api/customer/sources` and on its own carries `activity`:
+
+- **The rate's window:** Kafka's rate of a user spans its quota window,
+  11 one-second samples by default, shorter than the 30-second scrapes:
+  on kind, 4 of 6 single messages written 40 to 60 seconds apart never
+  showed, and such a source stayed waiting. The brokers'
+  `quota.window.num` is 41 (`provisioning.QuotaWindow`), so every write
+  shows in a scrape. It applies to every quota, and custom sources' are
+  the only ones, which never throttle. Changing it rolls the brokers once.
+- **Writing** while the user's rate, averaged over 2 minutes, is above 0:
+  a few scrapes, so a source that writes in bursts does not flicker, and
+  a new one shows within a minute.
+- **Idle** since its last write: when the rate last changed
+  (`tlast_change_over_time`), of series ever above 0, over the store's
+  30 days, which is when it fell to 0, less the rate's window. A user's
+  series is 0 from its first connection, so the last change alone would
+  date a source that never wrote. A write before the source was created is an earlier
+  source's of the name. A source older than 30 days with no write in them
+  is idle since a time the store no longer knows. Known gap: a source
+  recreated within about a minute of its namesake's last write, by a
+  program still connected as the user (Kafka checks credentials again only
+  at reauthentication, 60 seconds), shows that write as its own.
+- **Waiting** for its first write otherwise.
+- Left out while the metrics store doesn't answer: the page shows Ready.
+
+`GET /api/customer/sources/{source}/activity` gives each of its topics'
+bytes, records and errors a second over 5 minutes, and the clients writing
+it by client ID with their instances, from telemetry; and the records a
+second its programs failed to send, including those they refused before
+sending. Members read both. A client shows once the store has its rate,
+from its second push, rather than writing nothing before. While the store
+doesn't answer, it is 503 with a message the page shows. Instant queries
+pass `latency_offset=1ms`: VictoriaMetrics otherwise answers for 30 seconds
+earlier, which would delay a new write's status by as much.
 
 ### Landing in Snowflake
 

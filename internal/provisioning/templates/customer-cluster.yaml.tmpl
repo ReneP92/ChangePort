@@ -360,6 +360,11 @@ spec:
       connections.max.reauth.ms: 60000
       # Tiered topics keep a day on the brokers' disks; the rest is in S3.
       log.local.retention.ms: 86400000
+      # The brokers' rate of a user with a quota, which tells whether a
+      # custom source writes, spans this many one-second samples: longer
+      # than the metrics store's 30-second scrapes, so that every write
+      # shows in one (QuotaWindow).
+      quota.window.num: {{ .QuotaWindowSamples }}
       # Reads of history from S3, such as replays, are capped per broker and
       # run on the remote log reader's own threads, so that consumers of
       # recent messages, read from local disk, keep their throughput.

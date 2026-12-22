@@ -383,6 +383,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customer/sources/{source}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        /** What a custom source's programs report writing to each of its topics */
+        get: operations["getSourceActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customer/sources/{source}/rotate-password": {
         parameters: {
             query?: never;
@@ -1681,6 +1701,45 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             deleting?: boolean;
+            activity?: components["schemas"]["CustomSourceActivity"];
+        };
+        /** @description Whether the source's programs write, as the brokers measure its user: every program's, whether or not it reports its own metrics. Left out while the metrics store can't say. */
+        CustomSourceActivity: {
+            /**
+             * @description waiting for its first write; writing within the last 2 minutes; idle since lastWriteAt, or for longer than the metrics store keeps when that is left out
+             * @enum {string}
+             */
+            state: "waiting" | "writing" | "idle";
+            /** @description The bytes it wrote per second over the last 2 minutes */
+            bytesPerSecond: number;
+            /**
+             * Format: date-time
+             * @description When it last wrote, while it is idle
+             */
+            lastWriteAt?: string;
+        };
+        /** @description What a custom source's programs report writing over the last 5 minutes (KIP-714): only Java clients from 3.7 report their writes per topic; librdkafka's report none of it, and franz-go reports nothing */
+        CustomSourceActivityDetail: {
+            /** @description Each of the source's topics, in its order */
+            topics: components["schemas"]["CustomSourceTopicActivity"][];
+            /** @description The records per second its programs failed to send, including those they refused before sending */
+            errorsPerSecond: number;
+        };
+        CustomSourceTopicActivity: {
+            name: string;
+            bytesPerSecond: number;
+            recordsPerSecond: number;
+            /** @description The records per second its programs failed to deliver to the topic */
+            errorsPerSecond: number;
+            /** @description The clients writing the topic, by client ID, the most bytes first */
+            clients: components["schemas"]["CustomSourceClient"][];
+        };
+        CustomSourceClient: {
+            clientId: string;
+            /** @description How many of its instances reported writing the topic */
+            instances: number;
+            bytesPerSecond: number;
+            recordsPerSecond: number;
         };
         CustomSourceTopic: {
             name: string;
@@ -2284,6 +2343,8 @@ export interface components {
             id: string;
             clientId: string;
             principal: string;
+            /** @description The custom source whose user the producer connects as */
+            source?: string;
             bytesPerSecond: number;
         };
         TopologyTopic: {
@@ -3384,6 +3445,33 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    getSourceActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's name, which prefixes its topics */
+                source: components["parameters"]["SourceName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Its topics' rates and the clients writing them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomSourceActivityDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["NotConfigured"];
         };
     };

@@ -175,13 +175,21 @@ export function layoutTopology(
     if (!producer) {
       return;
     }
+    const label = producer.clientId || "(no client ID)";
+    const rate = format.rate(producer.bytesPerSecond);
     nodes.push({
       id,
       kind: "producer",
-      label: producer.clientId || "(no client ID)",
-      detail: `${producer.principal.replace(/^User:/, "")}, ${format.rate(producer.bytesPerSecond)}`,
+      label,
       bytesPerSecond: producer.bytesPerSecond,
       ...place(0, row),
+      ...(producer.source === undefined
+        ? { detail: `${producer.principal.replace(/^User:/, "")}, ${rate}` }
+        : {
+            detail: `Source ${producer.source}, ${rate}`,
+            title: `${label}, a program of custom source ${producer.source}: ${rate}`,
+            to: `/sources/${encodeURIComponent(producer.source)}`,
+          }),
     });
   });
   const shownUnreported = unreported.filter((t) => shown.has(t.name));

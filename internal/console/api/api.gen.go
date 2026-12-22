@@ -133,6 +133,27 @@ func (e CustomSourceKind) Valid() bool {
 	}
 }
 
+// Defines values for CustomSourceActivityState.
+const (
+	Idle    CustomSourceActivityState = "idle"
+	Waiting CustomSourceActivityState = "waiting"
+	Writing CustomSourceActivityState = "writing"
+)
+
+// Valid indicates whether the value is a known member of the CustomSourceActivityState enum.
+func (e CustomSourceActivityState) Valid() bool {
+	switch e {
+	case Idle:
+		return true
+	case Waiting:
+		return true
+	case Writing:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CustomerProfile.
 const (
 	CustomerProfileDev        CustomerProfile = "dev"
@@ -1294,7 +1315,9 @@ type ConsumerGroupList struct {
 
 // CustomSource A customer's own program that writes topics, with a Kafka user of its own
 type CustomSource struct {
-	CreatedAt time.Time `json:"createdAt"`
+	// Activity Whether the source's programs write, as the brokers measure its user: every program's, whether or not it reports its own metrics. Left out while the metrics store can't say.
+	Activity  *CustomSourceActivity `json:"activity,omitempty"`
+	CreatedAt time.Time             `json:"createdAt"`
 
 	// CredentialsReady Whether the user's password is made, and no new one asked for
 	CredentialsReady  *bool            `json:"credentialsReady,omitempty"`
@@ -1320,6 +1343,40 @@ type CustomSource struct {
 // CustomSourceKind defines model for CustomSource.Kind.
 type CustomSourceKind string
 
+// CustomSourceActivity Whether the source's programs write, as the brokers measure its user: every program's, whether or not it reports its own metrics. Left out while the metrics store can't say.
+type CustomSourceActivity struct {
+	// BytesPerSecond The bytes it wrote per second over the last 2 minutes
+	BytesPerSecond float32 `json:"bytesPerSecond"`
+
+	// LastWriteAt When it last wrote, while it is idle
+	LastWriteAt *time.Time `json:"lastWriteAt,omitempty"`
+
+	// State waiting for its first write; writing within the last 2 minutes; idle since lastWriteAt, or for longer than the metrics store keeps when that is left out
+	State CustomSourceActivityState `json:"state"`
+}
+
+// CustomSourceActivityState waiting for its first write; writing within the last 2 minutes; idle since lastWriteAt, or for longer than the metrics store keeps when that is left out
+type CustomSourceActivityState string
+
+// CustomSourceActivityDetail What a custom source's programs report writing over the last 5 minutes (KIP-714): only Java clients from 3.7 report their writes per topic; librdkafka's report none of it, and franz-go reports nothing
+type CustomSourceActivityDetail struct {
+	// ErrorsPerSecond The records per second its programs failed to send, including those they refused before sending
+	ErrorsPerSecond float32 `json:"errorsPerSecond"`
+
+	// Topics Each of the source's topics, in its order
+	Topics []CustomSourceTopicActivity `json:"topics"`
+}
+
+// CustomSourceClient defines model for CustomSourceClient.
+type CustomSourceClient struct {
+	BytesPerSecond float32 `json:"bytesPerSecond"`
+	ClientId       string  `json:"clientId"`
+
+	// Instances How many of its instances reported writing the topic
+	Instances        int     `json:"instances"`
+	RecordsPerSecond float32 `json:"recordsPerSecond"`
+}
+
 // CustomSourceTopic defines model for CustomSourceTopic.
 type CustomSourceTopic struct {
 	// HeldData Whether the topic held messages when it joined, which land nowhere
@@ -1328,6 +1385,19 @@ type CustomSourceTopic struct {
 	// Joined Whether the topic met the rules and joined the source
 	Joined bool   `json:"joined"`
 	Name   string `json:"name"`
+}
+
+// CustomSourceTopicActivity defines model for CustomSourceTopicActivity.
+type CustomSourceTopicActivity struct {
+	BytesPerSecond float32 `json:"bytesPerSecond"`
+
+	// Clients The clients writing the topic, by client ID, the most bytes first
+	Clients []CustomSourceClient `json:"clients"`
+
+	// ErrorsPerSecond The records per second its programs failed to deliver to the topic
+	ErrorsPerSecond  float32 `json:"errorsPerSecond"`
+	Name             string  `json:"name"`
+	RecordsPerSecond float32 `json:"recordsPerSecond"`
 }
 
 // Customer defines model for Customer.
@@ -2647,6 +2717,9 @@ type TopologyProducer struct {
 	// Id The Kafka user and client ID, which writes name
 	Id        string `json:"id"`
 	Principal string `json:"principal"`
+
+	// Source The custom source whose user the producer connects as
+	Source *string `json:"source,omitempty"`
 }
 
 // TopologyRead defines model for TopologyRead.
@@ -3349,6 +3422,9 @@ type ServerInterface interface {
 	// ChangeSource Changes a Postgres source's tables, retention or state, or a custom source's topics, for organization admins
 	// (PATCH /api/customer/sources/{source})
 	ChangeSource(w http.ResponseWriter, r *http.Request, source SourceName)
+	// GetSourceActivity What a custom source's programs report writing to each of its topics
+	// (GET /api/customer/sources/{source}/activity)
+	GetSourceActivity(w http.ResponseWriter, r *http.Request, source SourceName)
 	// GetSourceCatalog The tables of an existing source's database, as the source controller last listed them for the table picker; for organization admins
 	// (GET /api/customer/sources/{source}/catalog)
 	GetSourceCatalog(w http.ResponseWriter, r *http.Request, source SourceName)
@@ -4387,6 +4463,32 @@ func (siw *ServerInterfaceWrapper) ChangeSource(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// GetSourceActivity operation middleware
+func (siw *ServerInterfaceWrapper) GetSourceActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "source" -------------
+	var source SourceName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "source", r.PathValue("source"), &source, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSourceActivity(w, r, source)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetSourceCatalog operation middleware
 func (siw *ServerInterfaceWrapper) GetSourceCatalog(w http.ResponseWriter, r *http.Request) {
 
@@ -5404,6 +5506,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/sql", wrapper.GetSourceSQL)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/customer/sources/{source}/password", wrapper.SetSourcePassword)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/sources/{source}/client-properties", wrapper.GetSourceClientProperties)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/sources/{source}/activity", wrapper.GetSourceActivity)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/rotate-password", wrapper.RotateSourcePassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/slot-dropped", wrapper.ConfirmSlotDropped)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/sources/{source}/schema-changes/acknowledge", wrapper.AcknowledgeSchemaChanges)
@@ -9192,6 +9295,84 @@ func (response ChangeSource503JSONResponse) VisitChangeSourceResponse(w http.Res
 	return err
 }
 
+type GetSourceActivityRequestObject struct {
+	Source SourceName `json:"source"`
+}
+
+type GetSourceActivityResponseObject interface {
+	VisitGetSourceActivityResponse(w http.ResponseWriter) error
+}
+
+type GetSourceActivity200JSONResponse CustomSourceActivityDetail
+
+func (response GetSourceActivity200JSONResponse) VisitGetSourceActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceActivity401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSourceActivity401JSONResponse) VisitGetSourceActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceActivity403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetSourceActivity403JSONResponse) VisitGetSourceActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceActivity404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSourceActivity404JSONResponse) VisitGetSourceActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSourceActivity503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response GetSourceActivity503JSONResponse) VisitGetSourceActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetSourceCatalogRequestObject struct {
 	Source SourceName `json:"source"`
 }
@@ -12773,6 +12954,9 @@ type StrictServerInterface interface {
 	// ChangeSource Changes a Postgres source's tables, retention or state, or a custom source's topics, for organization admins
 	// (PATCH /api/customer/sources/{source})
 	ChangeSource(ctx context.Context, request ChangeSourceRequestObject) (ChangeSourceResponseObject, error)
+	// GetSourceActivity What a custom source's programs report writing to each of its topics
+	// (GET /api/customer/sources/{source}/activity)
+	GetSourceActivity(ctx context.Context, request GetSourceActivityRequestObject) (GetSourceActivityResponseObject, error)
 	// GetSourceCatalog The tables of an existing source's database, as the source controller last listed them for the table picker; for organization admins
 	// (GET /api/customer/sources/{source}/catalog)
 	GetSourceCatalog(ctx context.Context, request GetSourceCatalogRequestObject) (GetSourceCatalogResponseObject, error)
@@ -14054,6 +14238,32 @@ func (sh *strictHandler) ChangeSource(w http.ResponseWriter, r *http.Request, so
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ChangeSourceResponseObject); ok {
 		if err := validResponse.VisitChangeSourceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSourceActivity operation middleware
+func (sh *strictHandler) GetSourceActivity(w http.ResponseWriter, r *http.Request, source SourceName) {
+	var request GetSourceActivityRequestObject
+
+	request.Source = source
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSourceActivity(ctx, request.(GetSourceActivityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSourceActivity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSourceActivityResponseObject); ok {
+		if err := validResponse.VisitGetSourceActivityResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

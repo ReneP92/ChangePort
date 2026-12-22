@@ -75,7 +75,7 @@ kafka kafka-topics.sh --bootstrap-server "$bootstrap" --command-config /config/c
 log "The console's queries on series imported into the metrics store"
 metrics_port_forward
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
-  -run 'TestUsageAgainstVictoriaMetrics|TestControllerCountsAgainstVictoriaMetrics|TestFleetAgainstVictoriaMetrics|TestDeliveredAgainstVictoriaMetrics' ./internal/metrics/ ||
+  -run 'AgainstVictoriaMetrics$' ./internal/metrics/ ||
   die "the console's queries got the imported series wrong"
 log "The Snowflake destinations' and the schema change alerting rules on series imported into the metrics store"
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \

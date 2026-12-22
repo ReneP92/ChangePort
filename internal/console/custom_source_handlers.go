@@ -287,17 +287,22 @@ func rotatingPassword(source *v1alpha1.CustomSource) bool {
 }
 
 // customSourceView describes a custom source for the API, with whether its
-// credentials are ready to download.
+// credentials are ready to download and whether it writes.
 func (s *Server) customSourceView(ctx context.Context, caller *customerContext, source *v1alpha1.CustomSource) api.CustomSource {
+	user := provisioning.CustomSourceUser(source.Name)
 	ready := source.DeletionTimestamp == nil && credentialsPending(source) == ""
 	if ready {
-		_, err := s.clusters.UserCredentials(ctx, caller.id(), provisioning.CustomSourceUser(source.Name))
+		_, err := s.clusters.UserCredentials(ctx, caller.id(), user)
 		if err != nil && !errors.Is(err, clusters.ErrNotReady) {
 			s.logger.Warn("could not read a custom source's credentials", "tenant", caller.id(), "source", source.Name, "error", err.Error())
 		}
 		ready = err == nil
 	}
-	return toAPICustomSource(source, &ready)
+	out := toAPICustomSource(source, &ready)
+	if a, ok := s.customSourcesActivity(ctx, caller.id(), []v1alpha1.CustomSource{*source}, user, time.Now())[source.Name]; ok {
+		out.Activity = &a
+	}
+	return out
 }
 
 // toAPICustomSource describes a custom source for the API; credentialsReady

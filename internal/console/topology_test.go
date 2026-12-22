@@ -52,6 +52,8 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
 			series(300, "topic", "payments", "principal", "User:admin", "client_id", "checkout"),
 			// A topic that is gone since.
 			series(10, "topic", "deleted", "principal", "User:admin", "client_id", "checkout"),
+			// A custom source's program, as its user.
+			series(200, "topic", "payments", "principal", "User:source-pay-api", "client_id", "pay-1"),
 		},
 		metrics.ConsumerBytes: {
 			series(400, "topic", "orders", "principal", "User:admin", "client_id", "billing-1"),
@@ -70,7 +72,11 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
 		},
 		metrics.LagCapped: {series(1, "consumer_group", "billing", "topic", "payments")},
 	}
-	got := buildTopology(settings, members, map[string]string{"shop.public.orders": "shop"}, values)
+	owners := map[string][]api.TopicSource{
+		"shop.public.orders": {{Name: "shop", Kind: api.SourceKindPostgres}},
+		"payments":           {{Name: "pay-api", Kind: api.SourceKindCustom}},
+	}
+	got := buildTopology(settings, members, owners, values)
 	encoded, err := json.MarshalIndent(got, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +101,13 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
       "clientId": "checkout",
       "id": "User:admin/checkout",
       "principal": "User:admin"
+    },
+    {
+      "bytesPerSecond": 200,
+      "clientId": "pay-1",
+      "id": "User:source-pay-api/pay-1",
+      "principal": "User:source-pay-api",
+      "source": "pay-api"
     }
   ],
   "reads": [
@@ -131,7 +144,7 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
       "bytesInPerSecond": 5000,
       "bytesOutPerSecond": 0,
       "name": "payments",
-      "unreportedBytesInPerSecond": 4700
+      "unreportedBytesInPerSecond": 4500
     },
     {
       "bytesInPerSecond": 8000,
@@ -150,6 +163,11 @@ func TestTopologyShowsHowDataFlows(t *testing.T) {
     {
       "bytesPerSecond": 300,
       "producer": "User:admin/checkout",
+      "topic": "payments"
+    },
+    {
+      "bytesPerSecond": 200,
+      "producer": "User:source-pay-api/pay-1",
       "topic": "payments"
     }
   ]

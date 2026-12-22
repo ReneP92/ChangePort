@@ -33,6 +33,23 @@ them and changes their settings, but Kafka refuses its messages. Move a
 program that writes a topic as `admin` to the source's user before you add
 the topic, or it stops writing.
 
+## Seeing whether it writes
+
+The source's page and the list of sources say what it does:
+
+- **Waiting:** nothing is written as its user yet.
+- **Writing,** with the bytes a second over the last 2 minutes.
+- **Idle,** with when it last wrote.
+
+The status comes from the brokers, so it counts every program that writes as
+the source's user, and shows a new write within a minute. Per topic, the page
+also shows the bytes and records a second, the errors, and the programs
+writing it by their `client.id`, from programs that report them: Java
+clients from 3.7, such as the Java example below. Clients built on
+librdkafka, such as the Python and Node.js examples', and the Go example's
+franz-go don't, so their source shows in the status alone. Give each Java
+program a `client.id` of its own to tell them apart.
+
 ## The rules
 
 Your program's serializer follows most of these by itself.

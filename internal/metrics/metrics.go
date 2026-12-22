@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -166,7 +167,32 @@ const (
 	// it, per source. The source's heartbeat, every minute, keeps it
 	// fresh while its tables are quiet; a stopped source has none.
 	SourceBehind Query = "source_behind"
+
+	// UserBytesIn is the bytes per second each custom source's Kafka user
+	// wrote, on average over the filter's window, per user, as the brokers
+	// measure it for the user's quota: every client's, whether or not it
+	// reports its own metrics.
+	UserBytesIn Query = "user_bytes_in"
+	// UserLastWrite is when each custom source's Kafka user last wrote, in
+	// Unix seconds, per user, as far back as the store keeps samples: when
+	// the brokers' rate of it last changed, which is when it fell to 0, less
+	// the window the rate spans (provisioning.QuotaWindow), of series that
+	// were ever above 0. A user's series is 0 before its first write, and
+	// Kafka drops it an hour after its last.
+	UserLastWrite Query = "user_last_write"
+	// ProducerRecords is the records per second each producer writes to each
+	// topic, as producers report it themselves, per Kafka user, client ID and
+	// topic.
+	ProducerRecords Query = "producer_records"
+	// ProducerInstances is how many instances of each producer reported
+	// writing each topic over the last 5 minutes, per Kafka user, client ID
+	// and topic.
+	ProducerInstances Query = "producer_instances"
 )
+
+// Retention is how long the store keeps samples
+// (deploy/base/victoria-metrics), as far as a query can look back.
+const Retention = 30 * 24 * time.Hour
 
 // scope is what a query's series are about, which decides its filters.
 type scope int
@@ -190,6 +216,8 @@ const (
 	perSinkTable
 	// perSource queries have a series per Postgres source.
 	perSource
+	// perUser queries have a series per custom source's Kafka user.
+	perUser
 )
 
 // definition is a query's PromQL, where %s is the series selector, and its
@@ -220,8 +248,10 @@ var definitions = map[Query]definition{
 	FencedBrokers: {`sum(kafka_controller_kafkacontroller_fencedbrokercount{%[1]s} * on (tenant, node_id) kafka_controller_kafkacontroller_activecontrollercount{%[1]s})`, perCluster},
 	// A client pushes to one broker at a time, and both expose its series
 	// for a while when it moves, so each client instance counts once.
-	ProducerBytes: {`sum by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (rate(clients_org_apache_kafka_producer_topic_byte_total{%s}[5m])))`, perClient},
-	ConsumerBytes: {`sum by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (rate(clients_org_apache_kafka_consumer_fetch_manager_bytes_consumed_total{%s}[5m])))`, perClient},
+	ProducerBytes:     {`sum by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (rate(clients_org_apache_kafka_producer_topic_byte_total{%s}[5m])))`, perClient},
+	ProducerRecords:   {`sum by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (rate(clients_org_apache_kafka_producer_topic_record_send_total{%s}[5m])))`, perClient},
+	ProducerInstances: {`count by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (last_over_time(clients_org_apache_kafka_producer_topic_byte_total{%s}[5m])))`, perClient},
+	ConsumerBytes:     {`sum by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (rate(clients_org_apache_kafka_consumer_fetch_manager_bytes_consumed_total{%s}[5m])))`, perClient},
 
 	MessagesInRecent: {`sum by (topic) (rate(kafka_server_brokertopicmetrics_messagesinpersec_total{%s}[{window}]))`, perTopic},
 	// Committed offsets only grow, but for a reset; the slope over the
@@ -249,12 +279,17 @@ var definitions = map[Query]definition{
 	DeliveredRows:  {usageIncrease("changeport_sink_rows_merged_total", "destination"), perSinkTable},
 	DeliveredBytes: {usageIncrease("changeport_sink_bytes_merged_total", "destination"), perSinkTable},
 
-	SinkCaughtUp:     {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[30d]))`, perSinkTable},
+	SinkCaughtUp:     {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[{retention}]))`, perSinkTable},
 	SinkLandingSince: {`max by (destination, table) (changeport_sink_landing_since_timestamp_seconds{%s})`, perSinkTable},
 	MergedRows:       {`sum by (destination, table) (increase(changeport_sink_rows_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
 	MergedBytes:      {`sum by (destination, table) (increase(changeport_sink_bytes_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
 
 	SourceBehind: {`max by (source) (debezium_streaming_millisecondsbehindsource{%s}) / 1000`, perSource},
+
+	// The brokers report a user's rate with an empty client ID, as its quota
+	// is the user's, not a client's.
+	UserBytesIn:   {`sum by (user) (avg_over_time(kafka_server_produce_byte_rate{%s, client_id=""}[{window}]))`, perUser},
+	UserLastWrite: {`max by (user) (tlast_change_over_time(kafka_server_produce_byte_rate{%[1]s, client_id=""}[{retention}]) and max_over_time(kafka_server_produce_byte_rate{%[1]s, client_id=""}[{retention}]) > 0) - {quota_window}`, perUser},
 }
 
 // usageIncrease is how much a counter grew over the window, per topic or
@@ -283,6 +318,7 @@ func Queries() []Query {
 		ProducerSends, ProducerErrors, ProducerRetries, ProducerTopicErrors, ProducerAborts, BytesRejected,
 		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp, DeliveredRows, DeliveredBytes,
 		SinkLandingSince, MergedRows, MergedBytes, SourceBehind,
+		UserBytesIn, UserLastWrite, ProducerRecords, ProducerInstances,
 	}
 }
 
@@ -297,12 +333,14 @@ func ParseQuery(name string) (Query, error) {
 	return Query(name), nil
 }
 
-// Filter narrows a query to one topic or consumer group; empty fields match
-// everything. Window is how far back the diagnoses' queries look, 15
-// minutes when zero.
+// Filter narrows a query to one topic, consumer group or Kafka user; empty
+// fields match everything. User, such as source-orders, narrows clients'
+// queries to those that connect as the user, and per-user queries to its.
+// Window is how far back the diagnoses' queries look, 15 minutes when zero.
 type Filter struct {
 	Topic         string
 	ConsumerGroup string
+	User          string
 	Window        time.Duration
 }
 
@@ -327,6 +365,10 @@ func Expr(q Query, tenant string, filter Filter) (string, error) {
 		return "", fmt.Errorf("query %s is about destinations' tables", q)
 	case d.scope == perSource && (filter.Topic != "" || filter.ConsumerGroup != ""):
 		return "", fmt.Errorf("query %s is about Postgres sources", q)
+	case d.scope == perUser && (filter.Topic != "" || filter.ConsumerGroup != ""):
+		return "", fmt.Errorf("query %s is about custom sources' users", q)
+	case filter.User != "" && d.scope != perUser && d.scope != perClient && d.scope != perProducer:
+		return "", fmt.Errorf("query %s has no Kafka users", q)
 	case d.scope == perTopic && filter.ConsumerGroup != "":
 		return "", fmt.Errorf("query %s has no consumer groups", q)
 	case d.scope == perProducer && filter.Topic != "":
@@ -338,11 +380,17 @@ func Expr(q Query, tenant string, filter Filter) (string, error) {
 		// as are clients' own.
 		selector = append(selector, `topic!=""`)
 	}
-	if d.scope == perClient || d.scope == perProducer {
-		if filter.ConsumerGroup != "" {
-			return "", fmt.Errorf("query %s has no consumer groups", q)
-		}
+	switch {
+	case (d.scope == perClient || d.scope == perProducer) && filter.ConsumerGroup != "":
+		return "", fmt.Errorf("query %s has no consumer groups", q)
+	case (d.scope == perClient || d.scope == perProducer) && filter.User != "":
+		selector = append(selector, `principal=`+quote("User:"+filter.User))
+	case d.scope == perClient || d.scope == perProducer:
 		selector = append(selector, `principal!~"User:CN=.*"`)
+	case d.scope == perUser && filter.User != "":
+		selector = append(selector, `user=`+quote(filter.User))
+	case d.scope == perUser:
+		selector = append(selector, `user=~`+quote(regexp.QuoteMeta(provisioning.CustomSourceUser(""))+".+"))
 	}
 	if filter.ConsumerGroup != "" {
 		selector = append(selector, `consumer_group=`+quote(filter.ConsumerGroup))
@@ -352,7 +400,11 @@ func Expr(q Query, tenant string, filter Filter) (string, error) {
 		window = DefaultWindow
 	}
 	seconds := int(window.Seconds())
-	expression := strings.NewReplacer("{window}", fmt.Sprintf("%ds", seconds), "{seconds}", strconv.Itoa(seconds)).Replace(d.expression)
+	expression := strings.NewReplacer(
+		"{window}", fmt.Sprintf("%ds", seconds), "{seconds}", strconv.Itoa(seconds),
+		"{retention}", fmt.Sprintf("%dd", int(Retention.Hours()/24)),
+		"{quota_window}", strconv.Itoa(int(provisioning.QuotaWindow.Seconds())),
+	).Replace(d.expression)
 	return fmt.Sprintf(expression, strings.Join(selector, ", ")), nil
 }
 
@@ -422,7 +474,10 @@ func (c *Client) Instant(ctx context.Context, tenant string, q Query, filter Fil
 	if err != nil {
 		return nil, err
 	}
-	return c.get(ctx, "/api/v1/query", url.Values{"query": {expression}, "time": {unix(at)}})
+	// VictoriaMetrics answers for 30 seconds before the time asked
+	// (-search.latencyOffset) unless told otherwise, which would hide the
+	// latest scrape: a new write a custom source makes, for one.
+	return c.get(ctx, "/api/v1/query", url.Values{"query": {expression}, "time": {unix(at)}, "latency_offset": {"1ms"}})
 }
 
 func unix(t time.Time) string {

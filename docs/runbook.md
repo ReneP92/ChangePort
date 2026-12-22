@@ -808,7 +808,9 @@ Alert: `ClientTelemetryNearLimit`.
 The metrics customers' clients push (KIP-714) have a limit per broker,
 2,000 series in 24 hours ([metrics-labels.md](metrics-labels.md)), so that a
 customer with many short-lived clients cannot overload the metrics store.
-Past it, new clients' series are dropped; the brokers' own are not.
+Past it, new clients' series are dropped; the brokers' own are not. Only the
+customer's clients count: the platform's, which connect with certificates,
+are dropped at the scrape.
 
 Usually a customer runs many clients that restart often, each with a new
 instance ID. Tell them, and raise the job's `series_limit` in

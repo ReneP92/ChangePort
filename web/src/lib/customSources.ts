@@ -1,5 +1,6 @@
-import type { Topic } from "@/api/client";
+import type { CustomSourceActivity, Topic } from "@/api/client";
 import { exampleEnvironment, type ExampleConnection } from "@/lib/examples";
+import { formatAgo, formatDuration, formatRate } from "@/lib/format";
 
 /**
  * Why a custom source cannot write a topic, or null: a Postgres source's
@@ -28,4 +29,45 @@ const namedTopics = 3;
 /** The first of a source's topics, which a list names, and how many more it has. */
 export function someTopics(topics: string[]): { named: string[]; more: number } {
   return { named: topics.slice(0, namedTopics), more: Math.max(0, topics.length - namedTopics) };
+}
+
+/**
+ * A custom source's activity in a few words, next to its status in a list: its rate while it
+ * writes, and how long it has been idle.
+ */
+export function activitySummary(activity: CustomSourceActivity, now: number): string | null {
+  switch (activity.state) {
+    case "writing":
+      return formatRate(activity.bytesPerSecond);
+    case "idle":
+      return activity.lastWriteAt === undefined
+        ? "over 30 days"
+        : `for ${formatDuration(Math.max(0, now - Date.parse(activity.lastWriteAt)) / 1000)}`;
+    default:
+      return null;
+  }
+}
+
+/** What a custom source does now, in a sentence, for its page. */
+export function activitySentence(
+  activity: CustomSourceActivity,
+  user: string,
+  now: number,
+): string {
+  switch (activity.state) {
+    case "writing":
+      return `Writing ${formatRate(activity.bytesPerSecond)} as user ${user}, over the last 2 minutes.`;
+    case "idle":
+      if (activity.lastWriteAt === undefined) {
+        return `Idle: nothing written as user ${user} in the last 30 days.`;
+      }
+      return `Idle: nothing written as user ${user} since ${formatMoment(activity.lastWriteAt)}, ${formatAgo(activity.lastWriteAt, now)}.`;
+    default:
+      return `Waiting for its first write: its programs write its topics as user ${user}, with the schemas their serializers register.`;
+  }
+}
+
+/** A moment in the viewer's locale, with its date: Dec 20, 2026, 3:42 PM. */
+function formatMoment(at: string): string {
+  return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }

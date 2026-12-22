@@ -127,6 +127,35 @@ describe("layoutTopology", () => {
     expect(layout.height).toBe(3 * 44 + 2 * 12);
   });
 
+  test("names the custom source a producer writes for, and leads to it", () => {
+    const layout = layoutTopology(
+      {
+        ...topology,
+        producers: topology.producers.map((p) =>
+          p.clientId === "payments-api"
+            ? {
+                ...p,
+                principal: "User:source-pay",
+                source: "pay",
+                id: "User:source-pay/payments-api",
+              }
+            : p,
+        ),
+        writes: topology.writes.map((w) =>
+          w.topic === "payments" ? { ...w, producer: "User:source-pay/payments-api" } : w,
+        ),
+      },
+      900,
+      format,
+    );
+    const producers = layout.nodes.filter((node) => node.kind === "producer");
+    expect(producers.map(({ label, detail, to }) => ({ label, detail, to }))).toEqual([
+      { label: "checkout", detail: "admin, 900 B/s", to: undefined },
+      { label: "payments-api", detail: "Source pay, 20 B/s", to: "/sources/pay" },
+    ]);
+    expect(producers[1]?.title).toBe("payments-api, a program of custom source pay: 20 B/s");
+  });
+
   test("shows the busiest topics up to its limit", () => {
     const many: Topology = {
       ...topology,

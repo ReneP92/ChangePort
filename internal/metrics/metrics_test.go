@@ -80,6 +80,28 @@ func TestExpr(t *testing.T) {
 			Filter{},
 			`max(kafka_controller_kafkacontroller_offlinepartitionscount{tenant="acme"})`,
 		},
+		// Custom sources' users: what the brokers measure of every user, and
+		// what one user's clients report.
+		{
+			"every custom source's rate", UserBytesIn,
+			Filter{Window: 2 * time.Minute},
+			`sum by (user) (avg_over_time(kafka_server_produce_byte_rate{tenant="acme", user=~"source-.+", client_id=""}[120s]))`,
+		},
+		{
+			"one custom source's last write", UserLastWrite,
+			Filter{User: "source-orders"},
+			`max by (user) (tlast_change_over_time(kafka_server_produce_byte_rate{tenant="acme", user="source-orders", client_id=""}[30d]) and max_over_time(kafka_server_produce_byte_rate{tenant="acme", user="source-orders", client_id=""}[30d]) > 0) - 41`,
+		},
+		{
+			"one user's clients' records", ProducerRecords,
+			Filter{User: "source-orders"},
+			`sum by (principal, client_id, topic) (max by (principal, client_id, client_instance_id, topic) (rate(clients_org_apache_kafka_producer_topic_record_send_total{tenant="acme", topic!="", principal="User:source-orders"}[5m])))`,
+		},
+		{
+			"one user's producers' errors", ProducerErrors,
+			Filter{User: "source-orders", Window: 5 * time.Minute},
+			`sum by (principal, client_id) (max by (principal, client_id, client_instance_id) (increase_pure(clients_org_apache_kafka_producer_record_error_total{tenant="acme", principal="User:source-orders"}[300s]) / 300))`,
+		},
 		// Consumer group names are free text; quoting keeps them inside the
 		// label value.
 		{
@@ -116,6 +138,9 @@ func TestExprRefuses(t *testing.T) {
 		{"a topic on a producer's totals", ProducerSends, "acme", Filter{Topic: "orders"}},
 		{"a topic on destinations' tables", SinkCaughtUp, "acme", Filter{Topic: "orders"}},
 		{"a consumer group on sources", SourceBehind, "acme", Filter{ConsumerGroup: "billing"}},
+		{"a topic on users", UserBytesIn, "acme", Filter{Topic: "orders"}},
+		{"a user on a broker metric", BytesIn, "acme", Filter{User: "source-orders"}},
+		{"a user on consumer groups", LagSeconds, "acme", Filter{User: "source-orders"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -208,7 +233,7 @@ func TestInstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *path != "/api/v1/query" || params.Get("time") != "1792630000.5" {
+	if *path != "/api/v1/query" || params.Get("time") != "1792630000.5" || params.Get("latency_offset") != "1ms" {
 		t.Errorf("requested %s with %v", *path, *params)
 	}
 	if len(series) != 1 || series[0].Labels["consumer_group"] != "billing" || series[0].Points[0].Value != 42 {
@@ -259,7 +284,7 @@ func TestQueriesAgainstVictoriaMetrics(t *testing.T) {
 			continue
 		}
 		for _, s := range series {
-			if scope := definitions[q].scope; scope != perCluster && scope != perProducer && scope != perSinkTable && scope != perSource && s.Labels["topic"] == "" {
+			if scope := definitions[q].scope; scope != perCluster && scope != perProducer && scope != perSinkTable && scope != perSource && scope != perUser && s.Labels["topic"] == "" {
 				t.Errorf("%s returned a series without a topic: %v", q, s.Labels)
 			}
 		}
