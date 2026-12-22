@@ -57,35 +57,79 @@ const notesTopic = "app.public.notes"
 
 // source is a Postgres table and its Debezium connector, which writes each
 // poll's changes to the table's topic in a transaction, as Connect does with
-// exactly-once support, and holds the table's rows.
+// exactly-once support, and holds the table's rows. Its topic has one
+// partition, as a Postgres source's has, or several, as a custom source's
+// may, each key in the partition of its ID modulo their number.
 type source struct {
-	t        *testing.T
-	cluster  *kfake.Cluster
-	producer *kgo.Client
-	rows     map[int64]*string
+	t          *testing.T
+	cluster    *kfake.Cluster
+	producer   *kgo.Client
+	partitions int
+	// moved are the keys a writer hashing keys unlike the others sends to
+	// another partition.
+	moved map[int64]int32
+	rows  map[int64]*string
 	// seen is every key the table ever held.
 	seen map[int64]bool
-	// sent is every message written, to deliver again.
-	sent []*kgo.Record
-	at   time.Time
+	// sent is every message written, to deliver again, with its change.
+	sent        []*kgo.Record
+	sentChanges []*change
+	// log is every change committed to the topic, where it is.
+	log []logged
+	at  time.Time
 }
 
-func newSource(t *testing.T) *source {
+// logged is a change the topic holds, nil for a message that is not one.
+type logged struct {
+	partition int32
+	offset    int64
+	change    *change
+}
+
+func newSource(t *testing.T) *source { return newSourceOf(t, 1) }
+
+// newSourceOf is a source whose topic has partitions.
+func newSourceOf(t *testing.T, partitions int) *source {
 	t.Helper()
-	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, notesTopic))
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(int32(partitions), notesTopic))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(cluster.Close)
-	producer, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...), kgo.TransactionalID("connect-app"), kgo.DefaultProduceTopic(notesTopic))
+	s := &source{
+		t: t, cluster: cluster, partitions: partitions, moved: map[int64]int32{},
+		rows: map[int64]*string{}, seen: map[int64]bool{}, at: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC),
+	}
+	s.connect()
+	return s
+}
+
+// connect makes the source's producer anew, which knows the topic as it
+// then is: its ID and its partitions.
+func (s *source) connect() {
+	s.t.Helper()
+	if s.producer != nil {
+		s.producer.Close()
+	}
+	producer, err := kgo.NewClient(kgo.SeedBrokers(s.cluster.ListenAddrs()...), kgo.TransactionalID("connect-app"), kgo.DefaultProduceTopic(notesTopic),
+		kgo.RecordPartitioner(kgo.ManualPartitioner()))
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	t.Cleanup(producer.Close)
-	return &source{
-		t: t, cluster: cluster, producer: producer, rows: map[int64]*string{}, seen: map[int64]bool{},
-		at: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC),
+	s.t.Cleanup(producer.Close)
+	s.producer = producer
+}
+
+// partitionOf is the partition a key's changes go to; a truncate, which has
+// no key, goes to the first.
+func (s *source) partitionOf(c change) int32 {
+	if c.op == OpTruncate {
+		return 0
 	}
+	if p, ok := s.moved[c.id]; ok {
+		return p
+	}
+	return int32(c.id % int64(s.partitions))
 }
 
 // kafka are the options of clients of the source's cluster.
@@ -114,6 +158,7 @@ func truncate() change                    { return change{op: OpTruncate} }
 func (s *source) poll(changes ...change) {
 	s.t.Helper()
 	var records []*kgo.Record
+	var logs []*change
 	for _, c := range changes {
 		s.at = s.at.Add(time.Second)
 		envelope := noteEnvelope{Source: noteSource{TsMs: s.at.UnixMilli()}, Op: string(c.op)}
@@ -135,14 +180,23 @@ func (s *source) poll(changes ...change) {
 		if c.op != OpTruncate {
 			key = encode(s.t, notesKeyID, notesKey, noteKey{ID: c.id})
 		}
-		records = append(records, &kgo.Record{Key: key, Value: encode(s.t, notesValueID, notesValue, envelope)})
+		partition := s.partitionOf(c)
+		records, logs = append(records, &kgo.Record{Key: key, Value: encode(s.t, notesValueID, notesValue, envelope), Partition: partition}), append(logs, &c)
 		if c.op == OpDelete {
 			// The tombstone after a delete, for compaction.
-			records = append(records, &kgo.Record{Key: key})
+			records, logs = append(records, &kgo.Record{Key: key, Partition: partition}), append(logs, nil)
 		}
 	}
 	s.write(records)
-	s.sent = append(s.sent, records...)
+	s.sent, s.sentChanges = append(s.sent, records...), append(s.sentChanges, logs...)
+	s.logged(records, logs)
+}
+
+// logged logs the changes of records written, by record, nil for none.
+func (s *source) logged(records []*kgo.Record, changes []*change) {
+	for i, r := range records {
+		s.log = append(s.log, logged{partition: r.Partition, offset: r.Offset, change: changes[i]})
+	}
 }
 
 // deliverAgain writes the last n messages again, as Debezium does after a
@@ -151,9 +205,10 @@ func (s *source) deliverAgain(n int) {
 	s.t.Helper()
 	var records []*kgo.Record
 	for _, r := range s.sent[len(s.sent)-n:] {
-		records = append(records, &kgo.Record{Key: r.Key, Value: r.Value})
+		records = append(records, &kgo.Record{Key: r.Key, Value: r.Value, Partition: r.Partition})
 	}
 	s.write(records)
+	s.logged(records, s.sentChanges[len(s.sentChanges)-n:])
 }
 
 func (s *source) write(records []*kgo.Record) {
@@ -171,9 +226,14 @@ func (s *source) write(records []*kgo.Record) {
 }
 
 // writeRaw writes a message that is not Debezium's.
-func (s *source) writeRaw(value []byte) {
+func (s *source) writeRaw(value []byte) { s.writeRawTo(0, value) }
+
+// writeRawTo writes a message that is not Debezium's to a partition.
+func (s *source) writeRawTo(partition int32, value []byte) {
 	s.t.Helper()
-	s.write([]*kgo.Record{{Key: value, Value: value}})
+	records := []*kgo.Record{{Key: value, Value: value, Partition: partition}}
+	s.write(records)
+	s.logged(records, []*change{nil})
 }
 
 // abort writes changes in a transaction it aborts, which never happened.
@@ -186,7 +246,7 @@ func (s *source) abort(changes ...change) {
 	for _, c := range changes {
 		note := c.note
 		value := encode(s.t, notesValueID, notesValue, noteEnvelope{After: &noteRow{ID: c.id, Note: &note}, Source: noteSource{TsMs: s.at.UnixMilli()}, Op: string(c.op)})
-		if err := s.producer.ProduceSync(ctx, &kgo.Record{Key: encode(s.t, notesKeyID, notesKey, noteKey{ID: c.id}), Value: value}).FirstErr(); err != nil {
+		if err := s.producer.ProduceSync(ctx, &kgo.Record{Key: encode(s.t, notesKeyID, notesKey, noteKey{ID: c.id}), Value: value, Partition: s.partitionOf(c)}).FirstErr(); err != nil {
 			s.t.Fatal(err)
 		}
 	}
@@ -197,11 +257,14 @@ func (s *source) abort(changes ...change) {
 
 // dropFirst drops the topic's messages before offset, as its retention
 // would.
-func (s *source) dropFirst(offset int64) {
+func (s *source) dropFirst(offset int64) { s.dropFirstOf(0, offset) }
+
+// dropFirstOf drops a partition's messages before offset.
+func (s *source) dropFirstOf(partition int32, offset int64) {
 	s.t.Helper()
 	admin := kadm.NewClient(s.producer)
 	var offsets kadm.Offsets
-	offsets.Add(kadm.Offset{Topic: notesTopic, Partition: 0, At: offset, LeaderEpoch: -1})
+	offsets.Add(kadm.Offset{Topic: notesTopic, Partition: partition, At: offset, LeaderEpoch: -1})
 	responses, err := admin.DeleteRecords(s.t.Context(), offsets)
 	if err == nil {
 		err = responses.Error()
@@ -219,10 +282,56 @@ func (s *source) remake() {
 	if _, err := admin.DeleteTopic(s.t.Context(), notesTopic); err != nil {
 		s.t.Fatal(err)
 	}
-	if _, err := admin.CreateTopic(s.t.Context(), 1, 1, nil, notesTopic); err != nil {
+	if _, err := admin.CreateTopic(s.t.Context(), int32(s.partitions), 1, nil, notesTopic); err != nil {
 		s.t.Fatal(err)
 	}
 	clear(s.rows)
+	s.log = nil
+	s.connect()
+}
+
+// addPartitions adds partitions to the topic, which moves keys.
+func (s *source) addPartitions(n int) {
+	s.t.Helper()
+	responses, err := kadm.NewClient(s.producer).CreatePartitions(s.t.Context(), n, notesTopic)
+	if err == nil {
+		err = responses.Error()
+	}
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.partitions += n
+	s.connect()
+}
+
+// wantBelow is the warehouse table the topic's changes before a position
+// make, partition by partition, as landed writes it: what a table whose
+// merges got there must hold, no more and no less.
+func (s *source) wantBelow(position Position) string {
+	rows, seen := map[int64]*string{}, map[int64]bool{}
+	for _, l := range s.log {
+		if l.change == nil || int(l.partition) >= len(position.Partitions) || l.offset >= position.Partitions[l.partition].Next {
+			continue
+		}
+		switch c := l.change; c.op {
+		case OpTruncate:
+			clear(rows)
+		case OpDelete:
+			delete(rows, c.id)
+		default:
+			note := c.note
+			rows[c.id], seen[c.id] = &note, true
+		}
+	}
+	var lines []string
+	for _, id := range slices.Sorted(maps.Keys(seen)) {
+		if note, ok := rows[id]; ok {
+			lines = append(lines, fmt.Sprintf("%d %s", id, *note))
+		} else {
+			lines = append(lines, fmt.Sprintf("%d deleted", id))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // want is the warehouse table the source's rows make, as landed writes it:

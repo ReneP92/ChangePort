@@ -198,7 +198,7 @@ WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = 'ITEMS' AND NOT STARTSWIT
 	}
 	rows := func() string {
 		t.Helper()
-		return query(t, db, "SELECT * EXCLUDE ("+columnOffset+", "+columnChangedAt+", "+columnSyncedAt+", "+columnDeleted+") FROM ITEMS ORDER BY ID")
+		return query(t, db, "SELECT * EXCLUDE ("+columnOffset+", "+columnChangedAt+", "+columnSyncedAt+", "+columnDeleted+", "+columnPartition+") FROM ITEMS ORDER BY ID")
 	}
 	expect := func(what, got, want string) {
 		t.Helper()
@@ -334,7 +334,7 @@ func TestTwoSinksAddingAColumnAtOnceBothGoOn(t *testing.T) {
 				return
 			}
 			defer func() { _ = session.Close() }()
-			_, errs[n] = session.Evolve(t.Context(), "ITEMS", table)
+			_, errs[n] = session.Evolve(t.Context(), "ITEMS", table, false)
 		})
 	}
 	wg.Wait()

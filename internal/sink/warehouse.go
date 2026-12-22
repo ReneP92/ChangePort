@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +24,13 @@ const (
 	columnOffset    = "_CHANGEPORT_OFFSET"
 	columnChangedAt = "_CHANGEPORT_CHANGED_AT"
 	columnSyncedAt  = "_CHANGEPORT_SYNCED_AT"
+	columnPartition = "_CHANGEPORT_PARTITION"
 )
+
+// partitionColumnSQL defines the partition column of a warehouse table and a
+// copy. Its default fills the rows of tables made before it, of one-partition
+// topics, and the inserts of a sink of an earlier version.
+const partitionColumnSQL = columnPartition + " NUMBER(10,0) NOT NULL DEFAULT 0"
 
 // batchTable and batchStage are a session's own: the temporary table a
 // batch loads into and the stage its file is put on, when it has one.
@@ -46,15 +53,57 @@ const (
 // lands them alike, if slower than the sink's file.
 const defaultArrayThreshold = 65280
 
-// Position is where a table's merges have got to in its topic: the next
-// offset to merge, and the offset of the table's latest truncate, before
-// which no change lands.
+// Position is where a table's merges have got to in its topic, partition
+// by partition: the offsets table has a row of each.
 type Position struct {
-	Topic       string
-	TopicID     string
-	Partition   int32
+	Topic   string
+	TopicID string
+	// Partitions are the topic's partitions' positions, by partition, as
+	// many as the topic had when the table started.
+	Partitions []PartitionPosition
+}
+
+// PartitionPosition is where a table's merges have got to in a partition:
+// the next offset to merge, and the offset of the latest truncate in it,
+// before which no change of the partition lands.
+type PartitionPosition struct {
 	Next        int64
 	TruncatedAt int64
+}
+
+// startPosition is the position of a table that starts at the beginning of
+// a topic of n partitions.
+func startPosition(topic, topicID string, n int) Position {
+	p := Position{Topic: topic, TopicID: topicID, Partitions: make([]PartitionPosition, n)}
+	for i := range p.Partitions {
+		p.Partitions[i].TruncatedAt = -1
+	}
+	return p
+}
+
+// clone returns a copy of the position whose partitions it may change.
+func (p Position) clone() Position {
+	p.Partitions = slices.Clone(p.Partitions)
+	return p
+}
+
+// nexts returns each partition's next offset.
+func (p Position) nexts() []int64 {
+	next := make([]int64, len(p.Partitions))
+	for i, partition := range p.Partitions {
+		next[i] = partition.Next
+	}
+	return next
+}
+
+// movedTo returns the position with each partition's next offset moved on
+// to next's, never back.
+func (p Position) movedTo(next []int64) Position {
+	p = p.clone()
+	for i := range p.Partitions {
+		p.Partitions[i].Next = max(p.Partitions[i].Next, next[i])
+	}
+	return p
 }
 
 // Session is the sink's session in a destination's account, in which it
@@ -196,13 +245,28 @@ func (s *Session) Position(ctx context.Context, warehouseTable string) (Position
 	if warehouseTable == "" {
 		return Position{}, false, errors.New("a warehouse table has a name")
 	}
-	var p Position
-	err := s.conn.QueryRowContext(ctx, "SELECT TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT FROM "+s.offsets+" WHERE TABLE_NAME = ?",
-		warehouseTable).Scan(&p.Topic, &p.TopicID, &p.Partition, &p.Next, &p.TruncatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Position{}, false, nil
+	rows, err := s.conn.QueryContext(ctx, "SELECT TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, TRUNCATED_AT FROM "+s.offsets+" WHERE TABLE_NAME = ? ORDER BY PARTITION", //nolint:gosec // G202: a constant name
+		warehouseTable)
+	if err != nil {
+		return Position{}, false, err
 	}
-	return p, err == nil, err
+	defer func() { _ = rows.Close() }()
+	var p Position
+	for rows.Next() {
+		var partition int32
+		var at PartitionPosition
+		if err := rows.Scan(&p.Topic, &p.TopicID, &partition, &at.Next, &at.TruncatedAt); err != nil {
+			return Position{}, false, err
+		}
+		if int(partition) != len(p.Partitions) {
+			return Position{}, false, fmt.Errorf("the offsets table has no row of partition %d of %s", len(p.Partitions), warehouseTable)
+		}
+		p.Partitions = append(p.Partitions, at)
+	}
+	if err := rows.Err(); err != nil {
+		return Position{}, false, err
+	}
+	return p, len(p.Partitions) > 0, nil
 }
 
 // CreateTable creates a warehouse table for a table's columns, with the
@@ -224,7 +288,7 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 	}
 	columns = append(columns,
 		columnDeleted+" BOOLEAN NOT NULL", columnOffset+" NUMBER(38,0) NOT NULL",
-		columnChangedAt+" TIMESTAMP_TZ(6)", columnSyncedAt+" TIMESTAMP_TZ(6) NOT NULL")
+		columnChangedAt+" TIMESTAMP_TZ(6)", columnSyncedAt+" TIMESTAMP_TZ(6) NOT NULL", partitionColumnSQL)
 	if copy {
 		columns = append(columns, columnUnseen+" ARRAY")
 	}
@@ -236,7 +300,7 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 // Load puts a folded batch into the session's batch table, which it makes
 // anew: a text column for each of the table's columns, with a mask of their
 // nulls, as bound arrays of text cannot hold nulls, and the rows' offsets,
-// deletes, commit times and unchanged columns. A batch of more values than
+// deletes, commit times, unchanged columns and partitions. A batch of more values than
 // gosnowflake binds as arrays itself goes as a file, put on the session's
 // stage and copied, which CHA-89's spike found faster.
 func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
@@ -244,7 +308,7 @@ func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
 	for i := range table.Columns {
 		columns = append(columns, batchColumn(i)+" TEXT")
 	}
-	columns = append(columns, "_NULLS TEXT", "_UNCHANGED TEXT", "_OFFSET TEXT", "_DELETED TEXT", "_CHANGED_AT TEXT")
+	columns = append(columns, "_NULLS TEXT", "_UNCHANGED TEXT", "_OFFSET TEXT", "_DELETED TEXT", "_CHANGED_AT TEXT", "_PARTITION TEXT")
 	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, ", ")+")"); err != nil {
 		return fmt.Errorf("create the batch table: %w", err)
 	}
@@ -307,7 +371,7 @@ func batchColumn(i int) string { return `"C` + strconv.Itoa(i) + `"` }
 // batchValues are the batch table's columns' values, column by column.
 func batchValues(table *Table, rows []Row) ([][]string, error) {
 	n := len(table.Columns)
-	values := make([][]string, n+5)
+	values := make([][]string, n+6)
 	for i := range values {
 		values[i] = make([]string, len(rows))
 	}
@@ -330,68 +394,121 @@ func batchValues(table *Table, rows []Row) ([][]string, error) {
 		values[n+2][r] = strconv.FormatInt(row.Offset, 10)
 		values[n+3][r] = strconv.FormatBool(row.Deleted)
 		values[n+4][r] = row.CommittedAt.UTC().Format(timestampLayout)
+		values[n+5][r] = strconv.FormatInt(int64(row.Partition), 10)
 	}
 	return values, nil
 }
 
-// mergeSQL MERGEs the batch table into a warehouse table: each row of the
-// batch, one per key, lands unless the warehouse's row holds a later change,
-// so that a batch merged twice changes nothing, or the table was truncated
-// after it. A column the batch did not change keeps the warehouse's value.
-// Into a resync's copy, a row keeps the columns it never had a value in,
-// those its first change did not change, until a later change gives them.
-func mergeSQL(warehouseTable string, table *Table, offsets string, copy bool) string {
-	var selected, on, set, insert, values []string
+// batchSelect selects the batch table's rows as a warehouse table's columns
+// take them, with each row's partition: every column, or the key's alone.
+func batchSelect(table *Table, keyOnly bool) []string {
+	var selected []string
 	for i, column := range table.Columns {
+		if keyOnly && !isKey(table, i) {
+			continue
+		}
 		text := fmt.Sprintf(`IFF(SUBSTR(_NULLS, %d, 1) = '1', NULL, %s)`, i+1, batchColumn(i))
 		selected = append(selected, fmt.Sprintf(column.Load, text)+" AS "+batchColumn(i))
+	}
+	selected = append(selected, "_OFFSET::NUMBER(38,0) AS _OFFSET", "_PARTITION::NUMBER(10,0) AS _PARTITION")
+	if keyOnly {
+		return selected
+	}
+	return append(selected,
+		"PARSE_JSON(_UNCHANGED) AS _UNCHANGED", "_DELETED::BOOLEAN AS _DELETED",
+		"TO_TIMESTAMP_TZ(_CHANGED_AT, '"+timestampFormat+"') AS _CHANGED_AT")
+}
+
+// keyJoin joins a warehouse table's rows, T, to the batch's, S, by key.
+func keyJoin(table *Table) string {
+	var on []string
+	for _, i := range table.Key {
+		on = append(on, "T."+snowflake.Identifier(table.Columns[i].Name)+" = S."+batchColumn(i))
+	}
+	return strings.Join(on, " AND ")
+}
+
+// mergeSQL MERGEs the batch table into a warehouse table: each row of the
+// batch, one per key, lands unless the warehouse's row holds a later change,
+// so that a batch merged twice changes nothing, or its partition was
+// truncated after it. A column the batch did not change keeps the
+// warehouse's value. Into a resync's copy, a row keeps the columns it never
+// had a value in, those its first change did not change, until a later
+// change gives them. Guarded, it merges nothing unless no key of the batch
+// moved partitions, as movedSQL counts them.
+func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded bool) string {
+	var set, insert, values []string
+	for i, column := range table.Columns {
 		name := snowflake.Identifier(column.Name)
 		insert, values = append(insert, name), append(values, "S."+batchColumn(i))
 		if isKey(table, i) {
-			on = append(on, "T."+name+" = S."+batchColumn(i))
 			continue
 		}
 		set = append(set, fmt.Sprintf("%s = IFF(ARRAY_CONTAINS(%s::VARIANT, S._UNCHANGED), T.%s, S.%s)",
 			name, quoteLiteral(column.Name), name, batchColumn(i)))
 	}
-	set = append(set, columnDeleted+" = S._DELETED", columnOffset+" = S._OFFSET", columnChangedAt+" = S._CHANGED_AT", columnSyncedAt+" = CURRENT_TIMESTAMP()")
-	insert = append(insert, columnDeleted, columnOffset, columnChangedAt, columnSyncedAt)
-	values = append(values, "S._DELETED", "S._OFFSET", "S._CHANGED_AT", "CURRENT_TIMESTAMP()")
+	set = append(set, columnDeleted+" = S._DELETED", columnOffset+" = S._OFFSET", columnChangedAt+" = S._CHANGED_AT",
+		columnSyncedAt+" = CURRENT_TIMESTAMP()", columnPartition+" = S._PARTITION")
+	insert = append(insert, columnDeleted, columnOffset, columnChangedAt, columnSyncedAt, columnPartition)
+	values = append(values, "S._DELETED", "S._OFFSET", "S._CHANGED_AT", "CURRENT_TIMESTAMP()", "S._PARTITION")
 	if copy {
 		set = append(set, columnUnseen+" = ARRAY_INTERSECTION(T."+columnUnseen+", S._UNCHANGED::ARRAY)")
 		insert, values = append(insert, columnUnseen), append(values, "S._UNCHANGED::ARRAY")
 	}
-	selected = append(selected,
-		"PARSE_JSON(_UNCHANGED) AS _UNCHANGED", "_OFFSET::NUMBER(38,0) AS _OFFSET", "_DELETED::BOOLEAN AS _DELETED",
-		"TO_TIMESTAMP_TZ(_CHANGED_AT, '"+timestampFormat+"') AS _CHANGED_AT")
-	return "MERGE INTO " + snowflake.Identifier(warehouseTable) + " T USING (SELECT " + strings.Join(selected, ", ") +
-		" FROM " + batchTable + " WHERE _OFFSET::NUMBER(38,0) > COALESCE((SELECT MAX(TRUNCATED_AT) FROM " + offsets + " WHERE TABLE_NAME = ?), -1)" +
-		") S ON " + strings.Join(on, " AND ") +
+	where := "B._OFFSET > COALESCE(O.TRUNCATED_AT, -1)"
+	if guarded {
+		where += " AND $MOVED = 0"
+	}
+	return "MERGE INTO " + snowflake.Identifier(warehouseTable) + " T USING (SELECT B.* FROM (SELECT " + strings.Join(batchSelect(table, false), ", ") +
+		" FROM " + batchTable + ") B LEFT JOIN " + offsets + " O ON O.TABLE_NAME = ? AND O.PARTITION = B._PARTITION WHERE " + where +
+		") S ON " + keyJoin(table) +
 		" WHEN MATCHED AND S._OFFSET > T." + columnOffset + " THEN UPDATE SET " + strings.Join(set, ", ") +
 		" WHEN NOT MATCHED THEN INSERT (" + strings.Join(insert, ", ") + ") VALUES (" + strings.Join(values, ", ") + ")"
 }
 
+// movedSQL sets MOVED to how many of the batch's keys the warehouse table
+// holds from another partition than the batch's change of them, which a
+// topic's writers hashing keys alike never makes: the key's changes are no
+// longer in one partition's order.
+func movedSQL(warehouseTable string, table *Table) string {
+	return "SET MOVED = (SELECT COUNT(*) FROM (" + movedRowsSQL(warehouseTable, table, "1") + "))"
+}
+
+// movedRowsSQL selects, of the batch's rows whose key moved partitions, the
+// columns given.
+func movedRowsSQL(warehouseTable string, table *Table, columns string) string {
+	return "SELECT " + columns + " FROM (SELECT " + strings.Join(batchSelect(table, true), ", ") + " FROM " + batchTable + ") S JOIN " +
+		snowflake.Identifier(warehouseTable) + " T ON " + keyJoin(table) + " WHERE T." + columnPartition + " IS DISTINCT FROM S._PARTITION"
+}
+
 // truncateSQL marks every row of a warehouse table that a truncate at an
-// offset deleted, keeping its last values.
+// offset deleted, keeping its last values. Only a topic of one partition
+// orders a truncate against every change, so only its truncates land.
 func truncateSQL(warehouseTable string) string {
 	return "UPDATE " + snowflake.Identifier(warehouseTable) + " SET " + columnDeleted + " = TRUE, " + columnOffset + " = ?, " +
 		columnChangedAt + " = TO_TIMESTAMP_TZ(?, '" + timestampFormat + "'), " + columnSyncedAt + " = CURRENT_TIMESTAMP() WHERE " + columnOffset + " < ?"
 }
 
-// positionSQL records where a table's merges have got to, never moving
-// them back: a sink thought dead but still running, on a node cut off from
-// the cluster, cannot. It records nothing outside a transaction: were the
-// transaction to end before it, rolled back by the sink after an error
-// whose request still runs, or aborted by another sink, it would otherwise
-// commit the position without the batch. A resync's copy only updates its
-// row, which its attempt's start inserted, so that a sink still running an
-// attempt that is over cannot bring it back, and records whether it merged
-// into its table.
-func positionSQL(offsets string, w write) string {
-	statement := "MERGE INTO " + offsets + ` T USING (SELECT ? AS TABLE_NAME, ? AS TOPIC, ? AS TOPIC_ID, ? AS PARTITION, ? AS NEXT_OFFSET, ? AS TRUNCATED_AT
-    WHERE CURRENT_TRANSACTION() IS NOT NULL) S
+// positionSQL records where a table's merges have got to in each of its
+// topic's partitions, never moving them back: a sink thought dead but still
+// running, on a node cut off from the cluster, cannot. It records nothing
+// outside a transaction: were the transaction to end before it, rolled back
+// by the sink after an error whose request still runs, or aborted by another
+// sink, it would otherwise commit the position without the batch. A resync's
+// copy only updates its rows, which its attempt's start inserted, so that a
+// sink still running an attempt that is over cannot bring them back, and
+// records on every row whether it merged into its table. Guarded, it records
+// nothing unless no key of the batch moved partitions.
+func positionSQL(offsets string, w write, partitions int) string {
+	rows := strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?, ?, ?), ", partitions), ", ")
+	where := "CURRENT_TRANSACTION() IS NOT NULL"
+	if w.moved != "" {
+		where += " AND $MOVED = 0"
+	}
+	statement := "MERGE INTO " + offsets + ` T USING (SELECT COLUMN1 AS TABLE_NAME, COLUMN2 AS TOPIC, COLUMN3 AS TOPIC_ID, COLUMN4 AS PARTITION, COLUMN5 AS NEXT_OFFSET, COLUMN6 AS TRUNCATED_AT
+    FROM VALUES ` + rows + ` WHERE ` + where + `) S
   ON T.TABLE_NAME = S.TABLE_NAME AND T.PARTITION = S.PARTITION
-  WHEN MATCHED AND S.NEXT_OFFSET > T.NEXT_OFFSET THEN UPDATE SET NEXT_OFFSET = S.NEXT_OFFSET, TRUNCATED_AT = GREATEST(T.TRUNCATED_AT, S.TRUNCATED_AT)`
+  WHEN MATCHED THEN UPDATE SET NEXT_OFFSET = GREATEST(T.NEXT_OFFSET, S.NEXT_OFFSET), TRUNCATED_AT = GREATEST(T.TRUNCATED_AT, S.TRUNCATED_AT)`
 	if w.copy {
 		return statement + ", RESYNC_MERGED = T.RESYNC_MERGED OR " + strings.ToUpper(strconv.FormatBool(w.merged))
 	}
@@ -401,89 +518,139 @@ func positionSQL(offsets string, w write) string {
 }
 
 // write is where a transaction writes: a warehouse table, or a resync's
-// copy, and whether into its table.
+// copy, and whether into its table; and for a merge whose keys may have
+// moved partitions, the statement that counts them first.
 type write struct {
 	copy, merged bool
+	moved        string
 }
 
 // Merge MERGEs the loaded batch into the warehouse table and records the
 // table's new position, in one request and one transaction, which Snowflake
 // finishes even if the sink is gone meanwhile (CHA-89). It returns how many
-// of the warehouse table's rows changed.
-func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position, copy bool) (int64, error) {
-	return s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets, copy), []any{warehouseTable}, warehouseTable, to, write{copy: copy, merged: true})
+// of the warehouse table's rows changed. Of a topic of several partitions,
+// it first counts the batch's keys that moved partitions, and if any did,
+// merges and records nothing, and says so.
+func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position, copy bool) (merged int64, moved bool, err error) {
+	w := write{copy: copy, merged: true}
+	if len(to.Partitions) > 1 {
+		w.moved = movedSQL(warehouseTable, table)
+	}
+	changed, movedKeys, err := s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets, copy, w.moved != ""), []any{warehouseTable}, warehouseTable, to, w)
+	return changed, movedKeys > 0, err
 }
 
-// Truncate marks the rows a truncate at an offset deleted, and records the
-// table's new position with the truncate, before which no change lands
-// any longer, in one request and one transaction.
+// MovedRows returns the partitions and offsets of the loaded batch's rows
+// whose keys the warehouse table holds from another partition.
+func (s *Session) MovedRows(ctx context.Context, warehouseTable string, table *Table) ([]Row, error) {
+	rows, err := s.conn.QueryContext(ctx, movedRowsSQL(warehouseTable, table, "S._PARTITION, S._OFFSET"))
+	if err != nil {
+		return nil, fmt.Errorf("read the keys that moved partitions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var moved []Row
+	for rows.Next() {
+		var row Row
+		if err := rows.Scan(&row.Partition, &row.Offset); err != nil {
+			return nil, err
+		}
+		moved = append(moved, row)
+	}
+	return moved, rows.Err()
+}
+
+// Truncate marks the rows a truncate at an offset of a topic's one partition
+// deleted, and records the table's new position with the truncate, before
+// which no change lands any longer, in one request and one transaction.
 func (s *Session) Truncate(ctx context.Context, warehouseTable string, offset int64, committedAt time.Time, to Position, copy bool) (int64, error) {
-	to.TruncatedAt = max(to.TruncatedAt, offset)
-	return s.commit(ctx, truncateSQL(warehouseTable), []any{offset, committedAt.UTC().Format(timestampLayout), offset}, warehouseTable, to, write{copy: copy, merged: true})
+	to = to.clone()
+	to.Partitions[0].TruncatedAt = max(to.Partitions[0].TruncatedAt, offset)
+	changed, _, err := s.commit(ctx, truncateSQL(warehouseTable), []any{offset, committedAt.UTC().Format(timestampLayout), offset}, warehouseTable, to, write{copy: copy, merged: true})
+	return changed, err
 }
 
 // Record records a table's position alone, as after a truncate before any
 // of the table's changes merged, when the warehouse table holds none of its
 // rows.
 func (s *Session) Record(ctx context.Context, warehouseTable string, to Position, copy bool) error {
-	_, err := s.commit(ctx, "", nil, warehouseTable, to, write{copy: copy})
+	_, _, err := s.commit(ctx, "", nil, warehouseTable, to, write{copy: copy})
 	return err
 }
 
 // commit runs a statement, if any, and the position's in one transaction,
 // after the lock, sent as one request, and returns how many rows the
-// statement changed. A statement that fails leaves its transaction open in
-// the session, holding its locks, so it is rolled back.
-func (s *Session) commit(ctx context.Context, statement string, args []any, warehouseTable string, to Position, w write) (int64, error) {
+// statement changed, and for a merge that counts the keys that moved
+// partitions, how many did. A statement that fails leaves its transaction
+// open in the session, holding its locks, so it is rolled back.
+func (s *Session) commit(ctx context.Context, statement string, args []any, warehouseTable string, to Position, w write) (changed, moved int64, err error) {
 	statements := []string{"BEGIN", lockSQL(s.offsets)}
+	if w.moved != "" {
+		statements = append(statements, w.moved)
+	}
+	changedAt := -1
 	if statement != "" {
+		changedAt = len(statements)
 		statements = append(statements, statement)
 	}
-	statements = append(statements, positionSQL(s.offsets, w), "COMMIT")
+	statements = append(statements, positionSQL(s.offsets, w, len(to.Partitions)))
+	movedAt := -1
+	if w.moved != "" {
+		movedAt = len(statements)
+		statements = append(statements, "SELECT $MOVED")
+	}
+	statements = append(statements, "COMMIT")
 	multi, err := sf.WithMultiStatement(ctx, len(statements))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	args = append(args, warehouseTable, to.Topic, to.TopicID, to.Partition, to.Next, to.TruncatedAt)
-	changed, err := s.run(multi, strings.Join(statements, "; ")+";", args, 2)
+	for partition, at := range to.Partitions {
+		args = append(args, warehouseTable, to.Topic, to.TopicID, partition, at.Next, at.TruncatedAt)
+	}
+	changed, moved, err = s.run(multi, strings.Join(statements, "; ")+";", args, changedAt, movedAt)
 	if err != nil {
 		if _, rollback := s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollback != nil {
-			return 0, errors.Join(err, fmt.Errorf("roll back: %w", rollback))
+			return 0, 0, errors.Join(err, fmt.Errorf("roll back: %w", rollback))
 		}
-		return 0, err
+		return 0, 0, err
 	}
-	if statement == "" {
-		return 0, nil
-	}
-	return changed, nil
+	return changed, moved, nil
 }
 
 // run runs a request of several statements and returns how many rows the
-// one at index changed, from its result: the MERGE's rows inserted and
-// updated, or the UPDATE's.
-func (s *Session) run(ctx context.Context, request string, args []any, index int) (int64, error) {
+// one at changedAt changed, from its result: the MERGE's rows inserted and
+// updated, or the UPDATE's; and the number the one at valueAt selected.
+// Either index may be -1, for none.
+func (s *Session) run(ctx context.Context, request string, args []any, changedAt, valueAt int) (changed, value int64, err error) {
 	rows, err := s.conn.QueryContext(ctx, request, args...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = rows.Close() }()
-	var changed int64
 	for i := 0; ; i++ {
-		if i == index {
+		switch i {
+		case changedAt:
 			if changed, err = countChanged(rows); err != nil {
-				return 0, err
+				return 0, 0, err
+			}
+		case valueAt:
+			if rows.Next() {
+				var n sql.NullInt64
+				if err := rows.Scan(&n); err != nil {
+					return 0, 0, err
+				}
+				value = n.Int64
 			}
 		}
 		for rows.Next() {
 		}
 		if err := rows.Err(); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if !rows.NextResultSet() {
 			break
 		}
 	}
-	return changed, rows.Err()
+	return changed, value, rows.Err()
 }
 
 // countChanged reads a DML statement's result: a row of counts, such as

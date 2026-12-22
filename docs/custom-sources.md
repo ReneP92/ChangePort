@@ -108,8 +108,8 @@ The design builds on these, mapped from the code:
   rules. Reproduced on kind, it was not reachable: Apicurio 3.3.3 answers
   404 to any path with a dot or empty segment. The gateway now refuses such
   paths itself and forwards the path its rules checked (CHA-104).
-- **The sink** reads partition 0 of each topic only (`internal/sink/engine.go:399-401`,
-  `:604-606`), decodes only Debezium's envelope (`internal/sink/change.go:90-129`,
+- **The sink** reads every partition of each topic (CHA-112, see
+  Partitions in [Landing in Snowflake](#landing-in-snowflake)), decodes only Debezium's envelope (`internal/sink/change.go:90-129`,
   `:208-253`), skips tombstones (`:91-93`), and orders a key's changes by
   offset (`internal/sink/warehouse.go:370`). A destination names a Postgres
   source and its tables (`api/v1alpha1/snowflakedestination_types.go:141-184`).
@@ -449,7 +449,7 @@ never held to the rules, so:
   custom source writes can't be deleted until no source has it ("Remove it
   from its sources first"), as for Postgres; its settings stay the
   customer's, except that adding partitions is refused while a destination
-  lands it (see [Partitions](#partitions)).
+  lands it (see Partitions in [Landing in Snowflake](#landing-in-snowflake)).
 - **Topology:** a producer whose principal is a source's user is labelled
   with the source.
 - **Members** see everything but the credentials and the buttons, as on

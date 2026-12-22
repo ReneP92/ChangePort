@@ -34,9 +34,10 @@
 # of site/content/docs/custom-sources.md (hack/custom-source-examples-test.sh).
 # The destinations suite lands a source's tables in a
 # Snowflake destination of the test account (hack/snowflake-sink-test.sh),
-# then proves that every row lands exactly once while the sink, the Connect
-# worker and a broker are killed and Snowflake refuses for a minute
-# (hack/snowflake-exactly-once-test.sh); without the test account it skips.
+# then proves that every row lands exactly once, from topics of three
+# partitions, while the sink, the Connect worker and a broker are killed and
+# Snowflake refuses for a minute (hack/snowflake-exactly-once-test.sh);
+# without the test account it skips.
 # The alerts suite sets the demo customer's source thresholds
 # and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh), then
 # changes a source's table until its schema change alert fires, and
@@ -135,7 +136,7 @@ if [[ $SUITE == sources || $SUITE == all ]]; then
 fi
 if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"
-  "$ROOT/hack/snowflake-exactly-once-test.sh" "$DEMO_CUSTOMER"
+  PARTITIONS=3 "$ROOT/hack/snowflake-exactly-once-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"

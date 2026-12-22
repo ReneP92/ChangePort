@@ -98,7 +98,7 @@ func (c captured) changes(t *testing.T) []Change {
 	decoder := &Decoder{Schemas: c.registry}
 	var changes []Change
 	for _, message := range c.messages {
-		change, ok, err := decoder.Decode(t.Context(), message.Offset, decodeBase64(t, message.Key), decodeBase64(t, message.Value))
+		change, ok, err := decoder.Decode(t.Context(), Place{Offset: message.Offset}, decodeBase64(t, message.Key), decodeBase64(t, message.Value))
 		if err != nil {
 			t.Fatalf("offset %d: %v", message.Offset, err)
 		}
@@ -146,7 +146,7 @@ func TestDecodeRefusesWhatIsNoChange(t *testing.T) {
 		"a key of no schema":   {[]byte{0, 0, 0, 0, 9, 2}, value},
 		"a value of no schema": {nil, []byte{0, 0, 0, 0, 9, 2}},
 	} {
-		_, _, err := decoder.Decode(t.Context(), 0, message.key, message.value)
+		_, _, err := decoder.Decode(t.Context(), Place{}, message.key, message.value)
 		if err == nil {
 			t.Errorf("%s: decoded", name)
 		}
