@@ -57,6 +57,15 @@ rules:
   - apiGroups: [changeport.io]
     resources: [customsources/finalizers]
     verbs: [update]
+  # What became of the schemas of the topics custom sources write, which
+  # their controller makes and deletes, and from which it takes the admins'
+  # acknowledgements.
+  - apiGroups: [changeport.io]
+    resources: [topicschemas]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [changeport.io]
+    resources: [topicschemas/status]
+    verbs: [get, patch, update]
   # The Snowflake destinations in customers' namespaces
   # (docs/snowflake.md). Each owns its key Secret, which the controller
   # creates with blockOwnerDeletion, and so needs the finalizers.

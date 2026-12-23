@@ -17,9 +17,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/customsource"
@@ -42,6 +46,8 @@ type SubjectRules interface {
 //     every message and that its schemas meet the rules, notes where each
 //     partition ended, and has the registry hold the topic's values fully
 //     compatible;
+//   - makes each joined topic's TopicSchemas, whose controller warns of
+//     what changes in its schemas still do to consumers;
 //   - makes a new password when an admin asks, by deleting the user's
 //     Secret, which Strimzi writes anew;
 //   - once the source is deleted, lets it go when its user is gone; its
@@ -61,6 +67,11 @@ type CustomSourceReconciler struct {
 func (r *CustomSourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.CustomSource{}).
+		Watches(&v1alpha1.TopicSchemas{}, handler.EnqueueRequestsFromMapFunc(r.sourcesOf), builder.WithPredicates(predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		})).
 		Named("customsource").
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
@@ -123,6 +134,9 @@ func (r *CustomSourceReconciler) reconcile(ctx context.Context, req ctrl.Request
 		status.Phase = v1alpha1.CustomSourceReady
 	}
 	if err := r.updateStatus(ctx, &source, status, ready); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.followSchemas(ctx, &source); err != nil {
 		return ctrl.Result{}, err
 	}
 	if status.Phase != v1alpha1.CustomSourceReady && (wait == 0 || r.PollInterval < wait) {

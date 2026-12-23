@@ -1,0 +1,206 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: topicschemas.changeport.io
+spec:
+  group: changeport.io
+  names:
+    kind: TopicSchemas
+    listKind: TopicSchemasList
+    plural: topicschemas
+    singular: topicschemas
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.topic
+      name: Topic
+      type: string
+    - jsonPath: .status.schemaVersions.value
+      name: Value
+      type: integer
+    - jsonPath: .status.schemaVersions.key
+      name: Key
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          TopicSchemas keeps the schema changes of a topic that custom sources write
+          (docs/custom-sources.md, Schema-change warnings): one per topic, however
+          many sources write it, so that a change warns once and is acknowledged
+          once. The custom source controller makes it as the topic joins its first
+          source; its own controller deletes it once no source writes the topic. It
+          lives in the customer's namespace, under TopicSchemasName of its topic.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: TopicSchemasSpec names the topic.
+            properties:
+              topic:
+                description: Topic is a topic that custom sources write.
+                maxLength: 249
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: the topic cannot change
+                  rule: self == oldSelf
+            required:
+            - topic
+            type: object
+          status:
+            description: TopicSchemasStatus is what became of the topic's schemas.
+            properties:
+              schemaChanges:
+                description: |-
+                  SchemaChanges are the topic's latest schema changes that can hurt its
+                  consumers, oldest first.
+                items:
+                  description: |-
+                    SchemaChange is a version of a topic's schema that can hurt its
+                    consumers.
+                  properties:
+                    acknowledgedAt:
+                      description: AcknowledgedAt is when they did.
+                      format: date-time
+                      type: string
+                    acknowledgedBy:
+                      description: |-
+                        AcknowledgedBy is the Clerk user ID of the customer's admin who
+                        acknowledged it in the console, which then no longer alerts
+                        (SchemaAcknowledgementsAnnotation).
+                      maxLength: 63
+                      type: string
+                    at:
+                      description: At is when the controller found it.
+                      format: date-time
+                      type: string
+                    columns:
+                      description: |-
+                        Columns are its changes, column by column, or for a custom source's
+                        topic field by field, the first 20.
+                      items:
+                        description: ColumnChange is one column's, or field's, change
+                          in a SchemaChange.
+                        properties:
+                          column:
+                            description: |-
+                              Column is its name. A field of a record inside the value is named
+                              after its record, as Address.zip, and ValuesChanged names the enum.
+                            type: string
+                          from:
+                            description: |-
+                              From and To are its type before and after, as Avro and Debezium name
+                              it, such as "decimal(12,2) or null".
+                            type: string
+                          kind:
+                            description: Kind is what happened to it.
+                            enum:
+                            - ColumnAdded
+                            - ColumnDropped
+                            - ColumnRenamed
+                            - TypeChanged
+                            - NullAllowed
+                            - NullForbidden
+                            - PrecisionChanged
+                            - ScaleChanged
+                            - DefaultChanged
+                            - ValuesChanged
+                            type: string
+                          newColumn:
+                            description: |-
+                              NewColumn is its new name, for ColumnRenamed, probable unless the
+                              schema names the old one as its alias.
+                            type: string
+                          severity:
+                            description: Severity is how much it can hurt consumers.
+                            enum:
+                            - Safe
+                            - Caution
+                            - Breaking
+                            - Dangerous
+                            type: string
+                          to:
+                            type: string
+                        required:
+                        - column
+                        - kind
+                        - severity
+                        type: object
+                      maxItems: 20
+                      type: array
+                    message:
+                      description: |-
+                        Message says what changed and what that does to consumers, without
+                        naming the table or topic, which the timeline's event of it does.
+                      type: string
+                    part:
+                      description: Part is Value, for a table's columns or a value's
+                        fields, or Key.
+                      enum:
+                      - Value
+                      - Key
+                      type: string
+                    severity:
+                      description: Severity is the worst of its columns' changes.
+                      enum:
+                      - Caution
+                      - Breaking
+                      - Dangerous
+                      type: string
+                    version:
+                      description: Version is the version of the topic's value or
+                        key subject.
+                      type: integer
+                  required:
+                  - at
+                  - columns
+                  - message
+                  - part
+                  - severity
+                  - version
+                  type: object
+                maxItems: 10
+                type: array
+              schemaVersions:
+                description: |-
+                  SchemaVersions are the versions of the topic's schemas last
+                  classified (docs/cdc.md, Schema changes).
+                properties:
+                  key:
+                    type: integer
+                  value:
+                    type: integer
+                required:
+                - key
+                - value
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import type { PostgresSource, SourceTable, TableRef } from "@/api/client";
+import type { PostgresSource, SchemaChangeNotice, SourceTable, TableRef } from "@/api/client";
 import { CheckList } from "@/pages/sources/CheckList";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
-import { SchemaChangeNotices, SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
+import { SchemaChangeNotices } from "@/pages/sources/SchemaChanges";
+import { SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
 import { TablePicker } from "@/pages/sources/TablePicker";
 
 afterEach(cleanup);
@@ -234,29 +235,23 @@ describe("SnapshotState", () => {
 });
 
 describe("SchemaChangeNotices", () => {
-  const orders: PostgresSource["tables"][number] = {
-    schema: "public",
-    name: "orders",
-    topic: "shop.public.orders",
-    snapshot: "Done",
-    schemaChanges: [
-      {
-        part: "Value",
-        version: 2,
-        severity: "Breaking",
-        message:
-          "Column qty went from int to long. Consumers still on the previous schema fail on new messages.",
-        at: "2026-12-11T09:00:00Z",
-      },
-      {
-        part: "Key",
-        version: 2,
-        severity: "Caution",
-        message: "Column code no longer allows null.",
-        at: "2026-12-11T09:01:00Z",
-      },
-    ],
-  };
+  const changes: SchemaChangeNotice[] = [
+    {
+      part: "Value",
+      version: 2,
+      severity: "Breaking",
+      message:
+        "Column qty went from int to long. Consumers still on the previous schema fail on new messages.",
+      at: "2026-12-11T09:00:00Z",
+    },
+    {
+      part: "Key",
+      version: 2,
+      severity: "Caution",
+      message: "Column code no longer allows null.",
+      at: "2026-12-11T09:01:00Z",
+    },
+  ];
   const readers = [
     { group: "billing", href: "/e/production/consumer-groups/billing" },
     { group: "search-indexer", href: "/e/production/consumer-groups/search-indexer" },
@@ -265,7 +260,7 @@ describe("SchemaChangeNotices", () => {
   test("shows members each change, how bad, and who reads the topic, without acknowledging", () => {
     render(
       <MemoryRouter>
-        <SchemaChangeNotices table={orders} readers={readers} />
+        <SchemaChangeNotices name="public.orders" changes={changes} readers={readers} />
       </MemoryRouter>,
     );
     const notices = screen.getByRole("region", { name: "Schema changes of public.orders" });
@@ -285,11 +280,16 @@ describe("SchemaChangeNotices", () => {
     const acknowledge = mock((changes: { part: string; version: number }[]) => changes.length);
     render(
       <MemoryRouter>
-        <SchemaChangeNotices table={orders} readers={[]} onAcknowledge={acknowledge} />
+        <SchemaChangeNotices
+          name="public.orders"
+          changes={changes}
+          readers={[]}
+          onAcknowledge={acknowledge}
+        />
       </MemoryRouter>,
     );
     const notices = screen.getByRole("region", { name: "Schema changes of public.orders" });
-    expect(notices.textContent).toContain("No consumer group reads its topic yet.");
+    expect(notices.textContent).toContain("No consumer group reads the topic yet.");
     fireEvent.click(within(notices).getByRole("button", { name: "Acknowledge" }));
     expect(acknowledge).toHaveBeenCalledWith([
       { part: "Value", version: 2 },
@@ -300,22 +300,23 @@ describe("SchemaChangeNotices", () => {
   test("says while it looks for the readers, and when it cannot list them", () => {
     const { rerender } = render(
       <MemoryRouter>
-        <SchemaChangeNotices table={orders} readers={undefined} />
+        <SchemaChangeNotices name="public.orders" changes={changes} readers={undefined} />
       </MemoryRouter>,
     );
     const notices = screen.getByRole("region", { name: "Schema changes of public.orders" });
-    expect(notices.textContent).toContain("Looking for the consumer groups that read its topic.");
+    expect(notices.textContent).toContain("Looking for the consumer groups that read the topic.");
     rerender(
       <MemoryRouter>
         <SchemaChangeNotices
-          table={orders}
+          name="public.orders"
+          changes={changes}
           readers={undefined}
           readersError="The cluster is not ready."
         />
       </MemoryRouter>,
     );
     expect(notices.textContent).toContain(
-      "Changeport cannot list the consumer groups that read its topic: The cluster is not ready.",
+      "Changeport cannot list the consumer groups that read the topic: The cluster is not ready.",
     );
   });
 
@@ -323,7 +324,8 @@ describe("SchemaChangeNotices", () => {
     const { rerender } = render(
       <MemoryRouter>
         <SchemaChangeNotices
-          table={orders}
+          name="public.orders"
+          changes={changes}
           readers={[]}
           onAcknowledge={() => undefined}
           acknowledging
@@ -335,7 +337,8 @@ describe("SchemaChangeNotices", () => {
     rerender(
       <MemoryRouter>
         <SchemaChangeNotices
-          table={orders}
+          name="public.orders"
+          changes={changes}
           readers={[]}
           onAcknowledge={() => undefined}
           error="Look at its tables again, and acknowledge them then."
@@ -353,7 +356,7 @@ describe("SchemaChangeNotices", () => {
   test("shows nothing for a table without changes to acknowledge", () => {
     const { container } = render(
       <MemoryRouter>
-        <SchemaChangeNotices table={{ ...orders, schemaChanges: [] }} readers={readers} />
+        <SchemaChangeNotices name="public.orders" changes={[]} readers={readers} />
       </MemoryRouter>,
     );
     expect(container.textContent).toBe("");

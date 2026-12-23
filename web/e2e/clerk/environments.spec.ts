@@ -1,4 +1,3 @@
-import { clerk } from "@clerk/testing/playwright";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import {
   clerkClient,
@@ -8,7 +7,7 @@ import {
   testEmail,
   unprotectTestCustomer,
 } from "./fixtures";
-import { card, expectNoSidewaysScroll, openEnvironment, openOverview } from "./helpers";
+import { card, expectNoSidewaysScroll, openEnvironment, openOverview, signInAs } from "./helpers";
 
 // Environments (docs/console.md): an operator adds a staging environment to
 // customer A's organization, a cluster of its own; the organization's admin
@@ -33,8 +32,7 @@ test("an operator adds an environment, and its topics are its own", async ({ pag
     const operatorContext = await browser.newContext();
     contexts.push(operatorContext);
     const operator = await operatorContext.newPage();
-    await operator.goto("/");
-    await clerk.signIn({ page: operator, emailAddress: fixtures.users.staff.email });
+    await signInAs(operator, fixtures.users.staff.email);
     await operator.goto(`/operator/customers/${a.id}`);
     const environments = card(operator, "Environments");
     await expect(environments.getByRole("list", { name: "Environments" })).toContainText(
@@ -137,8 +135,7 @@ test("an environment the organization does not have says so", async ({ page }) =
 
 /** Signs user in and opens the organization's environments. */
 async function openEnvironments(page: Page, email: string) {
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: email });
+  await signInAs(page, email);
   await page.goto("/environments");
   await expect(page.getByRole("heading", { level: 1, name: "Environments" })).toBeVisible({
     timeout: 20_000,

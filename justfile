@@ -299,6 +299,11 @@ debezium-upgrade-test customer="demo" base="origin/main":
 cdc-schema-test customer="demo":
     hack/cdc-schema-test.sh {{customer}}
 
+# Change the schema of a topic two custom sources write until its alert fires, then acknowledge the changes as the console does
+[group('Local development (kind + Strimzi)')]
+custom-schema-test customer="demo":
+    hack/custom-schema-test.sh {{customer}}
+
 # Freeze a broker of a three-broker customer until alerting pages, and see the page resolve
 [group('Local development (kind + Strimzi)')]
 alerting-test customer="ha":

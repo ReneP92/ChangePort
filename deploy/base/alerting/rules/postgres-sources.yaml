@@ -196,7 +196,7 @@ groups:
         expr: >-
           count by (tenant, cluster, env, source) (
             sum by (tenant, cluster, env, source, table) (
-              changeport_source_schema_changes_unacknowledged{severity=~"Breaking|Dangerous"}
+              changeport_source_schema_changes_unacknowledged{kind!="custom", severity=~"Breaking|Dangerous"}
             ) > 0
           )
           and on (tenant) (max by (tenant) (changeport_alert_threshold{alert="PostgresSourceSchemaChangeBreaking"}))

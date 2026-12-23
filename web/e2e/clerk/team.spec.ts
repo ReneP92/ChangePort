@@ -1,7 +1,6 @@
-import { clerk } from "@clerk/testing/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { clerkClient, readFixtures, testEmail } from "./fixtures";
-import { expectNoSidewaysScroll, openOverview } from "./helpers";
+import { expectNoSidewaysScroll, openOverview, signInAs } from "./helpers";
 
 // The team page (docs/console.md): a person belongs to one organization, so
 // an invitation to an address that belongs, or is invited, to another is
@@ -113,8 +112,7 @@ test("members see the team, and ask an admin to change it", async ({ page }) => 
 test("an operator cannot invite someone of another organization as a customer's admin", async ({
   page,
 }) => {
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: fixtures.users.staff.email });
+  await signInAs(page, fixtures.users.staff.email);
   await page.goto("/operator");
   await page.getByRole("button", { name: "Provision customer" }).click();
   const dialog = page.getByRole("dialog", { name: "Provision a customer" });

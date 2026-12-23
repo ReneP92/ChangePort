@@ -37,7 +37,14 @@ export default defineConfig({
   // shard, Playwright's default for their cores.
   workers: ci ? undefined : 3,
   reporter: ci ? [["list"], ["html", { open: "never" }]] : "list",
-  use: { baseURL, trace: "retain-on-failure" },
+  use: {
+    baseURL,
+    trace: "retain-on-failure",
+    // Playwright waits for these until the test's own timeout by default,
+    // which is up to half an hour here and doesn't say what it waited for.
+    actionTimeout: 2 * 60_000,
+    navigationTimeout: 60_000,
+  },
   projects,
   webServer: process.env.PLAYWRIGHT_BASE_URL
     ? undefined

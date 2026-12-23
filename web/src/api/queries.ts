@@ -1065,7 +1065,7 @@ export function useConfirmSlotDropped(name: string) {
   });
 }
 
-/** Acknowledges the changes of a table's schema that an admin saw. */
+/** Acknowledges the schema changes that an admin saw, of a table or a custom source's topic. */
 export function useAcknowledgeSchemaChanges(name: string) {
   const api = useApi();
   const queries = useQueryClient();

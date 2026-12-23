@@ -1385,6 +1385,9 @@ type CustomSourceTopic struct {
 	// Joined Whether the topic met the rules and joined the source
 	Joined bool   `json:"joined"`
 	Name   string `json:"name"`
+
+	// SchemaChanges The changes of the topic's schema that can hurt its consumers and no admin acknowledged, oldest first, the same on each source that writes the topic; left out in the answers to a new source and a new password
+	SchemaChanges *[]SchemaChangeNotice `json:"schemaChanges,omitempty"`
 }
 
 // CustomSourceTopicActivity defines model for CustomSourceTopicActivity.
@@ -2180,7 +2183,7 @@ type SchemaChangeNotice struct {
 	// Message What changed and what that does to consumers
 	Message string `json:"message"`
 
-	// Part Value, for the table's columns, or Key
+	// Part Value, for a table's columns or a message's fields, or Key
 	Part     SchemaChangeNoticePart     `json:"part"`
 	Severity SchemaChangeNoticeSeverity `json:"severity"`
 
@@ -2188,7 +2191,7 @@ type SchemaChangeNotice struct {
 	Version int `json:"version"`
 }
 
-// SchemaChangeNoticePart Value, for the table's columns, or Key
+// SchemaChangeNoticePart Value, for a table's columns or a message's fields, or Key
 type SchemaChangeNoticePart string
 
 // SchemaChangeNoticeSeverity defines model for SchemaChangeNotice.Severity.
@@ -2203,12 +2206,13 @@ type SchemaChangeRef struct {
 // SchemaChangeRefPart defines model for SchemaChangeRef.Part.
 type SchemaChangeRefPart string
 
-// SchemaChangesAcknowledgement defines model for SchemaChangesAcknowledgement.
+// SchemaChangesAcknowledgement Names a Postgres source's table by schema and name, or a custom source's topic by topic, whose changes are then acknowledged for every source that writes it
 type SchemaChangesAcknowledgement struct {
 	// Changes The changes the admin saw, which the source may have more of since
 	Changes []SchemaChangeRef `json:"changes"`
-	Name    string            `json:"name"`
-	Schema  string            `json:"schema"`
+	Name    *string           `json:"name,omitempty"`
+	Schema  *string           `json:"schema,omitempty"`
+	Topic   *string           `json:"topic,omitempty"`
 }
 
 // SecondsThreshold defines model for SecondsThreshold.
@@ -3489,7 +3493,7 @@ type ServerInterface interface {
 	// RotateSourcePassword Gives a custom source's user a new password, which stops the old one at once; for organization admins
 	// (POST /api/customer/sources/{source}/rotate-password)
 	RotateSourcePassword(w http.ResponseWriter, r *http.Request, source SourceName)
-	// AcknowledgeSchemaChanges Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
+	// AcknowledgeSchemaChanges Acknowledges the changes of the schema of a Postgres source's table, or of a topic a custom source writes, that the admin saw, which then no longer alert; for organization admins
 	// (POST /api/customer/sources/{source}/schema-changes/acknowledge)
 	AcknowledgeSchemaChanges(w http.ResponseWriter, r *http.Request, source SourceName)
 	// ConfirmSlotDropped Confirms that the customer dropped a deleted source's slot themselves; for organization admins
@@ -10025,7 +10029,15 @@ type AcknowledgeSchemaChangesResponseObject interface {
 	VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error
 }
 
-type AcknowledgeSchemaChanges200JSONResponse PostgresSource
+type AcknowledgeSchemaChanges200JSONResponse Source
+
+func (t AcknowledgeSchemaChanges200JSONResponse) MarshalJSON() ([]byte, error) {
+	return Source(t).MarshalJSON()
+}
+
+func (t *AcknowledgeSchemaChanges200JSONResponse) UnmarshalJSON(b []byte) error {
+	return (*Source)(t).UnmarshalJSON(b)
+}
 
 func (response AcknowledgeSchemaChanges200JSONResponse) VisitAcknowledgeSchemaChangesResponse(w http.ResponseWriter) error {
 
@@ -13158,7 +13170,7 @@ type StrictServerInterface interface {
 	// RotateSourcePassword Gives a custom source's user a new password, which stops the old one at once; for organization admins
 	// (POST /api/customer/sources/{source}/rotate-password)
 	RotateSourcePassword(ctx context.Context, request RotateSourcePasswordRequestObject) (RotateSourcePasswordResponseObject, error)
-	// AcknowledgeSchemaChanges Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
+	// AcknowledgeSchemaChanges Acknowledges the changes of the schema of a Postgres source's table, or of a topic a custom source writes, that the admin saw, which then no longer alert; for organization admins
 	// (POST /api/customer/sources/{source}/schema-changes/acknowledge)
 	AcknowledgeSchemaChanges(ctx context.Context, request AcknowledgeSchemaChangesRequestObject) (AcknowledgeSchemaChangesResponseObject, error)
 	// ConfirmSlotDropped Confirms that the customer dropped a deleted source's slot themselves; for organization admins

@@ -44,7 +44,8 @@
 # The alerts suite sets the demo customer's source thresholds
 # and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh), then
 # changes a source's table until its schema change alert fires, and
-# acknowledges the changes (hack/cdc-schema-test.sh). The debezium suite
+# acknowledges the changes (hack/cdc-schema-test.sh), and then those of a
+# topic two custom sources write (hack/custom-schema-test.sh). The debezium suite
 # checks that the Connect image's Debezium writes schemas consumers of the
 # image at DEBEZIUM_BASE (default origin/main) read, and the other way round
 # (hack/debezium-upgrade-test.sh). The chaos suite crashes a three-broker customer's active
@@ -145,6 +146,7 @@ fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/cdc-schema-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/custom-schema-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == debezium || $SUITE == all ]]; then
   "$ROOT/hack/debezium-upgrade-test.sh" "$DEMO_CUSTOMER" "${DEBEZIUM_BASE:-origin/main}"

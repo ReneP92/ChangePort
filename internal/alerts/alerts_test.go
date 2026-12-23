@@ -120,6 +120,9 @@ func TestRules(t *testing.T) {
 		if rule.Group == "postgres-sources" && !strings.Contains(summary, "$labels.source") {
 			t.Errorf("%s's summary does not name the source: %q", rule.Alert, summary)
 		}
+		if rule.Group == "custom-sources" && !strings.Contains(summary, "$labels.topic") {
+			t.Errorf("%s's summary does not name the topic: %q", rule.Alert, summary)
+		}
 		// The customer's alerts about Snowflake destinations name the
 		// destination; the operators' about the sink as a whole need not.
 		if rule.Group == "snowflake-destinations" && customer && !strings.Contains(summary, "$labels.destination") {
@@ -167,12 +170,13 @@ func TestAnchor(t *testing.T) {
 }
 
 // TestRulesAgainstVictoriaMetrics evaluates every rule's expression for one
-// customer, or one of its Postgres sources, as the end-to-end tests run it
-// (hack/lib.sh): each expression must work, and exactly the alerts of
+// customer, one of its Postgres sources or one topic, as the end-to-end
+// tests run it (hack/lib.sh): each expression must work, and exactly the alerts of
 // CHANGEPORT_ALERTS_FIRING must have a series for it, ignoring how long they
 // must hold.
 func TestRulesAgainstVictoriaMetrics(t *testing.T) {
-	address, tenant, source := os.Getenv("CHANGEPORT_METRICS_URL"), os.Getenv("CHANGEPORT_ALERTS_TENANT"), os.Getenv("CHANGEPORT_ALERTS_SOURCE")
+	address, tenant := os.Getenv("CHANGEPORT_METRICS_URL"), os.Getenv("CHANGEPORT_ALERTS_TENANT")
+	source, topic := os.Getenv("CHANGEPORT_ALERTS_SOURCE"), os.Getenv("CHANGEPORT_ALERTS_TOPIC")
 	if address == "" || tenant == "" {
 		t.Skip("CHANGEPORT_METRICS_URL and CHANGEPORT_ALERTS_TENANT are not set; the end-to-end test sets them")
 	}
@@ -186,7 +190,7 @@ func TestRulesAgainstVictoriaMetrics(t *testing.T) {
 		series := query(t, address, rule.Expr)
 		var mine []map[string]string
 		for _, s := range series {
-			if s["tenant"] == tenant && s["source"] == source {
+			if s["tenant"] == tenant && s["source"] == source && (topic == "" || s["topic"] == topic) {
 				mine = append(mine, s)
 			}
 		}
@@ -202,7 +206,7 @@ func TestRulesAgainstVictoriaMetrics(t *testing.T) {
 			}
 		}
 		if want := slices.Contains(firing, rule.Alert); want != (len(mine) > 0) {
-			t.Errorf("%s fires for %s%s: %t, want %t", rule.Alert, tenant, source, len(mine) > 0, want)
+			t.Errorf("%s fires for %s %s%s: %t, want %t", rule.Alert, tenant, source, topic, len(mine) > 0, want)
 		}
 	}
 }

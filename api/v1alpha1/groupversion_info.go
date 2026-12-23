@@ -23,7 +23,7 @@ var (
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &Customer{}, &CustomerList{}, &PostgresSource{}, &PostgresSourceList{}, &SnowflakeDestination{}, &SnowflakeDestinationList{}, &AlertSettings{}, &AlertSettingsList{}, &TrialRequest{}, &TrialRequestList{}, &CustomSource{}, &CustomSourceList{})
+	scheme.AddKnownTypes(GroupVersion, &Customer{}, &CustomerList{}, &PostgresSource{}, &PostgresSourceList{}, &SnowflakeDestination{}, &SnowflakeDestinationList{}, &AlertSettings{}, &AlertSettingsList{}, &TrialRequest{}, &TrialRequestList{}, &CustomSource{}, &CustomSourceList{}, &TopicSchemas{}, &TopicSchemasList{})
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil
 }

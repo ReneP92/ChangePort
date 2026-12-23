@@ -706,7 +706,7 @@ paths:
       - $ref: "#/components/parameters/SourceName"
     post:
       operationId: acknowledgeSchemaChanges
-      summary: Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins
+      summary: Acknowledges the changes of the schema of a Postgres source's table, or of a topic a custom source writes, that the admin saw, which then no longer alert; for organization admins
       requestBody:
         required: true
         content:
@@ -719,7 +719,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PostgresSource"
+                $ref: "#/components/schemas/Source"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -2933,7 +2933,7 @@ components:
         part:
           type: string
           enum: [Value, Key]
-          description: Value, for the table's columns, or Key
+          description: Value, for a table's columns or a message's fields, or Key
         version:
           type: integer
           description: The version of the topic's value or key schema
@@ -2948,7 +2948,8 @@ components:
           format: date-time
     SchemaChangesAcknowledgement:
       type: object
-      required: [schema, name, changes]
+      description: Names a Postgres source's table by schema and name, or a custom source's topic by topic, whose changes are then acknowledged for every source that writes it
+      required: [changes]
       properties:
         schema:
           type: string
@@ -2956,6 +2957,9 @@ components:
         name:
           type: string
           maxLength: 63
+        topic:
+          type: string
+          maxLength: 249
         changes:
           type: array
           description: The changes the admin saw, which the source may have more of since
@@ -3121,6 +3125,11 @@ components:
         heldData:
           type: boolean
           description: Whether the topic held messages when it joined, which land nowhere
+        schemaChanges:
+          type: array
+          description: The changes of the topic's schema that can hurt its consumers and no admin acknowledged, oldest first, the same on each source that writes the topic; left out in the answers to a new source and a new password
+          items:
+            $ref: "#/components/schemas/SchemaChangeNotice"
     PostgresSource:
       type: object
       required: [kind, name, id, provider, role, host, port, database, tlsMode, tables, retentionMs, state, phase, ready, reason, message, createdAt]

@@ -38,22 +38,22 @@ to change one, enter it again.
 ## Thresholds
 
 Admins set when the alerts about your applications,
-[Postgres sources](#postgres-sources) and
+[Postgres sources](#postgres-sources), [custom sources](#custom-sources) and
 [Snowflake destinations](#snowflake-destinations) fire, on the Alerts page,
 and can turn each one off. Changes take effect within two minutes.
 
-| Alert                                | Fires when                                                                                                                           | Default    |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
-| A consumer group falls behind        | Its oldest unread message on a topic is older than the threshold, for a minute                                                       | 10 minutes |
-| A consumer group is stuck            | It has not committed on a topic for longer than the threshold, while messages wait for it and keep arriving                          | 15 minutes |
-| A client is throttled                | The brokers delay its requests for longer than the threshold at a time, for 5 minutes                                                | 100 ms     |
-| Requests fail                        | More than the threshold of a topic's requests, or of a producer's messages, fail, for 5 minutes                                      | 5%         |
-| A source is behind its database      | The changes a source writes happened longer ago in the database than the threshold, for 5 minutes                                    | 15 minutes |
-| A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                    | 20 GB      |
-| A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes | 50%        |
-| A table's change can break consumers | A source's tables changed in a way that breaks their topics' consumers, until an admin acknowledges it; this one is only on or off   | On         |
-| A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                   | 30 minutes |
-| A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                        | On         |
+| Alert                                | Fires when                                                                                                                                                     | Default    |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| A consumer group falls behind        | Its oldest unread message on a topic is older than the threshold, for a minute                                                                                 | 10 minutes |
+| A consumer group is stuck            | It has not committed on a topic for longer than the threshold, while messages wait for it and keep arriving                                                    | 15 minutes |
+| A client is throttled                | The brokers delay its requests for longer than the threshold at a time, for 5 minutes                                                                          | 100 ms     |
+| Requests fail                        | More than the threshold of a topic's requests, or of a producer's messages, fail, for 5 minutes                                                                | 5%         |
+| A source is behind its database      | The changes a source writes happened longer ago in the database than the threshold, for 5 minutes                                                              | 15 minutes |
+| A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                                              | 20 GB      |
+| A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes                           | 50%        |
+| A schema change can break consumers  | A Postgres source's table, or a topic custom sources write, changed in a way that breaks consumers, until an admin acknowledges it; this one is only on or off | On         |
+| A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                                             | 30 minutes |
+| A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                                                  | On         |
 
 ## A consumer group falls behind
 
@@ -208,6 +208,33 @@ change under Changes.
 The source has been paused for a day (`PostgresSourcePausedLong`). A paused
 source keeps its place, so your database keeps every change since it
 paused. Resume it, or delete it if you no longer need it.
+
+## Custom sources
+
+See [Custom sources](custom-sources.md) for how they work.
+
+### A topic's change can break consumers
+
+A program that writes the topic registered a schema whose change the
+registry's rules allow, but that makes the apps reading the topic read wrong
+values (`CustomSourceSchemaChangeBreaking`), and no admin has acknowledged
+the change yet. Changes that only some messages can trip, such as a new value
+of an enum, show on the source's page too, but raise no alert.
+
+- **A decimal's scale changed,** so apps that read with a fixed schema can
+  read values off by a factor of 10 or more, on either schema.
+- **A timestamp or time changed** between milliseconds and microseconds, so
+  those apps can read another time.
+- **A field was renamed,** which reads as removed and added, so its values go
+  missing: apps read the field's default instead.
+
+The page of each custom source that writes the topic shows the changes, with
+the consumer groups that read it. Check that those apps decode each message
+with the schema it was written with, as Confluent's deserializers do, or undo
+the change in your program. Then acknowledge it on the page of any of them; an
+admin of your organization can.
+[Changing a topic's schema](custom-sources.md#changing-a-topics-schema) says
+how to make such changes safely.
 
 ## Snowflake destinations
 

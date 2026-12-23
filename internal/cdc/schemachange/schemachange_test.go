@@ -255,7 +255,7 @@ func TestClassify(t *testing.T) {
 		"an Avro enum gained a symbol, which its name alone doesn't show": {
 			before: rowRecord(`{"name":"e","type":{"type":"enum","name":"Mood","symbols":["sad","ok"]}}`),
 			after:  rowRecord(`{"name":"e","type":{"type":"enum","name":"Mood","symbols":["sad","ok","happy"]}}`),
-			want:   []string{"TypeChanged e (src.public.t.Mood -> src.public.t.Mood) breaking"},
+			want:   []string{"ValuesChanged Mood (src.public.t.Mood -> src.public.t.Mood) caution"},
 		},
 		"the first of two columns of a named type dropped, which defines the type in the other": {
 			before: rowRecord(`{"name":"a","type":["null",` + variableScale + `],"default":null},` +
@@ -279,6 +279,227 @@ func TestClassify(t *testing.T) {
 			got := summaries(Compare(parse(t, tc.before), parse(t, tc.after)))
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("changes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// valueOf is a value a customer's own program writes, of these fields.
+func valueOf(fields string) string {
+	return `{"type":"record","name":"Order","namespace":"shop","fields":[` + fields + `]}`
+}
+
+// The schemas of customers' own programs hold what Debezium never writes:
+// records and enums of their own, defaults other than null, and aliases.
+// Each of these passes the registry's FULL_TRANSITIVE but the ones that say
+// they do not.
+func TestCustomSchemas(t *testing.T) {
+	money := func(scale string) string {
+		return `{"type":"bytes","logicalType":"decimal","precision":12,"scale":` + scale + `}`
+	}
+	line := func(name, scale string) string {
+		return `{"type":"record","name":"` + name + `","fields":[{"name":"price","type":` + money(scale) + `}]}`
+	}
+	status := func(symbols string, more string) string {
+		return `{"name":"status","type":{"type":"enum","name":"Status","symbols":[` + symbols + `]` + more + `}}`
+	}
+	parties := func(doc, more string) string {
+		return `{"name":"by"` + doc + `,"type":[` +
+			`{"type":"record","name":"Party","namespace":"person","fields":[{"name":"born","type":"int"}]},` +
+			`{"type":"record","name":"Party","namespace":"company","fields":[{"name":"vat","type":"string"}` + more + `]}]}`
+	}
+	const scaled = "A consumer on a fixed schema, as with classes generated from it, can read field Line.price's values without an error, but 100 times too large on the previous schema, such as 6.5000 as 650.00, and 100 times too small on the new one, such as 6.50 as 0.0650."
+	long := strings.Repeat("a", 150)
+	for name, tc := range map[string]struct {
+		before, after string
+		want          []string
+		described     string
+		refused       bool
+	}{
+		"a rename whose fields have defaults of their own": {
+			before:    `{"name":"status","type":"string","default":""}`,
+			after:     `{"name":"state","type":"string","default":"new"}`,
+			want:      []string{"ColumnRenamed status to state (string -> string) dangerous"},
+			described: `field status looks renamed to state. Consumers read field status as its default, "", in new messages, and field state as its default, "new", in older ones.`,
+		},
+		"a rename whose fields default to a record": {
+			before:    `{"name":"a","type":{"type":"record","name":"Point","fields":[{"name":"x","type":"int"}]},"default":{"x":1}}`,
+			after:     `{"name":"b","type":{"type":"record","name":"Point","fields":[{"name":"x","type":"int"}]},"default":{"x":1}}`,
+			want:      []string{"ColumnRenamed a to b (shop.Point -> shop.Point) dangerous"},
+			described: "field a looks renamed to b. Consumers read field a as its default in new messages, and field b as its default in older ones.",
+		},
+		"a rename that names the old field as an alias, which the new schema reads right": {
+			before:    `{"name":"status","type":["null","string"],"default":null}`,
+			after:     `{"name":"state","type":["null","string"],"default":null,"aliases":["status"]}`,
+			want:      []string{"ColumnRenamed status to state (string or null -> string or null) dangerous"},
+			described: "field status was renamed to state. Consumers still on the previous schema read field status as null in new messages.",
+		},
+		"a rename by alias of a field without a default": {
+			before:    `{"name":"status","type":"string"}`,
+			after:     `{"name":"state","type":"string","aliases":["status"]}`,
+			want:      []string{"ColumnRenamed status to state (string -> string) breaking"},
+			described: "field status was renamed to state. Consumers still on the previous schema fail on new messages.",
+			refused:   true,
+		},
+		"a rename by alias next to other fields dropped and added, with another scale": {
+			before: `{"name":"price","type":` + money("2") + `,"default":"\u0000"},{"name":"a","type":["null","string"],"default":null}`,
+			after:  `{"name":"amount","type":` + money("4") + `,"default":"\u0000","aliases":["price"]},{"name":"b","type":["null","string"],"default":null},{"name":"c","type":["null","string"],"default":null}`,
+			want: []string{
+				"ColumnRenamed price to amount (decimal(12,2) -> decimal(12,4)) dangerous", "ScaleChanged amount (decimal(12,2) -> decimal(12,4)) dangerous",
+				"ColumnDropped a (string or null -> ) safe", "ColumnAdded b ( -> string or null) safe", "ColumnAdded c ( -> string or null) safe",
+			},
+		},
+		"a rename only the previous schema has a default for": {
+			before:    `{"name":"status","type":["null","string"],"default":null}`,
+			after:     `{"name":"state","type":["null","string"]}`,
+			want:      []string{"ColumnRenamed status to state (string or null -> string or null) dangerous"},
+			described: "field status looks renamed to state. Consumers still on the previous schema read field status as null in new messages. Consumers on the new schema fail on older messages, as when they read the topic from the start.",
+			refused:   true,
+		},
+		"the scale of a decimal inside a record": {
+			before:    `{"name":"line","type":` + line("Line", "2") + `}`,
+			after:     `{"name":"line","type":` + line("Line", "4") + `}`,
+			want:      []string{"ScaleChanged Line.price (decimal(12,2) -> decimal(12,4)) dangerous"},
+			described: "field Line.price went from decimal(12,2) to decimal(12,4). " + scaled,
+		},
+		"the scale of a decimal inside an array's records, null or not": {
+			before:    `{"name":"lines","type":["null",{"type":"array","items":["null",` + line("Line", "2") + `]}],"default":null}`,
+			after:     `{"name":"lines","type":["null",{"type":"array","items":["null",` + line("Line", "4") + `]}],"default":null}`,
+			want:      []string{"ScaleChanged Line.price (decimal(12,2) -> decimal(12,4)) dangerous"},
+			described: "field Line.price went from decimal(12,2) to decimal(12,4). " + scaled,
+		},
+		"the scale of a decimal inside a map's records": {
+			before: `{"name":"lines","type":{"type":"map","values":` + line("Line", "2") + `}}`,
+			after:  `{"name":"lines","type":{"type":"map","values":` + line("Line", "4") + `}}`,
+			want:   []string{"ScaleChanged Line.price (decimal(12,2) -> decimal(12,4)) dangerous"},
+		},
+		"the scale of a decimal inside one of a union's records": {
+			before: `{"name":"item","type":["null","string",` + line("Line", "2") + `,` + line("Fee", "2") + `]}`,
+			after:  `{"name":"item","type":["null","string",` + line("Line", "2") + `,` + line("Fee", "4") + `]}`,
+			want:   []string{"ScaleChanged Fee.price (decimal(12,2) -> decimal(12,4)) dangerous"},
+		},
+		"a record two fields hold, whose change is one": {
+			before: `{"name":"first","type":` + line("Line", "2") + `},{"name":"last","type":"Line"}`,
+			after:  `{"name":"first","type":` + line("Line", "4") + `},{"name":"last","type":"Line"}`,
+			want:   []string{"ScaleChanged Line.price (decimal(12,2) -> decimal(12,4)) dangerous"},
+		},
+		"a record that holds itself": {
+			before: `{"name":"part","type":{"type":"record","name":"Part","fields":[{"name":"parent","type":["null","Part"],"default":null},{"name":"weight","type":` + money("2") + `}]}}`,
+			after:  `{"name":"part","type":{"type":"record","name":"Part","fields":[{"name":"parent","type":["null","Part"],"default":null},{"name":"weight","type":` + money("4") + `}]}}`,
+			want:   []string{"ScaleChanged Part.weight (decimal(12,2) -> decimal(12,4)) dangerous"},
+		},
+		"a rename inside a record that became nullable": {
+			before: `{"name":"to","type":{"type":"record","name":"Address","fields":[{"name":"zip","type":"string","default":""}]}}`,
+			after:  `{"name":"to","type":["null",{"type":"record","name":"Address","fields":[{"name":"postcode","type":"string","default":""}]}],"default":null}`,
+			want: []string{
+				"NullAllowed to (shop.Address -> shop.Address or null) caution",
+				"ColumnRenamed Address.zip to Address.postcode (string -> string) dangerous",
+			},
+			refused: true,
+		},
+		"a record moved to another namespace, which Avro reads by its name": {
+			before: `{"name":"to","type":{"type":"record","name":"Address","namespace":"a","fields":[{"name":"zip","type":"string"}]}}`,
+			after:  `{"name":"to","type":{"type":"record","name":"Address","namespace":"b","fields":[{"name":"zip","type":"string"}]}}`,
+			want:   []string{"TypeChanged to (a.Address -> b.Address) safe"},
+		},
+		"the scale of a fixed decimal": {
+			before: `{"name":"price","type":{"type":"fixed","name":"Money","size":8,"logicalType":"decimal","precision":12,"scale":2}}`,
+			after:  `{"name":"price","type":{"type":"fixed","name":"Money","size":8,"logicalType":"decimal","precision":12,"scale":4}}`,
+			want:   []string{"ScaleChanged price (decimal(12,2) -> decimal(12,4)) dangerous"},
+		},
+		"a decimal in bytes to one in a fixed": {
+			before:  `{"name":"price","type":` + money("2") + `}`,
+			after:   `{"name":"price","type":{"type":"fixed","name":"Money","size":8,"logicalType":"decimal","precision":12,"scale":2}}`,
+			want:    []string{"TypeChanged price (decimal(12,2) -> decimal(12,2)) dangerous"},
+			refused: true,
+		},
+		"an enum that gained values, with a default": {
+			before:    status(`"UNKNOWN","NEW"`, `,"default":"UNKNOWN"`),
+			after:     status(`"UNKNOWN","NEW","SHIPPED","LOST"`, `,"default":"UNKNOWN"`),
+			want:      []string{"ValuesChanged Status (shop.Status -> shop.Status) caution"},
+			described: "enum Status gained the values SHIPPED and LOST. Consumers still on the previous schema read enum Status's new values as its default, UNKNOWN.",
+		},
+		"an enum that lost a value and gained one, with a default": {
+			before:    status(`"UNKNOWN","NEW"`, `,"default":"UNKNOWN"`),
+			after:     status(`"UNKNOWN","OPEN"`, `,"default":"UNKNOWN"`),
+			want:      []string{"ValuesChanged Status (shop.Status -> shop.Status) caution"},
+			described: "enum Status gained the value OPEN and lost the value NEW. Consumers still on the previous schema read enum Status's new values as its default, UNKNOWN. Consumers on the new schema read the values enum Status lost as its default, UNKNOWN, in older messages.",
+		},
+		"an enum that gained a value, and lost one, without a default": {
+			before:    status(`"NEW"`, ""),
+			after:     status(`"OPEN"`, ""),
+			want:      []string{"ValuesChanged Status (shop.Status -> shop.Status) caution"},
+			described: "enum Status gained the value OPEN and lost the value NEW. Consumers still on the previous schema fail on the first new value of enum Status. Consumers on the new schema fail on an older message with a value enum Status lost.",
+			refused:   true,
+		},
+		"an enum whose values changed places, which Avro reads by name": {
+			before: status(`"NEW","OPEN"`, ""),
+			after:  status(`"OPEN","NEW"`, ""),
+		},
+		"an enum that gained more values than a message names": {
+			before:    status(`"A"`, `,"default":"A"`),
+			after:     status(`"A","B","C","D","E","F","G","H"`, `,"default":"A"`),
+			want:      []string{"ValuesChanged Status (shop.Status -> shop.Status) caution"},
+			described: "enum Status gained the values B, C, D, E, and 3 more. Consumers still on the previous schema read enum Status's new values as its default, A.",
+		},
+		"a union of two types that share a name but for their namespace": {
+			before: parties("", ""),
+			after:  parties(`,"doc":"who pays"`, ""),
+		},
+		"a field added inside one of two types that share a name": {
+			before:    parties("", ""),
+			after:     parties("", `,{"name":"country","type":["null","string"],"default":null}`),
+			want:      []string{"ColumnAdded Party.country ( -> string or null) safe"},
+			described: "field Party.country was added. Consumers on either schema read every message.",
+		},
+		"a union whose type moved to another namespace": {
+			before: `{"name":"by","type":["null",{"type":"record","name":"Party","namespace":"v1","fields":[{"name":"paid","type":` + money("2") + `}]},"string"]}`,
+			after:  `{"name":"by","type":["null",{"type":"record","name":"Party","namespace":"v2","fields":[{"name":"paid","type":` + money("4") + `}]},"string"]}`,
+			want: []string{
+				"TypeChanged by (union of null, v1.Party, string -> union of null, v2.Party, string) safe",
+				"ScaleChanged Party.paid (decimal(12,2) -> decimal(12,4)) dangerous",
+			},
+		},
+		"a union whose types changed places, which Avro reads by type": {
+			before:    `{"name":"a","type":["null","string","int"]}`,
+			after:     `{"name":"a","type":["null","int","string"]}`,
+			want:      []string{"TypeChanged a (union of null, string, int -> union of null, int, string) safe"},
+			described: "field a went from union of null, string, int to union of null, int, string. Consumers on either schema read every message.",
+		},
+		"a plain number that became a time the Avro library doesn't know": {
+			before: `{"name":"at","type":"long"}`,
+			after:  `{"name":"at","type":{"type":"long","logicalType":"timestamp-nanos"}}`,
+			want:   []string{"TypeChanged at (long -> timestamp-nanos) dangerous"},
+		},
+		"only docs and order": {
+			before: `{"name":"a","type":"string"},{"name":"b","type":"string"}`,
+			after:  `{"name":"b","type":"string","doc":"the b"},{"name":"a","type":"string"}`,
+		},
+		"bytes to string, which Avro reads as either": {
+			before:    `{"name":"a","type":"bytes"}`,
+			after:     `{"name":"a","type":"string"}`,
+			want:      []string{"TypeChanged a (bytes -> string) dangerous"},
+			described: "field a went from bytes to string. Consumers still on the previous schema read field a's new values as bytes, without an error. Consumers on the new schema read field a's older values as string, without an error.",
+		},
+		"a name longer than a message shows": {
+			before:    `{"name":"id","type":"int"}`,
+			after:     `{"name":"id","type":"int"},{"name":"` + long + `","type":"int","default":0}`,
+			want:      []string{"ColumnAdded " + long + " ( -> int) safe"},
+			described: "field " + long[:97] + "... was added. Consumers on either schema read every message.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := Compare(parse(t, valueOf(tc.before)), parse(t, valueOf(tc.after)))
+			if got := summaries(r); !slices.Equal(got, tc.want) {
+				t.Errorf("changes = %q, want %q", got, tc.want)
+			}
+			if passes := r.Backward && r.Forward; passes == tc.refused {
+				t.Errorf("the registry's rules pass it: %v, want %v", passes, !tc.refused)
+			}
+			if tc.described != "" {
+				if got := Describe(r, Fields); got != tc.described {
+					t.Errorf("Describe = %q\nwant       %q", got, tc.described)
+				}
 			}
 		})
 	}
@@ -368,11 +589,11 @@ func TestDescribe(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if got := Describe(Compare(parse(t, string(before.Value)), parse(t, string(after.Value)))); got != w {
+		if got := Describe(Compare(parse(t, string(before.Value)), parse(t, string(after.Value))), Columns); got != w {
 			t.Errorf("%s: Describe = %q, want %q", after.Name, got, w)
 		}
 	}
-	key := Describe(CompareKey(parse(t, string(steps[len(steps)-2].Key)), parse(t, string(steps[len(steps)-1].Key))))
+	key := Describe(CompareKey(parse(t, string(steps[len(steps)-2].Key)), parse(t, string(steps[len(steps)-1].Key))), Columns)
 	if want := "column code joined the key. Each row's changes now go under a new key: consumers that follow rows by key see a row under both keys, and a compacted topic keeps both. Consumers on the new schema fail on older messages, as when they read the topic from the start."; key != want {
 		t.Errorf("Describe of the key's change = %q, want %q", key, want)
 	}
@@ -421,7 +642,7 @@ func TestDescribeOtherChanges(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := Describe(Compare(parse(t, tc.before), parse(t, tc.after))); got != tc.want {
+			if got := Describe(Compare(parse(t, tc.before), parse(t, tc.after)), Columns); got != tc.want {
 				t.Errorf("Describe = %q\nwant       %q", got, tc.want)
 			}
 		})

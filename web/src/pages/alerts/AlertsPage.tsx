@@ -51,7 +51,7 @@ function Alerts({ admin }: { admin: boolean }) {
     <Page
       crumbs={crumbs}
       title="Alerts"
-      description="Changeport watches how your applications use your cluster: consumer groups that fall behind or stop, clients that are throttled, and requests that fail; and your Postgres sources, which may fall behind or hold back history in your database."
+      description="Changeport watches how your applications use your cluster: consumer groups that fall behind or stop, clients that are throttled, and requests that fail; your sources, which may fall behind, hold back history in your database, or change in a way that breaks consumers; and your Snowflake destinations, whose tables may fall behind or stop."
     >
       <ActiveCard />
       {settings.isPending && <p className="text-sm text-muted-foreground">Loading settings</p>}
@@ -106,7 +106,7 @@ interface ThresholdValue {
 /** One alert of the form, with its threshold, or only on or off. */
 interface Threshold {
   key: keyof AlertThresholds;
-  /** What the alert is about: the customer's applications, Postgres sources or Snowflake destinations. */
+  /** What the alert is about: the customer's applications, sources or Snowflake destinations. */
   group: "applications" | "sources" | "destinations";
   title: string;
   description: string;
@@ -222,9 +222,9 @@ const thresholds: Threshold[] = [
   {
     key: "sourceSchemaChange",
     group: "sources",
-    title: "A table's change can break consumers",
+    title: "A schema change can break consumers",
     description:
-      "When a source's tables change in a way that makes their topics' consumers fail or read wrong values, until an admin acknowledges the changes.",
+      "When a Postgres source's table, or the schema of a topic custom sources write, changes in a way that makes its consumers fail or read wrong values, until an admin acknowledges the change.",
   },
   {
     key: "destinationBehind",
@@ -255,7 +255,7 @@ const thresholds: Threshold[] = [
 
 const groups = [
   { key: "applications", title: "Your applications" },
-  { key: "sources", title: "Postgres sources" },
+  { key: "sources", title: "Sources" },
   { key: "destinations", title: "Snowflake destinations" },
 ] as const;
 

@@ -1,7 +1,6 @@
-import { clerk } from "@clerk/testing/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { readFixtures, type UserFixture } from "./fixtures";
-import { connect, expectNoSidewaysScroll, kafka, openEnvironment } from "./helpers";
+import { connect, expectNoSidewaysScroll, kafka, openEnvironment, signInAs } from "./helpers";
 
 // The welcome page (docs/console.md): from a topic to the customer's own
 // first message, which shows as it arrives, then the consumer group that
@@ -16,8 +15,7 @@ test.beforeAll(() => {
 
 /** Signs user in and opens the welcome page. */
 async function openWelcome(page: Page, user: UserFixture) {
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: user.email });
+  await signInAs(page, user.email);
   await page.goto("/welcome");
   await expect(page.getByRole("heading", { name: "Welcome to Changeport" })).toBeVisible({
     timeout: 20_000,

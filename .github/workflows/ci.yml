@@ -362,7 +362,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.console == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -437,7 +437,10 @@ jobs:
       # The destinations' tests land a source in the Snowflake test account,
       # for the changes that need them, as its credits are capped, and skip
       # without it.
+      # Its own timeout fails the step, so that the diagnostics are still
+      # kept: the job's cancels every step after it.
       - if: steps.clerk.outputs.available == 'true'
+        timeout-minutes: 45
         run: just ui-e2e --shard=${{ matrix.shard }}
         env:
           SNOWFLAKE_ACCOUNT: ${{ needs.changes.outputs.console_destinations == 'true' && vars.SNOWFLAKE_ACCOUNT || '' }}

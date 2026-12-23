@@ -18,13 +18,30 @@ export interface SignedIn {
   close(): Promise<void>;
 }
 
+/**
+ * Signs in on the console's home as the user with this email address. Clerk's
+ * script doesn't recover when its first request fails, as during an outage of
+ * a moment (a 502), and clerk.signIn would then wait for it for good, so the
+ * page loads again until the script is ready.
+ */
+export async function signInAs(page: Page, emailAddress: string): Promise<void> {
+  await expect(async () => {
+    await page.goto("/");
+    await page.waitForFunction(
+      () => (globalThis as unknown as { Clerk?: { loaded: boolean } }).Clerk?.loaded,
+      undefined,
+      { timeout: 20_000 },
+    );
+  }).toPass({ timeout: 3 * 60_000 });
+  await clerk.signIn({ page, emailAddress });
+}
+
 /** Signs user in, in a browser context of their own, which stays open. */
 export async function signedIn(browser: Browser, user: UserFixture): Promise<SignedIn> {
   const context = await browser.newContext();
   const page = await context.newPage();
   await skipWelcome(page);
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: user.email });
+  await signInAs(page, user.email);
   await page.goto("/");
   // The app has loaded the session once it shows the signed-in sidebar.
   await expect(page.getByRole("button", { name: "Workspace menu" })).toBeVisible();
@@ -103,8 +120,7 @@ export const snowflakeAvailable = [
 /** Signs user in and opens the overview of their ready cluster. */
 export async function openOverview(page: Page, user: UserFixture): Promise<void> {
   await skipWelcome(page);
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: user.email });
+  await signInAs(page, user.email);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Health", exact: true })).toBeVisible({
     timeout: 20_000,

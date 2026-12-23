@@ -94,9 +94,9 @@ type PostgresSourceReconciler struct {
 	// once per signal.
 	mu        sync.Mutex
 	signalled map[string]time.Time
-	// schemasChecked is when each source's schemas were last read, by
-	// UID, every SlotInterval, whether or not its slot can be read.
-	schemasChecked map[string]time.Time
+	// schemaLooks is when each source's schemas were last read, every
+	// SlotInterval, whether or not its slot can be read.
+	schemaLooks looks
 }
 
 // signalMemory is how long the controller remembers a snapshot it asked for.
@@ -167,32 +167,37 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		r.readSlot(ctx, &source, names, status)
 	}
 	var schemaChanges []events.Event
-	schemasDue := r.Registry != nil && r.schemasDue(&source)
+	schemasDue := r.Registry != nil && r.schemaLooks.due(source.UID, r.now(), r.SlotInterval)
 	if schemasDue {
 		schemaChanges = r.checkSchemas(ctx, &source, status)
 	}
 	if err := r.listCatalog(ctx, &source, names, status); err != nil {
 		return ctrl.Result{}, err
 	}
-	acknowledged := takeAcknowledgements(ctx, &source, status)
+	acknowledged := takeAcknowledgements(ctx, &source, func(a v1alpha1.SchemaChangeAcknowledgement) {
+		for i := range status.Tables {
+			status.Tables[i].Acknowledge(a)
+		}
+	})
 	setSourceCondition(status, source.Generation, ready)
 	recordPhase(&source, status.Phase)
 	if err := r.updateStatus(ctx, &source, status); err != nil {
 		return ctrl.Result{}, err
 	}
-	if acknowledged {
-		if err := r.forgetAcknowledgements(ctx, &source); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	// Only once the status holds their versions, so that none is lost
-	// for good and the next look finds no other.
+	// for good and the next look finds no other; and before anything else
+	// can fail, as the status has moved past them.
 	if schemasDue {
-		r.schemasRead(&source)
+		r.schemaLooks.done(source.UID, r.now(), r.SlotInterval)
 	}
 	recordSchemaChanges(&source, status.Tables)
 	if r.Events != nil && len(schemaChanges) > 0 {
 		r.Events.Record(schemaChanges...)
+	}
+	if acknowledged {
+		if err := forgetAcknowledgements(ctx, r.Client, &source); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	return ctrl.Result{RequeueAfter: requeue}, nil
 }

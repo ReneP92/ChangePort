@@ -1,7 +1,6 @@
-import { clerk } from "@clerk/testing/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { clerkClient, kubectl, readFixtures, testEmail } from "./fixtures";
-import { expectFits, expectNoSidewaysScroll } from "./helpers";
+import { expectFits, expectNoSidewaysScroll, signInAs } from "./helpers";
 
 // The operator console, signed in as this run's staff member. The customer
 // it provisions is named like the run's organizations, so that the teardown
@@ -14,8 +13,7 @@ test.beforeAll(() => {
 
 /** Signs the run's staff member in and opens the operator console. */
 async function openOperatorConsole(page: Page): Promise<void> {
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: fixtures.users.staff.email });
+  await signInAs(page, fixtures.users.staff.email);
   await page.goto("/operator");
   await expect(page.getByRole("heading", { name: "Customers" })).toBeVisible({ timeout: 20_000 });
 }
@@ -168,8 +166,7 @@ test("an operator provisions a customer, watches it get ready, and deprovisions 
     });
     const context = await browser.newContext();
     const memberPage = await context.newPage();
-    await memberPage.goto("/");
-    await clerk.signIn({ page: memberPage, emailAddress: testEmail(fixtures.run, "kept") });
+    await signInAs(memberPage, testEmail(fixtures.run, "kept"));
     await memberPage.goto("/");
     await expect(memberPage.getByRole("heading", { name: "No Kafka cluster yet" })).toBeVisible({
       timeout: 20_000,

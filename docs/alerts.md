@@ -31,11 +31,13 @@ that is down, and act on it; see [runbook.md](runbook.md).
 | `PostgresSourceRetainedWALHigh` | A source's slot keeps more WAL than the threshold in a database without `max_slot_wal_keep_size`, for 30 minutes | 20 GB |
 | `PostgresSourceSlotFilling` | A source's slot keeps more than the threshold's share of what the database's `max_slot_wal_keep_size` allows, for 10 minutes | 50% |
 | `PostgresSourceSchemaChangeBreaking` | Tables of a Postgres source changed in a way that breaks consumers of their topics, until an admin acknowledges the changes; only on or off | On |
+| `CustomSourceSchemaChangeBreaking` | The schema of a topic custom sources write changed in a way the registry allows and that still breaks its consumers, until an admin acknowledges it; one per topic, and on or off with the alert above | On |
 | `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, for 5 minutes | 30 minutes |
 | `SnowflakeTableStopped` | Tables of a destination are stopped, for 5 minutes; only on or off | On |
 
 Each alert can be turned off. The errors threshold is shared by the two
-error alerts. Settings take effect within two minutes: the provisioner
+error alerts, and the schema change alert's switch by the Postgres and
+custom sources' alerts. Settings take effect within two minutes: the provisioner
 exports them within seconds, VictoriaMetrics scrapes it every 30 seconds
 and answers queries 30 seconds behind, and vmalert evaluates the rules
 every 30 seconds. The Postgres sources' rules are in
@@ -103,8 +105,8 @@ For operators:
   (`v1alpha1.DefaultAlertSettings`, which the CRD's defaults match). The
   provisioner exports each customer's thresholds as
   `changeport_alert_threshold{tenant, alert}`, and the rules in
-  `deploy/base/alerting/rules/customers.yaml`, `postgres-sources.yaml` and
-  `snowflake-destinations.yaml` compare with them, so one set of rules serves
+  `deploy/base/alerting/rules/customers.yaml`, `postgres-sources.yaml`,
+  `custom-sources.yaml` and `snowflake-destinations.yaml` compare with them, so one set of rules serves
   every customer. An alert that is off has no threshold, and one only on or
   off has 1.
 - **Receivers:** the console writes each receiver's secret once into a

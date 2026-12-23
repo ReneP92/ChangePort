@@ -193,8 +193,9 @@ namespace, created by the console:
   customer's sources are made, `WaitingForUser`, `RotatingPassword`,
   `TopicRefused`, `Unreachable`, `Deleting`), `user` (the Kafka user's name),
   `passwordRotation` and `passwordRotatedAt`, and the topics that joined,
-  each with `joinedAt`. Per topic schema versions and changes come with the
-  warnings (CHA-114).
+  each with `joinedAt`. What became of each topic's schemas is
+  in a `TopicSchemas` of its own ([Schema-change
+  warnings](#schema-change-warnings)).
 - **Finalizer** `changeport.io/custom-source`, held until the source's
   KafkaUser is gone, and with it its rights. Its registry rights go with
   the gateway's user list (CHA-107).
@@ -435,7 +436,8 @@ never held to the rules, so:
   record, and a delete as a null value.
 - **Topics:** each topic with its schema version, rate, records per second,
   errors and the clients writing it (from telemetry, when they report it).
-- **Schema changes:** the notices from CHA-103, per topic.
+- **Schema changes:** the notices from CHA-103, under their topic, on the
+  page of each source that writes it; acknowledging one does so for all.
 - **Manage:** change topics, delete (typed name). Deleting removes the user
   at once, so its programs stop being able to write; the topics and their
   schemas stay.
@@ -627,14 +629,46 @@ the sink can't follow stops the table, asking for a resync, as today.
 
 ### Schema-change warnings
 
-The classifier (`internal/cdc/schemachange`) works on any Avro record and is
-reused as is. The custom source controller watches its topics' subjects
-and compares each new version with the one before, reading the value record
-itself rather than Debezium's referenced row record. Warnings, the
-acknowledgement, the metric and the alert follow CHA-103, labelled with the
-source's kind. A topic several sources write warns once, not once per
-source: where its history lives (a source's status, or a resource per
-topic) is left to the builder.
+The registry's rules let some changes through that still hurt consumers: a
+decimal's scale, a rename (one field dropped and one of the same type added
+in one version, each with a default), a timestamp's precision. They warn as
+a Postgres table's do ([cdc.md](cdc.md#schema-changes), CHA-103), with these
+differences (CHA-114):
+
+- **The history is the topic's, not a source's.** A `TopicSchemas` in the
+  customer's namespace, one per topic that custom sources write, keeps the
+  versions last classified and the changes that can hurt, in its status. So
+  a topic that several sources write warns once, shows on each source's
+  page, and is acknowledged once for all of them. Its name is a hash of the
+  topic's, as topics' names may hold what Kubernetes names may not.
+- **Life:** the custom source controller makes it as the topic joins its
+  first source, and again should it go while a source writes the topic. Its
+  own controller (`internal/controller/topicschemas.go`) deletes it once no
+  source, but those being deleted, names the topic. The versions there at
+  its first look are its baseline.
+- **Detection:** its controller reads the topic's `-value` and `-key`
+  versions once a minute, with the code the Postgres source controller uses
+  (`internal/controller/schemachanges.go`), and compares the registered
+  records themselves, where Debezium's envelope refers to a row record. A
+  value or key that is no record is skipped.
+- **Classifier:** the same (`internal/cdc/schemachange`), which also looks
+  into records inside the value, in arrays, maps and unions too, naming
+  their fields after the record (`Address.zip`), and knows what Debezium
+  never writes: fields renamed by an alias, defaults on both sides of a
+  rename, enums' values and defaults, and decimals in a `fixed`.
+- **Acknowledging:** the same endpoint, naming the topic instead of a table;
+  the console leaves the acknowledgements in the same annotation, on the
+  `TopicSchemas`.
+- **Metric and alert:** the same metric, with `kind="custom"` and the topic
+  ([metrics-labels.md](metrics-labels.md)). `CustomSourceSchemaChangeBreaking`
+  fires per topic, and the customer's one switch, `sourceSchemaChange`, turns
+  it and the Postgres sources' alert off.
+
+`hack/custom-schema-test.sh` (`just custom-schema-test`), in the `alerts`
+suite, proves it on kind: two sources write a topic whose decimal changes
+scale and whose field is renamed, through the registry gateway; each warns
+once and alerts until acknowledged once, a provisioner restart repeats
+nothing, and the history goes with the last source.
 
 ### Deleting
 

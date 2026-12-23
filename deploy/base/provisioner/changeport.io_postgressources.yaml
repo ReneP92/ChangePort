@@ -466,11 +466,11 @@ spec:
                       type: string
                     schemaChanges:
                       description: |-
-                        SchemaChanges are the table's latest schema changes that can hurt its
-                        topic's consumers, oldest first.
+                        SchemaChanges are the topic's latest schema changes that can hurt its
+                        consumers, oldest first.
                       items:
                         description: |-
-                          SchemaChange is a version of a table's schema that can hurt its topic's
+                          SchemaChange is a version of a topic's schema that can hurt its
                           consumers.
                         properties:
                           acknowledgedAt:
@@ -485,18 +485,21 @@ spec:
                             maxLength: 63
                             type: string
                           at:
-                            description: At is when the source controller found it.
+                            description: At is when the controller found it.
                             format: date-time
                             type: string
                           columns:
-                            description: Columns are its changes, column by column,
-                              the first 20.
+                            description: |-
+                              Columns are its changes, column by column, or for a custom source's
+                              topic field by field, the first 20.
                             items:
-                              description: ColumnChange is one column's change in
-                                a SchemaChange.
+                              description: ColumnChange is one column's, or field's,
+                                change in a SchemaChange.
                               properties:
                                 column:
-                                  description: Column is the column's name.
+                                  description: |-
+                                    Column is its name. A field of a record inside the value is named
+                                    after its record, as Address.zip, and ValuesChanged names the enum.
                                   type: string
                                 from:
                                   description: |-
@@ -515,10 +518,12 @@ spec:
                                   - PrecisionChanged
                                   - ScaleChanged
                                   - DefaultChanged
+                                  - ValuesChanged
                                   type: string
                                 newColumn:
-                                  description: NewColumn is its probable new name,
-                                    for ColumnRenamed.
+                                  description: |-
+                                    NewColumn is its new name, for ColumnRenamed, probable unless the
+                                    schema names the old one as its alias.
                                   type: string
                                 severity:
                                   description: Severity is how much it can hurt consumers.
@@ -540,11 +545,11 @@ spec:
                           message:
                             description: |-
                               Message says what changed and what that does to consumers, without
-                              naming the table, which the timeline's event of it does.
+                              naming the table or topic, which the timeline's event of it does.
                             type: string
                           part:
-                            description: Part is Value, for the table's columns, or
-                              Key.
+                            description: Part is Value, for a table's columns or a
+                              value's fields, or Key.
                             enum:
                             - Value
                             - Key
@@ -572,8 +577,8 @@ spec:
                       type: array
                     schemaVersions:
                       description: |-
-                        SchemaVersions are the versions of the table's topic's schemas the
-                        source controller last classified (docs/cdc.md, Schema changes).
+                        SchemaVersions are the versions of the topic's schemas last
+                        classified (docs/cdc.md, Schema changes).
                       properties:
                         key:
                           type: integer

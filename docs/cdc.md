@@ -491,7 +491,8 @@ than blocking them (CHA-103).
 - **Compatibility stays `NONE`:** a rule in the registry would make
   Debezium's registration fail and stop the whole source.
 - **Classifier:** `internal/cdc/schemachange` compares two versions of a row
-  record, or of a key, column by column. It checks both directions with
+  record, or of a key, column by column, for custom sources' topics too
+  ([custom-sources.md](custom-sources.md#schema-change-warnings)). It checks both directions with
   Avro's rules, as the registry does, then adds the changes those rules miss.
 
   | Severity | Changes |
@@ -548,8 +549,8 @@ than blocking them (CHA-103).
   - **A subject made anew**, as with its topic, starts its versions again,
     so the table's kept changes of that part go: they concern a topic that
     is gone, and would share versions with the new one's.
-  - **Alert:** `changeport_source_schema_changes_unacknowledged` counts the
-    unacknowledged kept changes of each table in the source's spec by severity
+  - **Alert:** `changeport_source_schema_changes_unacknowledged`, with
+    `kind="postgres"`, counts the unacknowledged kept changes of each table in the source's spec by severity
     ([metrics-labels.md](metrics-labels.md)), none once the source is being
     deleted, and `PostgresSourceSchemaChangeBreaking`, a customer alert,
     fires for a source with tables that keep a breaking or dangerous one,
@@ -805,7 +806,7 @@ in the audit log.
 | `PUT sources/{source}/password` | Uses a new password, once it logs in |
 | `POST sources/{source}/slot-dropped` | Records that the customer dropped a deleted source's slot themselves, when Changeport cannot reach the database |
 | `POST`, `GET sources/{source}/catalog` | Asks the source controller for the tables of an existing source's database, for adding tables, then reads them |
-| `POST sources/{source}/schema-changes/acknowledge` | Acknowledges the changes of a table's schema an admin saw, which then no longer alert |
+| `POST sources/{source}/schema-changes/acknowledge` | Acknowledges the changes of the schema of a table, or of a custom source's topic, that an admin saw, which then no longer alert |
 
 - **Passwords:** the console keeps no password. It returns a generated
   password once, writes a password the admin enters straight into its

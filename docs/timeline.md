@@ -21,6 +21,7 @@ restarts, which affect everything, show everywhere.
 | The brokers started or stopped throttling a client | vmalert, Alertmanager and the provisioner | Within a minute or two, stamped with when it started and stopped |
 | A Snowflake destination's table started landing, stopped, with why, or catches up again, a resync replaced its rows, or the destination was paused or resumed ([snowflake.md](snowflake.md)) | The provisioner | Within seconds of the sink's report; a resync stamped with when it finished |
 | A Postgres source table's columns or key changed, with what that does to the topic's consumers ([cdc.md](cdc.md#schema-changes)) | The provisioner | Within about a minute of the first row change after the `ALTER TABLE`, as Debezium registers the new schema only then |
+| The schema of a topic custom sources write changed, with what that does to its consumers ([custom-sources.md](custom-sources.md#schema-change-warnings)) | The provisioner | Within about a minute of a program registering it |
 | A hanging transaction on a topic Kafka Connect writes, which the platform ended ([cdc.md](cdc.md#hanging-transactions)) | The provisioner | At once, about 2 minutes after the transaction hung |
 
 Changes are found by comparing the cluster from one look to the next, so a
