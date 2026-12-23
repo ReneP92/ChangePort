@@ -1,7 +1,7 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
+import { setupClerkTestingToken } from "@clerk/testing/playwright";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { readFixtures, skipWelcome, type UserFixture } from "./fixtures";
-import { openWorkspaceMenu, sessionToken } from "./helpers";
+import { openWorkspaceMenu, sessionToken, signInAs } from "./helpers";
 
 // Signed in as this run's test users (clerk.setup.ts), against the console on
 // kind with a real Clerk development instance. Customers are looked for by
@@ -20,8 +20,7 @@ test.beforeAll(() => {
 /** Signs in as user through a Clerk sign-in ticket, and opens the console. */
 async function signIn(page: Page, user: UserFixture): Promise<void> {
   await skipWelcome(page);
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: user.email });
+  await signInAs(page, user.email);
   await page.goto("/");
 }
 

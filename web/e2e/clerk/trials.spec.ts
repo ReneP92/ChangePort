@@ -1,8 +1,8 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
+import { setupClerkTestingToken } from "@clerk/testing/playwright";
 import { isClerkAPIResponseError } from "@clerk/backend/errors";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { clerkClient, kubectl, readFixtures, testEmail } from "./fixtures";
-import { expectNoSidewaysScroll } from "./helpers";
+import { expectNoSidewaysScroll, signInAs } from "./helpers";
 
 // Trial requests (docs/console.md): a visitor signs up and requests a trial,
 // and an operator approves it, which takes the visitor to their new cluster,
@@ -78,8 +78,7 @@ async function requestTrial(page: Page, company: string): Promise<void> {
 async function openRequest(browser: Browser, company: string) {
   const context = await browser.newContext();
   const page = await context.newPage();
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: fixtures.users.staff.email });
+  await signInAs(page, fixtures.users.staff.email);
   await page.goto("/operator");
   await page
     .getByRole("navigation", { name: "Operator console" })
@@ -205,8 +204,7 @@ test("a declined visitor sees the reason", async ({ page, browser }) => {
     skipPasswordRequirement: true,
   });
   visitors.push(visitor.id);
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: email });
+  await signInAs(page, email);
   // A visitor without an organization finds the trial from home.
   await page.goto("/");
   await page.getByRole("link", { name: "Request a trial" }).click();

@@ -1,7 +1,6 @@
-import { clerk } from "@clerk/testing/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { readFixtures } from "./fixtures";
-import { openOverview } from "./helpers";
+import { openOverview, signInAs } from "./helpers";
 
 // The sidebar's help menu and the keyboard shortcuts (docs/console.md), as
 // Linear has them: G then a page's key goes there, and Mod+/ lists them.
@@ -73,8 +72,7 @@ async function goTo(page: Page, key: string, url: RegExp) {
 }
 
 test("operators get the operator console's shortcuts, and no guide", async ({ page }) => {
-  await page.goto("/");
-  await clerk.signIn({ page, emailAddress: fixtures.users.staff.email });
+  await signInAs(page, fixtures.users.staff.email);
   await page.goto("/operator");
   await expect(page.getByRole("heading", { name: "Customers", level: 1 })).toBeVisible({
     timeout: 20_000,
