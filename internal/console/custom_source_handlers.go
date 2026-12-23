@@ -56,7 +56,7 @@ func (s *Server) createCustomSource(ctx context.Context, caller *customerContext
 		return createSourceAnswer(invalidSource("name", fmt.Sprintf("A source named %s exists.", body.Name)))
 	}
 	s.audit(ctx, caller.principal, caller.id(), "source created", "source", source.Name, "kind", api.SourceKindCustom, "topics", source.Spec.Topics)
-	return api.CreateSource201JSONResponse(customSourceOf(toAPICustomSource(source, ptr.To(false)))), nil
+	return api.CreateSource201JSONResponse(customSourceOf(toAPICustomSource(source, nil, ptr.To(false)))), nil
 }
 
 // changeCustomSource changes a custom source's topics, once those it adds
@@ -76,13 +76,17 @@ func (s *Server) changeCustomSource(ctx context.Context, caller *customerContext
 		return changeSourceAnswer(*p)
 	}
 	source.Spec.Topics = *body.Topics
+	histories, err := s.topicSchemas(ctx, caller.id(), []v1alpha1.CustomSource{*source})
+	if err != nil {
+		return nil, err
+	}
 	if err := s.customSources.Update(ctx, source); errors.Is(err, ErrSourceChanged) {
 		return changeSourceAnswer(problem(http.StatusConflict, "The source changed meanwhile", "Look at it again, and change it then."))
 	} else if err != nil {
 		return nil, err
 	}
 	s.audit(ctx, caller.principal, caller.id(), "source changed", "source", source.Name, "kind", api.SourceKindCustom, "topics", source.Spec.Topics)
-	return api.ChangeSource200JSONResponse(customSourceOf(s.customSourceView(ctx, caller, source))), nil
+	return api.ChangeSource200JSONResponse(customSourceOf(s.customSourceView(ctx, caller, source, histories))), nil
 }
 
 // customTopicsProblem checks the topics of a custom source, which writes
@@ -256,7 +260,7 @@ func (s *Server) RotateSourcePassword(ctx context.Context, request api.RotateSou
 		return nil, err
 	}
 	s.audit(ctx, caller.principal, caller.id(), "source password rotated", "source", source.Name, "kind", api.SourceKindCustom)
-	return api.RotateSourcePassword200JSONResponse(customSourceOf(toAPICustomSource(source, ptr.To(false)))), nil
+	return api.RotateSourcePassword200JSONResponse(customSourceOf(toAPICustomSource(source, nil, ptr.To(false)))), nil
 }
 
 const userNotMadeYet = "Its user's password is not made yet. Try again in a minute."
@@ -287,8 +291,10 @@ func rotatingPassword(source *v1alpha1.CustomSource) bool {
 }
 
 // customSourceView describes a custom source for the API, with whether its
-// credentials are ready to download and whether it writes.
-func (s *Server) customSourceView(ctx context.Context, caller *customerContext, source *v1alpha1.CustomSource) api.CustomSource {
+// credentials are ready to download, whether it writes and what changed in
+// its topics' schemas, by histories. It can't fail, so that a request that
+// saved a change never answers with an error.
+func (s *Server) customSourceView(ctx context.Context, caller *customerContext, source *v1alpha1.CustomSource, histories map[string]v1alpha1.TopicSchemas) api.CustomSource {
 	user := provisioning.CustomSourceUser(source.Name)
 	ready := source.DeletionTimestamp == nil && credentialsPending(source) == ""
 	if ready {
@@ -298,16 +304,17 @@ func (s *Server) customSourceView(ctx context.Context, caller *customerContext, 
 		}
 		ready = err == nil
 	}
-	out := toAPICustomSource(source, &ready)
+	out := toAPICustomSource(source, histories, &ready)
 	if a, ok := s.customSourcesActivity(ctx, caller.id(), []v1alpha1.CustomSource{*source}, user, time.Now())[source.Name]; ok {
 		out.Activity = &a
 	}
 	return out
 }
 
-// toAPICustomSource describes a custom source for the API; credentialsReady
-// is left out when unknown.
-func toAPICustomSource(source *v1alpha1.CustomSource, credentialsReady *bool) api.CustomSource {
+// toAPICustomSource describes a custom source for the API, with its topics'
+// histories by topic, nil when not read; credentialsReady is left out when
+// unknown.
+func toAPICustomSource(source *v1alpha1.CustomSource, histories map[string]v1alpha1.TopicSchemas, credentialsReady *bool) api.CustomSource {
 	out := api.CustomSource{
 		Kind: api.CustomSourceKindCustom, Name: source.Name, Id: source.Spec.ID, User: provisioning.CustomSourceUser(source.Name),
 		Phase: cmp.Or(source.Status.Phase, v1alpha1.CustomSourcePending), Reason: v1alpha1.CustomSourcePending,
@@ -330,6 +337,9 @@ func toAPICustomSource(source *v1alpha1.CustomSource, credentialsReady *bool) ap
 		if i := slices.IndexFunc(source.Status.Topics, func(t v1alpha1.CustomSourceTopic) bool { return t.Name == name }); i >= 0 {
 			topic.Joined = true
 			topic.HeldData = slices.ContainsFunc(source.Status.Topics[i].JoinedAt, func(p v1alpha1.PartitionOffset) bool { return p.Offset > 0 })
+		}
+		if histories != nil {
+			topic.SchemaChanges = ptr.To(topicChangeNotices(histories[name]))
 		}
 		out.Topics = append(out.Topics, topic)
 	}

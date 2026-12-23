@@ -126,7 +126,7 @@ func CompareUpgrade(before, after Schemas) ([]string, error) {
 			// Debezium's row before a change, which is the same record.
 			apart = append(apart, "before")
 		}
-		add(compare(old, new), r.name, subject, apart)
+		add(compare(old, new, false), r.name, subject, apart)
 		notes = append(notes, allowedChanges(old, new, subject)...)
 	}
 	add(CompareKey(before.Key, after.Key), "every message's key", func(column string) string {

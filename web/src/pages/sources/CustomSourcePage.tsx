@@ -58,6 +58,7 @@ import { Address } from "@/pages/overview/ConnectionCard";
 import { CreateTopicDialog } from "@/pages/overview/CreateTopicDialog";
 import { wideDialog } from "@/pages/sources/AddTablesDialog";
 import { DeleteSourceDialog } from "@/pages/sources/DeleteSourceDialog";
+import { SchemaChanges } from "@/pages/sources/SchemaChanges";
 import { SourceDestinationsCard } from "@/pages/sources/SourceDestinationsCard";
 import { detailsGrid } from "@/pages/sources/layout";
 import { TopicPicker } from "@/pages/sources/TopicPicker";
@@ -145,6 +146,7 @@ export function CustomSourceView({
         source={source}
         detail={activity.data}
         detailError={activity.isError ? errorText(activity.error) : undefined}
+        admin={admin}
       />
       <SourceDestinationsCard source={source} admin={admin} />
       {!deleting && (
@@ -357,17 +359,19 @@ function RotatePasswordDialog({ source }: { source: CustomSource }) {
 }
 
 /**
- * The topics the source writes, each with whether it joined, what it held before, and what
- * its programs report writing to it.
+ * The topics the source writes, each with whether it joined, what it held before, what its
+ * programs report writing to it, and the changes of its schema that can hurt its consumers.
  */
 function TopicsCard({
   source,
   detail,
   detailError,
+  admin,
 }: {
   source: CustomSource;
   detail: CustomSourceActivityDetail | undefined;
   detailError: string | undefined;
+  admin: boolean;
 }) {
   const envPath = useEnvironmentPath();
   return (
@@ -386,7 +390,7 @@ function TopicsCard({
           {source.topics.map((topic) => (
             <li
               key={topic.name}
-              className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+              className="grid gap-x-4 gap-y-2 py-2.5 first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_max-content]"
             >
               <div className="flex min-w-0 flex-col gap-1">
                 <Link
@@ -408,13 +412,19 @@ function TopicsCard({
                 />
               </div>
               {topic.joined ? (
-                <Badge variant="secondary" className="self-start">
-                  Joined
-                </Badge>
+                <Badge variant="secondary">Joined</Badge>
               ) : (
-                <Badge variant="outline" className="self-start">
-                  Not joined yet
-                </Badge>
+                <Badge variant="outline">Not joined yet</Badge>
+              )}
+              {!source.deleting && (
+                <SchemaChanges
+                  source={source.name}
+                  target={{ topic: topic.name }}
+                  name={topic.name}
+                  topic={topic.name}
+                  changes={topic.schemaChanges}
+                  admin={admin}
+                />
               )}
             </li>
           ))}

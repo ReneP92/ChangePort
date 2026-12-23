@@ -1,16 +1,19 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamba/avro/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -18,7 +21,6 @@ import (
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/cdc/schemachange"
 	"github.com/ReneP92/changeport/internal/events"
-	"github.com/ReneP92/changeport/internal/provisioning"
 	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
@@ -31,45 +33,51 @@ var errNoRowRecord = errors.New("the value schema refers to no row record")
 var errUnclassifiable = errors.New("the version cannot be classified")
 
 // registryError is the registry failing to list a subject's versions, which
-// ends the look at the source's other tables too.
+// ends the look at a source's other tables too.
 type registryError struct{ err error }
 
 func (e registryError) Error() string { return e.err.Error() }
 func (e registryError) Unwrap() error { return e.err }
 
-// Bounds on the schema changes a source's status keeps: per table, per
-// change, and in all, which keeps its status within what one Kubernetes
-// object holds.
+// Bounds on the schema changes a status keeps: per topic, per change, and
+// in all, which keeps it within what one Kubernetes object holds.
 const (
 	maxSchemaChanges     = 10
 	maxColumnChanges     = 20
 	maxSchemaChangeBytes = 256 << 10
 )
 
-// defaultSchemaTimeout bounds a look at a source's schemas, which holds one
+// defaultSchemaTimeout bounds a look at a resource's schemas, which holds one
 // of the controller's workers.
 const defaultSchemaTimeout = 30 * time.Second
 
-// schemasDue reports whether a source's schemas are due to be read.
-func (r *PostgresSourceReconciler) schemasDue(source *v1alpha1.PostgresSource) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	read, ok := r.schemasChecked[string(source.UID)]
-	return !ok || r.now().Sub(read) >= r.SlotInterval
+// looks remembers when each resource's schemas were last read, by UID.
+type looks struct {
+	mu sync.Mutex
+	at map[types.UID]time.Time
 }
 
-// schemasRead remembers that a source's schemas were read, once the status
-// holds what was found, and forgets sources not read for a while.
-func (r *PostgresSourceReconciler) schemasRead(source *v1alpha1.PostgresSource) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.schemasChecked == nil {
-		r.schemasChecked = map[string]time.Time{}
+// due reports whether a resource's schemas are due to be read, every
+// interval.
+func (l *looks) due(uid types.UID, now time.Time, interval time.Duration) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at, ok := l.at[uid]
+	return !ok || now.Sub(at) >= interval
+}
+
+// done remembers that a resource's schemas were read, once its status holds
+// what was found, and forgets resources not read for a while.
+func (l *looks) done(uid types.UID, now time.Time, interval time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.at == nil {
+		l.at = map[types.UID]time.Time{}
 	}
-	r.schemasChecked[string(source.UID)] = r.now()
-	for uid, read := range r.schemasChecked {
-		if r.now().Sub(read) > 10*r.SlotInterval {
-			delete(r.schemasChecked, uid)
+	l.at[uid] = now
+	for other, at := range l.at {
+		if now.Sub(at) > 10*interval {
+			delete(l.at, other)
 		}
 	}
 }
@@ -80,22 +88,30 @@ func (r *PostgresSourceReconciler) schemasRead(source *v1alpha1.PostgresSource) 
 // each, to record once the status that holds its version is written. A table
 // the registry cannot be read for is looked at again next time.
 func (r *PostgresSourceReconciler) checkSchemas(ctx context.Context, source *v1alpha1.PostgresSource, status *v1alpha1.PostgresSourceStatus) []events.Event {
-	timeout := r.SchemaTimeout
-	if timeout == 0 {
-		timeout = defaultSchemaTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.SchemaTimeout, defaultSchemaTimeout))
 	defer cancel()
 	var found []events.Event
-	defer func() { keepWithinBudget(status) }()
+	defer func() {
+		histories := make([]*v1alpha1.SchemaHistory, len(status.Tables))
+		for i := range status.Tables {
+			histories[i] = &status.Tables[i].SchemaHistory
+		}
+		keepWithinBudget(histories...)
+	}()
 	for i := range status.Tables {
 		table := &status.Tables[i]
-		versions, err := r.checkTable(ctx, source, table)
+		name := cdc.Table{Schema: table.Schema, Name: table.Name}.String()
+		// The value is the envelope, which refers to the row record.
+		reader := newSchemaReader(r.Registry, source.Namespace)
+		versions, err := reader.check(ctx, table.Topic, &table.SchemaHistory, reader.row)
 		for _, v := range versions {
-			event := r.keep(source, table, v)
-			// A millisecond apart, the console's resolution, which orders
-			// events of the same time by ID: versions in their order.
-			event.Time = event.Time.Add(time.Duration(len(found)) * time.Millisecond)
+			described := keep(&table.SchemaHistory, v, r.now(), schemachange.Columns)
+			message := fmt.Sprintf("Table %s of source %s changed: %s", name, source.Name, described)
+			if v.part == v1alpha1.SchemaPartKey {
+				message = fmt.Sprintf("The key of table %s of source %s changed: %s", name, source.Name, described)
+			}
+			event := schemaChanged(source, table.Topic, v, after(r.now(), len(found)), message)
+			event.Table = name
 			found = append(found, event)
 		}
 		if err != nil {
@@ -108,23 +124,21 @@ func (r *PostgresSourceReconciler) checkSchemas(ctx context.Context, source *v1a
 	return found
 }
 
-// takeAcknowledgements moves the admins' acknowledgements from the source's
-// annotation into its tables' kept changes, and reports whether it holds
-// any, which forgetAcknowledgements removes once the status has them. Those
-// of changes no longer kept go; unreadable ones, which only a hand-written
-// annotation gives, are logged and go too.
-func takeAcknowledgements(ctx context.Context, source *v1alpha1.PostgresSource, status *v1alpha1.PostgresSourceStatus) bool {
-	if _, ok := source.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation]; !ok {
+// takeAcknowledgements gives take each of the admins' acknowledgements that
+// the resource's annotation holds, to move into its status, and reports
+// whether it has the annotation, which forgetAcknowledgements removes once
+// the status has them. Those of changes no longer kept go; unreadable ones,
+// which only a hand-written annotation gives, are logged and go too.
+func takeAcknowledgements(ctx context.Context, object client.Object, take func(v1alpha1.SchemaChangeAcknowledgement)) bool {
+	if _, ok := object.GetAnnotations()[v1alpha1.SchemaAcknowledgementsAnnotation]; !ok {
 		return false
 	}
-	acknowledgements, err := source.SchemaAcknowledgements()
+	acknowledgements, err := v1alpha1.SchemaAcknowledgements(object)
 	if err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "dropping the acknowledgements of schema changes", "source", source.Name)
+		ctrl.LoggerFrom(ctx).Error(err, "dropping the acknowledgements of schema changes", "name", object.GetName())
 	}
 	for _, a := range acknowledgements {
-		for i := range status.Tables {
-			status.Tables[i].Acknowledge(a)
-		}
+		take(a)
 	}
 	return true
 }
@@ -132,41 +146,45 @@ func takeAcknowledgements(ctx context.Context, source *v1alpha1.PostgresSource, 
 // forgetAcknowledgements removes the annotation of acknowledgements that
 // the status now holds, unless the console added one meanwhile, which the
 // next reconcile takes.
-func (r *PostgresSourceReconciler) forgetAcknowledgements(ctx context.Context, source *v1alpha1.PostgresSource) error {
-	patch := client.MergeFromWithOptions(source.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	delete(source.Annotations, v1alpha1.SchemaAcknowledgementsAnnotation)
-	if err := r.Client.Patch(ctx, source, patch); err != nil {
+func forgetAcknowledgements(ctx context.Context, c client.Client, object client.Object) error {
+	patch := client.MergeFromWithOptions(object.DeepCopyObject().(client.Object), client.MergeFromWithOptimisticLock{})
+	annotations := object.GetAnnotations()
+	delete(annotations, v1alpha1.SchemaAcknowledgementsAnnotation)
+	object.SetAnnotations(annotations)
+	if err := c.Patch(ctx, object, patch); err != nil {
 		return fmt.Errorf("remove the acknowledgements of schema changes: %w", err)
 	}
 	return nil
 }
 
-// keepWithinBudget drops the source's kept schema changes until they fit
-// maxSchemaChangeBytes, in the order dropsBefore gives.
-func keepWithinBudget(status *v1alpha1.PostgresSourceStatus) {
+// keepWithinBudget drops the kept schema changes of the topics of one
+// status until they fit maxSchemaChangeBytes, in the order dropsBefore
+// gives.
+func keepWithinBudget(histories ...*v1alpha1.SchemaHistory) {
 	size := 0
-	for _, table := range status.Tables {
-		for _, change := range table.SchemaChanges {
+	for _, history := range histories {
+		for _, change := range history.SchemaChanges {
 			size += changeSize(change)
 		}
 	}
 	for size > maxSchemaChangeBytes {
-		table, drop := -1, -1
-		for i, t := range status.Tables {
-			if len(t.SchemaChanges) == 0 {
+		var from *v1alpha1.SchemaHistory
+		drop := -1
+		for _, history := range histories {
+			if len(history.SchemaChanges) == 0 {
 				continue
 			}
-			j := firstToDrop(t.SchemaChanges)
-			if table < 0 || dropsBefore(t.SchemaChanges[j], status.Tables[table].SchemaChanges[drop]) {
-				table, drop = i, j
+			i := firstToDrop(history.SchemaChanges)
+			if from == nil || dropsBefore(history.SchemaChanges[i], from.SchemaChanges[drop]) {
+				from, drop = history, i
 			}
 		}
-		size -= changeSize(status.Tables[table].SchemaChanges[drop])
-		status.Tables[table].SchemaChanges = slices.Delete(status.Tables[table].SchemaChanges, drop, drop+1)
+		size -= changeSize(from.SchemaChanges[drop])
+		from.SchemaChanges = slices.Delete(from.SchemaChanges, drop, drop+1)
 	}
 }
 
-// firstToDrop returns which of a table's kept changes, oldest first, goes
+// firstToDrop returns which of a topic's kept changes, oldest first, goes
 // first, in the order dropsBefore gives.
 func firstToDrop(changes []v1alpha1.SchemaChange) int {
 	first := 0
@@ -204,7 +222,7 @@ func changeSize(change v1alpha1.SchemaChange) int {
 	return len(encoded)
 }
 
-// newVersion is a classified version of a table's row record or key.
+// newVersion is a classified version of a topic's value or key.
 type newVersion struct {
 	part    string
 	version int
@@ -213,104 +231,87 @@ type newVersion struct {
 	result   schemachange.Result
 }
 
-// checkTable classifies the versions of a table's value and key subjects
-// registered since it last looked, and moves the table's versions on as far
-// as it got. The first look at a table takes the latest versions as its
-// baseline; a table that had none yet compares from its first.
-func (r *PostgresSourceReconciler) checkTable(ctx context.Context, source *v1alpha1.PostgresSource, table *v1alpha1.TableStatus) ([]newVersion, error) {
-	reader := schemaReader{registry: r.Registry, source: source, read: map[string]schemaregistry.RegisteredSchema{}}
-	valueSubject, keySubject := table.Topic+"-value", table.Topic+"-key"
-	values, err := r.Registry.Versions(ctx, source, valueSubject)
+// recordOf reads the record of a version of a subject to compare.
+type recordOf func(ctx context.Context, subject string, version int) (*avro.RecordSchema, error)
+
+// check classifies the versions of a topic's value and key subjects
+// registered since it last looked, comparing the records value reads, and
+// moves the history's versions on as far as it got. The first look at a
+// topic takes the latest versions as its baseline; a topic that had none
+// yet compares from its first.
+func (s *schemaReader) check(ctx context.Context, topic string, history *v1alpha1.SchemaHistory, value recordOf) ([]newVersion, error) {
+	valueSubject, keySubject := topic+"-value", topic+"-key"
+	values, err := s.registry.Versions(ctx, s.namespace, valueSubject)
 	if err != nil {
 		return nil, registryError{err}
 	}
-	keys, err := r.Registry.Versions(ctx, source, keySubject)
+	keys, err := s.registry.Versions(ctx, s.namespace, keySubject)
 	if err != nil {
 		return nil, registryError{err}
 	}
-	if table.SchemaVersions == nil {
-		table.SchemaVersions = &v1alpha1.SchemaVersions{Value: latest(values), Key: latest(keys)}
+	if history.SchemaVersions == nil {
+		history.SchemaVersions = &v1alpha1.SchemaVersions{Value: latest(values), Key: latest(keys)}
 		return nil, nil
 	}
 	// A subject made anew, as with its topic, starts its versions again, so
 	// the old one's changes concern a topic that is gone, and would share
 	// their versions with the new one's.
 	for part, madeAnew := range map[string]bool{
-		v1alpha1.SchemaPartValue: latest(values) < table.SchemaVersions.Value,
-		v1alpha1.SchemaPartKey:   latest(keys) < table.SchemaVersions.Key,
+		v1alpha1.SchemaPartValue: latest(values) < history.SchemaVersions.Value,
+		v1alpha1.SchemaPartKey:   latest(keys) < history.SchemaVersions.Key,
 	} {
 		if madeAnew {
-			table.SchemaChanges = slices.DeleteFunc(table.SchemaChanges, func(c v1alpha1.SchemaChange) bool { return c.Part == part })
+			history.SchemaChanges = slices.DeleteFunc(history.SchemaChanges, func(c v1alpha1.SchemaChange) bool { return c.Part == part })
 		}
 	}
-	found, err := walk(ctx, &reader, valueSubject, values, &table.SchemaVersions.Value, v1alpha1.SchemaPartValue, func(before, after int) (schemachange.Result, error) {
-		// A version that only Debezium's own records changed refers to
-		// the same row record, which compares unchanged.
-		beforeRecord, err := reader.row(ctx, valueSubject, before)
-		if err != nil {
-			return schemachange.Result{}, err
-		}
-		afterRecord, err := reader.row(ctx, valueSubject, after)
-		if err != nil {
-			return schemachange.Result{}, err
-		}
-		return schemachange.Compare(beforeRecord, afterRecord), nil
-	})
-	if err != nil {
+	found, err := s.walk(ctx, valueSubject, values, &history.SchemaVersions.Value, v1alpha1.SchemaPartValue, value, schemachange.Compare)
+	if err != nil && !errors.Is(err, errUnclassifiable) {
 		return found, err
 	}
-	keyFound, err := walk(ctx, &reader, keySubject, keys, &table.SchemaVersions.Key, v1alpha1.SchemaPartKey, func(before, after int) (schemachange.Result, error) {
-		beforeRecord, err := reader.record(ctx, keySubject, before)
-		if err != nil {
-			return schemachange.Result{}, err
-		}
-		afterRecord, err := reader.record(ctx, keySubject, after)
-		if err != nil {
-			return schemachange.Result{}, err
-		}
-		return schemachange.CompareKey(beforeRecord, afterRecord), nil
-	})
-	return append(found, keyFound...), err
+	keyFound, keyErr := s.walk(ctx, keySubject, keys, &history.SchemaVersions.Key, v1alpha1.SchemaPartKey, s.record, schemachange.CompareKey)
+	return append(found, keyFound...), errors.Join(err, keyErr)
 }
 
-// walk classifies a subject's versions after *last, oldest first, and moves
-// *last to each it classified. A subject whose versions went, or start
-// again lower, as when its topic was deleted and made anew, compares from
-// its first version. A version that can't be classified is skipped, and the
-// next compared with it no more.
-func walk(ctx context.Context, reader *schemaReader, subject string, versions []int, last *int, part string,
-	compare func(before, after int) (schemachange.Result, error),
+// walk classifies a subject's versions after *last, oldest first, each
+// against the one before it, and moves *last to each it classified. A
+// subject whose versions went, or start again lower, as when its topic was
+// deleted and made anew, compares from its first version. A version that
+// can't be classified is skipped.
+func (s *schemaReader) walk(ctx context.Context, subject string, versions []int, last *int, part string,
+	record recordOf, compare func(before, after *avro.RecordSchema) schemachange.Result,
 ) ([]newVersion, error) {
 	if latest(versions) < *last {
 		*last = 0
 	}
 	var found []newVersion
 	var skipped error
+	// The one before in the list, as the registry may no longer have *last.
+	previous := 0
 	for _, version := range versions {
-		if version <= *last {
+		if version <= *last || previous == 0 {
+			previous, *last = version, max(version, *last)
 			continue
 		}
-		if *last == 0 {
-			*last = version
-			continue
+		before, err := record(ctx, subject, previous)
+		if err == nil {
+			var after *avro.RecordSchema
+			if after, err = record(ctx, subject, version); err == nil {
+				if result := compare(before, after); len(result.Changes) > 0 {
+					schema, err := s.schema(ctx, subject, version)
+					if err != nil {
+						return found, err
+					}
+					found = append(found, newVersion{part: part, version: version, schemaID: schema.ID, result: result})
+				}
+			}
 		}
-		result, err := compare(*last, version)
 		switch {
 		case errors.Is(err, errUnclassifiable):
 			skipped = err
-			*last = version
-			continue
 		case err != nil:
 			return found, err
 		}
-		if len(result.Changes) > 0 {
-			schema, err := reader.schema(ctx, subject, version)
-			if err != nil {
-				return found, err
-			}
-			found = append(found, newVersion{part: part, version: version, schemaID: schema.ID, result: result})
-		}
-		*last = version
+		previous, *last = version, version
 	}
 	return found, skipped
 }
@@ -322,39 +323,48 @@ func latest(versions []int) int {
 	return versions[len(versions)-1]
 }
 
-// keep keeps a version that can hurt consumers in the table's status, the
-// newest maxSchemaChanges, and returns its event for the timeline.
-func (r *PostgresSourceReconciler) keep(source *v1alpha1.PostgresSource, table *v1alpha1.TableStatus, v newVersion) events.Event {
-	name := cdc.Table{Schema: table.Schema, Name: table.Name}.String()
-	described := schemachange.Describe(v.result)
-	message := fmt.Sprintf("Table %s of source %s changed: %s", name, source.Name, described)
-	if v.part == v1alpha1.SchemaPartKey {
-		message = fmt.Sprintf("The key of table %s of source %s changed: %s", name, source.Name, described)
+// keep keeps a version that can hurt consumers in the topic's history, the
+// newest maxSchemaChanges, and returns what it changed, in words.
+func keep(history *v1alpha1.SchemaHistory, v newVersion, now time.Time, unit schemachange.Unit) string {
+	described := schemachange.Describe(v.result, unit)
+	severity := v.result.Severity()
+	if severity < schemachange.Caution {
+		return described
 	}
-	if severity := v.result.Severity(); severity >= schemachange.Caution {
-		change := v1alpha1.SchemaChange{
-			At: metav1.NewTime(r.now()), Part: v.part, Version: v.version, Severity: severityName(severity),
-			Message: capitalizeFirst(described),
-		}
-		for _, c := range v.result.Changes[:min(len(v.result.Changes), maxColumnChanges)] {
-			change.Columns = append(change.Columns, v1alpha1.ColumnChange{
-				Column: c.Column, NewColumn: c.NewColumn, Kind: string(c.Kind), From: c.From, To: c.To, Severity: severityName(c.Severity),
-			})
-		}
-		table.SchemaChanges = append(table.SchemaChanges, change)
-		for len(table.SchemaChanges) > maxSchemaChanges {
-			drop := firstToDrop(table.SchemaChanges)
-			table.SchemaChanges = slices.Delete(table.SchemaChanges, drop, drop+1)
-		}
+	change := v1alpha1.SchemaChange{
+		At: metav1.NewTime(now), Part: v.part, Version: v.version, Severity: severityName(severity),
+		Message: capitalizeFirst(described),
 	}
+	for _, c := range v.result.Changes[:min(len(v.result.Changes), maxColumnChanges)] {
+		c = c.Shortened()
+		change.Columns = append(change.Columns, v1alpha1.ColumnChange{
+			Column: c.Column, NewColumn: c.NewColumn, Kind: string(c.Kind), From: c.From, To: c.To, Severity: severityName(c.Severity),
+		})
+	}
+	history.SchemaChanges = append(history.SchemaChanges, change)
+	for len(history.SchemaChanges) > maxSchemaChanges {
+		drop := firstToDrop(history.SchemaChanges)
+		history.SchemaChanges = slices.Delete(history.SchemaChanges, drop, drop+1)
+	}
+	return described
+}
+
+// schemaChanged is the timeline's event of a version of a topic's schemas,
+// which owner's status keeps.
+func schemaChanged(owner client.Object, topic string, v newVersion, at time.Time, message string) events.Event {
 	return events.Event{
 		// A version recorded again, as when its status update failed,
 		// shows once.
-		ID:   fmt.Sprintf("schema-%s-%s-%s-%d-%d", source.UID, table.Topic, v.part, v.version, v.schemaID),
-		Time: r.now(), Tenant: strings.TrimPrefix(source.Namespace, provisioning.NamespacePrefix), Kind: events.SchemaChanged,
-		Message: message, Topic: table.Topic, Table: name, Source: "provisioner",
+		ID:   fmt.Sprintf("schema-%s-%s-%s-%d-%d", owner.GetUID(), topic, v.part, v.version, v.schemaID),
+		Time: at, Tenant: schemaregistry.CustomerID(owner.GetNamespace()), Kind: events.SchemaChanged,
+		Message: message, Topic: topic, Source: "provisioner",
 	}
 }
+
+// after is the time of the event found after n others at now: a millisecond
+// apart, the console's resolution, which orders events of the same time by
+// ID, so that versions show in their order.
+func after(now time.Time, n int) time.Time { return now.Add(time.Duration(n) * time.Millisecond) }
 
 // severityName is a severity as the status spells it, such as Caution.
 func severityName(s schemachange.Severity) string {
@@ -362,12 +372,16 @@ func severityName(s schemachange.Severity) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
-// schemaReader reads versions of a source's subjects, each once, with the
-// schemas they refer to.
+// schemaReader reads versions of the subjects of the registry in a
+// customer's namespace, each once, with the schemas they refer to.
 type schemaReader struct {
-	registry SchemaRegistry
-	source   *v1alpha1.PostgresSource
-	read     map[string]schemaregistry.RegisteredSchema
+	registry  SchemaRegistry
+	namespace string
+	read      map[string]schemaregistry.RegisteredSchema
+}
+
+func newSchemaReader(registry SchemaRegistry, namespace string) *schemaReader {
+	return &schemaReader{registry: registry, namespace: namespace, read: map[string]schemaregistry.RegisteredSchema{}}
 }
 
 func (s *schemaReader) schema(ctx context.Context, subject string, version int) (schemaregistry.RegisteredSchema, error) {
@@ -375,7 +389,7 @@ func (s *schemaReader) schema(ctx context.Context, subject string, version int) 
 	if schema, ok := s.read[key]; ok {
 		return schema, nil
 	}
-	schema, err := s.registry.Schema(ctx, s.source, subject, version)
+	schema, err := s.registry.Schema(ctx, s.namespace, subject, version)
 	if err != nil {
 		return schemaregistry.RegisteredSchema{}, err
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
 // The metrics of the Postgres CDC sources, by tenant and source, which the
@@ -41,13 +42,15 @@ var (
 		Name: "changeport_source_phase",
 		Help: "1 for a source's phase, 0 for the other phases.",
 	}, []string{"tenant", "source", "phase"})
-	// schemaChangesUnacknowledged counts the schema changes each table
-	// keeps that can hurt its topic's consumers and no admin acknowledged,
-	// by severity: Caution, Breaking or Dangerous.
+	// schemaChangesUnacknowledged counts the schema changes a topic of the
+	// sources keeps that can hurt its consumers and no admin acknowledged,
+	// by severity: Caution, Breaking or Dangerous. A Postgres source's topic
+	// is told by its source and table, and a custom one's by the topic
+	// alone, which several sources may write.
 	schemaChangesUnacknowledged = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "changeport_source_schema_changes_unacknowledged",
-		Help: "The schema changes a Postgres source's table keeps that can hurt its topic's consumers and are not acknowledged, by severity.",
-	}, []string{"tenant", "source", "table", "severity"})
+		Help: "The schema changes a Postgres source's table, or a topic custom sources write, keeps that can hurt consumers and are not acknowledged, by severity.",
+	}, []string{"tenant", "kind", "source", "table", "topic", "severity"})
 )
 
 // phases are the phases changeport_source_phase reports.
@@ -99,43 +102,70 @@ func recordPhase(source *v1alpha1.PostgresSource, phase string) {
 	}
 }
 
-// recordSchemaChanges counts the schema changes its tables keep and no admin
-// acknowledged, for each table of its spec and severity that has any. A table removed from the
-// spec stays in the status until the source streams again, without counting.
-// Each count is set once and only gone series are deleted, so a scrape never
-// sees a count missing or part done.
+// recordSchemaChanges counts the schema changes a Postgres source's tables
+// keep and no admin acknowledged, for each table of its spec and severity
+// that has any. A table removed from the spec stays in the status until the
+// source streams again, without counting.
 func recordSchemaChanges(source *v1alpha1.PostgresSource, tables []v1alpha1.TableStatus) {
-	tenant := tenantOf(source)
-	counts := map[[2]string]float64{}
+	counts := map[schemaSeries]float64{}
 	for _, table := range tables {
 		if !slices.ContainsFunc(source.Spec.Tables, func(t v1alpha1.PostgresTable) bool { return t.Schema == table.Schema && t.Name == table.Name }) {
 			continue
 		}
 		name := cdc.Table{Schema: table.Schema, Name: table.Name}.String()
-		for _, change := range table.SchemaChanges {
-			if change.AcknowledgedBy == "" {
-				counts[[2]string{name, change.Severity}]++
-			}
-		}
+		countUnacknowledged(counts, schemaSeries{kind: v1alpha1.SourceKindPostgres, source: source.Name, table: name}, table.SchemaChanges)
 	}
-	for key, n := range counts {
-		schemaChangesUnacknowledged.WithLabelValues(tenant, source.Name, key[0], key[1]).Set(n)
-	}
-	for _, labels := range seriesOf(schemaChangesUnacknowledged, tenant, source.Name) {
-		if _, ok := counts[[2]string{labels["table"], labels["severity"]}]; !ok {
-			schemaChangesUnacknowledged.Delete(labels)
+	setSchemaChanges(tenantOf(source), counts, func(s schemaSeries) bool {
+		return s.kind == v1alpha1.SourceKindPostgres && s.source == source.Name
+	})
+}
+
+// recordTopicSchemaChanges counts the schema changes a topic custom sources
+// write keeps and no admin acknowledged, for each severity that has any.
+func recordTopicSchemaChanges(schemas *v1alpha1.TopicSchemas, changes []v1alpha1.SchemaChange) {
+	counts := map[schemaSeries]float64{}
+	countUnacknowledged(counts, schemaSeries{kind: v1alpha1.SourceKindCustom, topic: schemas.Spec.Topic}, changes)
+	setSchemaChanges(schemaregistry.CustomerID(schemas.Namespace), counts, func(s schemaSeries) bool {
+		return s.kind == v1alpha1.SourceKindCustom && s.topic == schemas.Spec.Topic
+	})
+}
+
+// forgetTopicSchemaChanges removes the series of every topic custom sources
+// write in a namespace but the ones named.
+func forgetTopicSchemaChanges(namespace string, but []string) {
+	setSchemaChanges(schemaregistry.CustomerID(namespace), nil, func(s schemaSeries) bool {
+		return s.kind == v1alpha1.SourceKindCustom && !slices.Contains(but, s.topic)
+	})
+}
+
+// schemaSeries is a tenant's series of schemaChangesUnacknowledged.
+type schemaSeries struct{ kind, source, table, topic, severity string }
+
+// countUnacknowledged adds the unacknowledged changes to the counts of
+// topic's series.
+func countUnacknowledged(counts map[schemaSeries]float64, topic schemaSeries, changes []v1alpha1.SchemaChange) {
+	for _, change := range changes {
+		if change.AcknowledgedBy == "" {
+			topic.severity = change.Severity
+			counts[topic]++
 		}
 	}
 }
 
-// seriesOf returns the labels of a source's series of a gauge.
-func seriesOf(gauge *prometheus.GaugeVec, tenant, source string) []prometheus.Labels {
+// setSchemaChanges sets a tenant's counts, and deletes the series among
+// those of the counts' that have none anymore. Each count is set once and
+// only gone series are deleted, so a scrape never sees a count missing or
+// part done.
+func setSchemaChanges(tenant string, counts map[schemaSeries]float64, among func(schemaSeries) bool) {
+	for s, n := range counts {
+		schemaChangesUnacknowledged.WithLabelValues(tenant, s.kind, s.source, s.table, s.topic, s.severity).Set(n)
+	}
 	metrics := make(chan prometheus.Metric)
 	go func() {
-		gauge.Collect(metrics)
+		schemaChangesUnacknowledged.Collect(metrics)
 		close(metrics)
 	}()
-	var series []prometheus.Labels
+	var gone []prometheus.Labels
 	for metric := range metrics {
 		var m dto.Metric
 		if err := metric.Write(&m); err != nil {
@@ -145,11 +175,14 @@ func seriesOf(gauge *prometheus.GaugeVec, tenant, source string) []prometheus.La
 		for _, pair := range m.GetLabel() {
 			labels[pair.GetName()] = pair.GetValue()
 		}
-		if labels["tenant"] == tenant && labels["source"] == source {
-			series = append(series, labels)
+		s := schemaSeries{kind: labels["kind"], source: labels["source"], table: labels["table"], topic: labels["topic"], severity: labels["severity"]}
+		if _, counted := counts[s]; labels["tenant"] == tenant && among(s) && !counted {
+			gone = append(gone, labels)
 		}
 	}
-	return series
+	for _, labels := range gone {
+		schemaChangesUnacknowledged.Delete(labels)
+	}
 }
 
 // forgetSourceMetrics removes a deleted source's series.
@@ -159,5 +192,5 @@ func forgetSourceMetrics(source *v1alpha1.PostgresSource) {
 		gauge.DeleteLabelValues(tenant, source.Name)
 	}
 	sourcePhase.DeletePartialMatch(prometheus.Labels{"tenant": tenant, "source": source.Name})
-	schemaChangesUnacknowledged.DeletePartialMatch(prometheus.Labels{"tenant": tenant, "source": source.Name})
+	recordSchemaChanges(source, nil)
 }

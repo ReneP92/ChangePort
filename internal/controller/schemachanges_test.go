@@ -32,13 +32,15 @@ type fakeRegistry struct {
 	// unreadable are versions, as subject#version, the registry fails to
 	// return.
 	unreadable map[string]bool
+	// deleted are versions, as subject#version, the registry had once.
+	deleted map[string]bool
 	// hangs makes the registry answer only once the request is given up.
 	hangs bool
 	calls int
 	ids   int
 }
 
-func (f *fakeRegistry) Versions(ctx context.Context, _ *v1alpha1.PostgresSource, subject string) ([]int, error) {
+func (f *fakeRegistry) Versions(ctx context.Context, _, subject string) ([]int, error) {
 	f.calls++
 	if f.hangs {
 		<-ctx.Done()
@@ -49,12 +51,14 @@ func (f *fakeRegistry) Versions(ctx context.Context, _ *v1alpha1.PostgresSource,
 	}
 	var versions []int
 	for i := range f.subjects[subject] {
-		versions = append(versions, i+1)
+		if version := i + 1; !f.deleted[fmt.Sprintf("%s#%d", subject, version)] {
+			versions = append(versions, version)
+		}
 	}
 	return versions, nil
 }
 
-func (f *fakeRegistry) Schema(_ context.Context, _ *v1alpha1.PostgresSource, subject string, version int) (schemaregistry.RegisteredSchema, error) {
+func (f *fakeRegistry) Schema(_ context.Context, _, subject string, version int) (schemaregistry.RegisteredSchema, error) {
 	f.calls++
 	if f.err != nil {
 		return schemaregistry.RegisteredSchema{}, f.err
@@ -63,7 +67,7 @@ func (f *fakeRegistry) Schema(_ context.Context, _ *v1alpha1.PostgresSource, sub
 		return schemaregistry.RegisteredSchema{}, errors.New("timeout")
 	}
 	versions := f.subjects[subject]
-	if version < 1 || version > len(versions) {
+	if version < 1 || version > len(versions) || f.deleted[fmt.Sprintf("%s#%d", subject, version)] {
 		return schemaregistry.RegisteredSchema{}, fmt.Errorf("no version %d of %s", version, subject)
 	}
 	return versions[version-1], nil
@@ -555,11 +559,11 @@ func TestSchemaChangesAreCountedForTheAlert(t *testing.T) {
 	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
 	count := func(table, severity string) float64 {
 		t.Helper()
-		gauge, err := schemaChangesUnacknowledged.GetMetricWithLabelValues("acme", "app", table, severity)
+		gauge, err := schemaChangesUnacknowledged.GetMetricWithLabelValues("acme", "postgres", "app", table, "", severity)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer schemaChangesUnacknowledged.DeleteLabelValues("acme", "app", table, severity)
+		defer schemaChangesUnacknowledged.DeleteLabelValues("acme", "postgres", "app", table, "", severity)
 		return testutil.ToFloat64(gauge)
 	}
 	registry := &fakeRegistry{}
@@ -592,7 +596,7 @@ func TestSchemaChangesAreCountedForTheAlert(t *testing.T) {
 		t.Errorf("%d series once the table left, want none", n)
 	}
 
-	recordSchemaChanges(source, []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{{Severity: "Breaking"}}}})
+	recordSchemaChanges(source, []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaHistory: v1alpha1.SchemaHistory{SchemaChanges: []v1alpha1.SchemaChange{{Severity: "Breaking"}}}}})
 	forgetSourceMetrics(source)
 	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 0 {
 		t.Errorf("%d series of a deleted source are left", n)
@@ -604,7 +608,7 @@ func TestSchemaChangesAreCountedForTheAlert(t *testing.T) {
 func TestDeletedSourceStopsCountingItsSchemaChanges(t *testing.T) {
 	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
 	source := deletedSource(handedOver())
-	source.Status.Tables = []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{{Severity: "Breaking"}}}}
+	source.Status.Tables = []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaHistory: v1alpha1.SchemaHistory{SchemaChanges: []v1alpha1.SchemaChange{{Severity: "Breaking"}}}}}
 	recordSchemaChanges(source, source.Status.Tables)
 	slots := &fakeSlots{dropErr: errors.New("Changeport cannot reach db:5432: i/o timeout.")}
 	r, _ := newSourceReconciler(t, slots, source, sourcesSecret())
@@ -622,13 +626,13 @@ func TestSchemaChangesCountOnlyTheSourcesTables(t *testing.T) {
 	source.Spec.Tables = []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}}
 	breaking := []v1alpha1.SchemaChange{{Severity: "Breaking"}}
 	recordSchemaChanges(source, []v1alpha1.TableStatus{
-		{Schema: "public", Name: "orders", SchemaChanges: breaking},
-		{Schema: "public", Name: "lines", SchemaChanges: breaking},
+		{Schema: "public", Name: "orders", SchemaHistory: v1alpha1.SchemaHistory{SchemaChanges: breaking}},
+		{Schema: "public", Name: "lines", SchemaHistory: v1alpha1.SchemaHistory{SchemaChanges: breaking}},
 	})
 	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 1 {
 		t.Errorf("%d series, want only orders'", n)
 	}
-	if got := testutil.ToFloat64(schemaChangesUnacknowledged.WithLabelValues("acme", "app", "public.orders", "Breaking")); got != 1 {
+	if got := testutil.ToFloat64(schemaChangesUnacknowledged.WithLabelValues("acme", "postgres", "app", "public.orders", "", "Breaking")); got != 1 {
 		t.Errorf("orders' count = %v, want 1", got)
 	}
 }
@@ -684,7 +688,7 @@ func TestSchemaChangesKeepTheOnesThatBreakConsumersWithinTheirBudget(t *testing.
 			})
 		}
 	}
-	keepWithinBudget(status)
+	keepWithinBudget(&status.Tables[0].SchemaHistory, &status.Tables[1].SchemaHistory)
 	lines := status.Tables[1].SchemaChanges
 	if len(lines) < 2 || lines[0].Version != 1 || lines[1].Version != 2 {
 		t.Errorf("lines keeps %d changes from version %d; want its two dangerous ones, versions 1 and 2, kept", len(lines), lines[0].Version)
@@ -700,14 +704,14 @@ func TestAcknowledgedSchemaChangesDoNotCount(t *testing.T) {
 	t.Cleanup(func() { schemaChangesUnacknowledged.Reset() })
 	source := newSource()
 	source.Spec.Tables = []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}}
-	recordSchemaChanges(source, []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{
+	recordSchemaChanges(source, []v1alpha1.TableStatus{{Schema: "public", Name: "orders", SchemaHistory: v1alpha1.SchemaHistory{SchemaChanges: []v1alpha1.SchemaChange{
 		{Severity: "Breaking", AcknowledgedBy: "user_1", AcknowledgedAt: &metav1.Time{Time: testNow}},
 		{Severity: "Dangerous"},
-	}}})
+	}}}})
 	if n := testutil.CollectAndCount(schemaChangesUnacknowledged); n != 1 {
 		t.Errorf("%d series, want only the dangerous change's", n)
 	}
-	if got := testutil.ToFloat64(schemaChangesUnacknowledged.WithLabelValues("acme", "app", "public.orders", "Dangerous")); got != 1 {
+	if got := testutil.ToFloat64(schemaChangesUnacknowledged.WithLabelValues("acme", "postgres", "app", "public.orders", "", "Dangerous")); got != 1 {
 		t.Errorf("dangerous count = %v, want 1", got)
 	}
 }
@@ -739,7 +743,7 @@ func TestSchemaChangesDropAcknowledgedOnesFirst(t *testing.T) {
 			status.Tables[i].SchemaChanges = append(status.Tables[i].SchemaChanges, change)
 		}
 	}
-	keepWithinBudget(status)
+	keepWithinBudget(&status.Tables[0].SchemaHistory, &status.Tables[1].SchemaHistory)
 	for _, change := range status.Tables[1].SchemaChanges {
 		if change.AcknowledgedBy != "" {
 			t.Errorf("lines keeps acknowledged version %d while dropping unacknowledged ones", change.Version)
@@ -748,6 +752,46 @@ func TestSchemaChangesDropAcknowledgedOnesFirst(t *testing.T) {
 	if lines := status.Tables[1].SchemaChanges; len(lines) == 0 || lines[len(lines)-1].Version != 7 {
 		t.Errorf("lines keeps %v, want its newest unacknowledged change, version 7, kept", lines)
 	}
+}
+
+// Removing the acknowledgements can fail, as when an admin leaves another
+// meanwhile, after the status moved past the versions a look found: their
+// events are recorded all the same.
+func TestSchemaChangeEventSurvivesAFailedAcknowledgement(t *testing.T) {
+	registry := &fakeRegistry{}
+	registry.registerRow(`,{"name":"qty","type":"int"}`)
+	r, c, recorded, now := streamingWithSchemas(t, registry)
+	reconcileSource(t, r)
+	registry.registerRow(`,{"name":"qty","type":"long"}`)
+	source := getSource(t, c)
+	source.Annotations = map[string]string{v1alpha1.SchemaAcknowledgementsAnnotation: "[]"}
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = failingFirstPatch(r.Client)
+
+	lookAgain(t, r, now)
+	lookAgain(t, r, now)
+	if versions := eventVersions(recorded); !slices.Equal(versions, []string{"Value-2"}) {
+		t.Errorf("events = %q, want the new version's once", versions)
+	}
+	if _, ok := getSource(t, c).Annotations[v1alpha1.SchemaAcknowledgementsAnnotation]; ok {
+		t.Error("the annotation stays after the next look")
+	}
+}
+
+// failingFirstPatch is a client whose first patch meets a conflict.
+func failingFirstPatch(c client.Client) client.Client {
+	failing := true
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if failing {
+				failing = false
+				return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group}, obj.GetName(), errors.New("changed"))
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
 }
 
 // The console leaves admins' acknowledgements in an annotation, which the

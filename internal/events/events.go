@@ -73,7 +73,8 @@ const (
 	DestinationPaused  Kind = "destination.paused"
 	DestinationResumed Kind = "destination.resumed"
 	// SchemaChanged is a new version of a Postgres source table's columns
-	// or key, as Debezium registered it after the table changed.
+	// or key, as Debezium registered it after the table changed, or of the
+	// value or key of a topic custom sources write, as a program did.
 	SchemaChanged Kind = "schema.changed"
 	// TransactionEnded is a hanging transaction on a topic Kafka Connect
 	// writes, which Changeport ended (docs/cdc.md, Hanging transactions).
@@ -106,7 +107,8 @@ type Event struct {
 	ClientID      string `json:"client_id,omitempty"`
 	// Destination and Table are a Snowflake destination and its source
 	// table, as schema.name; a table's events name its topic too, and a
-	// source table's schema changes name only the table and its topic.
+	// source table's schema changes name only the table and its topic, and
+	// those of a topic custom sources write only the topic.
 	Destination string `json:"destination,omitempty"`
 	Table       string `json:"table,omitempty"`
 	// Actor is who made the change, where Changeport knows it.

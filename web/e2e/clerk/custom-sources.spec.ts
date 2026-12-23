@@ -19,7 +19,8 @@ import {
 // its password rotated, its topics changed, and deleted, as its admin
 // would; with every refusal the form shows on the way, whether it and
 // another source write, and its pages looked at with a long name and many
-// topics, narrow and dark.
+// topics, narrow and dark; and with a change of the schema of the topic both
+// write, which each one's page shows until it is acknowledged on one.
 
 let fixtures: ReturnType<typeof readFixtures>;
 let namespace: string;
@@ -159,7 +160,7 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   browser,
   request,
 }, testInfo) => {
-  test.setTimeout(22 * 60_000);
+  test.setTimeout(27 * 60_000);
   const a = fixtures.customers.a;
   /** Keeps a screenshot of the page, in the report and as a file. */
   const shot = async (title: string) => {
@@ -467,6 +468,84 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   await shot("long source, 390 px, dark");
   await page.setViewportSize({ width: 1280, height: 900 });
   await darkMode(page);
+
+  // The topic both write gets a schema, the baseline of what follows, and
+  // then a decimal of another scale, which the registry's rules allow and
+  // consumers misread. Both sources' pages show it, with the group that
+  // reads the topic.
+  const reader = `cs-reader-${fixtures.run}`;
+  kafka(a.id, adminProperties, "kafka-consumer-groups.sh", [
+    ...connect(a.id),
+    "--group",
+    reader,
+    "--topic",
+    orders,
+    "--reset-offsets",
+    "--to-earliest",
+    "--execute",
+  ]);
+  const registerOrder = (scale: number) => {
+    const price = { type: "bytes", logicalType: "decimal", precision: 12, scale };
+    const fields = [{ name: "price", type: price }];
+    registry(
+      `/subjects/${orders}-value/versions`,
+      "-X",
+      "POST",
+      "-d",
+      JSON.stringify({ schema: JSON.stringify({ type: "record", name: "Order", fields }) }),
+    );
+  };
+  const history = (path: string) =>
+    kubectl([
+      "-n",
+      namespace,
+      "get",
+      "topicschemas",
+      "-o",
+      `jsonpath={.items[?(@.spec.topic=="${orders}")].status.${path}}`,
+    ]);
+  registerOrder(2);
+  await expect
+    .poll(() => history("schemaVersions.value"), { timeout: 2 * 60_000, intervals: [2000] })
+    .toBe("1");
+  registerOrder(4);
+  await page.goto(`/e/production/sources/${name}`);
+  const notices = main.getByRole("region", { name: `Schema changes of ${orders}` });
+  await expect(notices.getByRole("listitem")).toHaveCount(1, { timeout: 3 * 60_000 });
+  await expect(notices.getByText("Dangerous", { exact: true })).toBeVisible();
+  await expect(notices).toContainText("Field price went from decimal(12,2) to decimal(12,4).");
+  await expect(notices.getByRole("link", { name: reader, exact: true })).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+  await expectNoSidewaysScroll(page);
+  await shot("schema change, 1280 px, light");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectNoSidewaysScroll(page);
+  await shot("schema change, 390 px, light");
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // A member sees it too, and can't acknowledge it.
+  const memberAgain = await (await browser.newContext()).newPage();
+  await openOverview(memberAgain, fixtures.users.memberA);
+  await memberAgain.goto(`/e/production/sources/${name}`);
+  const memberNotices = memberAgain.getByRole("region", { name: `Schema changes of ${orders}` });
+  await expect(memberNotices).toContainText(
+    "An admin acknowledges them once the apps that read the topic handle them.",
+  );
+  await expect(memberNotices.getByRole("button", { name: "Acknowledge" })).toHaveCount(0);
+  await memberAgain.context().close();
+
+  // Acknowledged on one source's page, it is on the other's too, and stays
+  // so.
+  await page.goto(`/e/production/sources/${wide}`);
+  await notices.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(notices).toHaveCount(0);
+  await expect
+    .poll(() => history("schemaChanges[0].acknowledgedBy"), { timeout: 2 * 60_000 })
+    .toBe(fixtures.users.adminA.id);
+  await page.goto(`/e/production/sources/${name}`);
+  await expect(topics.getByRole("listitem").filter({ hasText: orders })).toBeVisible();
+  await expect(notices).toHaveCount(0);
 
   // The topics show every source that writes them, and no source's topic
   // is deleted.

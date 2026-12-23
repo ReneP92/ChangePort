@@ -1,0 +1,25 @@
+# Alerting rules for the topics customers' custom sources write
+# (docs/custom-sources.md, Schema-change warnings), which vmalert evaluates
+# with the other rules here. They follow the conventions of
+# postgres-sources.yaml, but name the topic, as several sources can write
+# one. internal/alerts checks them.
+groups:
+  - name: custom-sources
+    rules:
+      # The schema of a topic changed in a way the registry's rules allow and
+      # that still makes the topic's consumers fail or read wrong values, and
+      # no admin has acknowledged the change in the console yet. One alert
+      # per topic. Only on or off, with the Postgres sources' alert.
+      - alert: CustomSourceSchemaChangeBreaking
+        expr: >-
+          sum by (tenant, cluster, env, kind, topic) (
+            changeport_source_schema_changes_unacknowledged{kind="custom", severity=~"Breaking|Dangerous"}
+          ) > 0
+          and on (tenant) (max by (tenant) (changeport_alert_threshold{alert="CustomSourceSchemaChangeBreaking"}))
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: "The schema of topic {{ $labels.topic }} changed in a way that breaks consumers"
+          description: "A program that writes the topic registered a schema whose changes can make the topic's consumers fail, or read wrong values. In the console, the page of each custom source that writes the topic shows what changed and which consumer groups read it; an admin acknowledges the changes there once those apps handle them."
+          docs: alerts.html#a-topics-change-can-break-consumers

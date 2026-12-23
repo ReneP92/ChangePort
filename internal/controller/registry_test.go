@@ -35,24 +35,24 @@ func TestRegistry(t *testing.T) {
 		}
 		return server.URL
 	}}
-	source := newSource()
+	const namespace = "customer-acme"
 
-	versions, err := registry.Versions(t.Context(), source, "app.public.orders-value")
+	versions, err := registry.Versions(t.Context(), namespace, "app.public.orders-value")
 	if err != nil || !slices.Equal(versions, []int{1, 2}) {
 		t.Errorf("Versions = %v, %v", versions, err)
 	}
-	if versions, err := registry.Versions(t.Context(), source, "app.Sales.Order_Lines-value"); err != nil || versions != nil {
+	if versions, err := registry.Versions(t.Context(), namespace, "app.Sales.Order_Lines-value"); err != nil || versions != nil {
 		t.Errorf("Versions of a subject the registry lacks = %v, %v; want none", versions, err)
 	}
-	schema, err := registry.Schema(t.Context(), source, "app.public.orders-value", 2)
+	schema, err := registry.Schema(t.Context(), namespace, "app.public.orders-value", 2)
 	if err != nil || schema.Schema != "{}" || len(schema.References) != 1 ||
 		schema.References[0] != (schemaregistry.SchemaReference{Name: "app.public.orders.Value", Subject: "app.public.orders.Value", Version: 2}) {
 		t.Errorf("Schema = %+v, %v", schema, err)
 	}
-	if _, err := registry.Schema(t.Context(), source, "app.public.orders-value", 3); err == nil || !strings.Contains(err.Error(), "500") {
+	if _, err := registry.Schema(t.Context(), namespace, "app.public.orders-value", 3); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Errorf("Schema of a version the registry fails on = %v", err)
 	}
-	if _, err := registry.Versions(t.Context(), source, "a/b"); err == nil {
+	if _, err := registry.Versions(t.Context(), namespace, "a/b"); err == nil {
 		t.Error("Versions of a subject the registry fails on succeeded")
 	}
 	if !slices.Contains(paths, "/apis/ccompat/v7/subjects/a%2Fb/versions") {

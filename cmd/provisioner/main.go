@@ -475,6 +475,17 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 	if err := customSources.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	topicSchemas := &controller.TopicSchemasReconciler{
+		Client:   mgr.GetClient(),
+		Registry: &controller.Registry{},
+		Interval: time.Minute,
+	}
+	if recorder != nil {
+		topicSchemas.Events = recorder
+	}
+	if err := topicSchemas.SetupWithManager(mgr); err != nil {
+		return err
+	}
 	destinations := &controller.SnowflakeDestinationReconciler{
 		Client:         mgr.GetClient(),
 		Warehouses:     snowflake.Checker{},

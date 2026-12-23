@@ -192,7 +192,7 @@ func TestKubeSourcesAsTheConsole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if acknowledgements, err := got.SchemaAcknowledgements(); err != nil || len(acknowledgements) != 2 || acknowledgements[1].Version != 3 {
+	if acknowledgements, err := v1alpha1.SchemaAcknowledgements(got); err != nil || len(acknowledgements) != 2 || acknowledgements[1].Version != 3 {
 		t.Errorf("acknowledgements %+v, %v; want versions 2 and 3", acknowledgements, err)
 	}
 	if err := sources.AcknowledgeSchemaChanges(ctx, stale, nil); !errors.Is(err, ErrSourceChanged) {
@@ -340,6 +340,33 @@ func TestKubeCustomSourcesAsTheConsole(t *testing.T) {
 	if rotated, _ := sources.Get(ctx, "acme", "shop-app"); rotated.Annotations[v1alpha1.RotatePasswordAnnotation] != "2026-12-18T09:31:00Z" ||
 		!slices.Equal(rotated.Spec.Topics, []string{"orders", "refunds"}) {
 		t.Errorf("after rotating on a stale source: annotations %v, topics %v", rotated.Annotations, rotated.Spec.Topics)
+	}
+
+	// The topics' histories are their controller's; the console only leaves
+	// acknowledgements on them.
+	history := &v1alpha1.TopicSchemas{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: v1alpha1.TopicSchemasName("orders")},
+		Spec:       v1alpha1.TopicSchemasSpec{Topic: "orders"},
+	}
+	if err := admin.Create(ctx, history); err != nil {
+		t.Fatal(err)
+	}
+	histories, err := sources.TopicSchemas(ctx, "acme")
+	if err != nil || len(histories) != 1 || histories[0].Spec.Topic != "orders" {
+		t.Fatalf("TopicSchemas() = %+v, %v; want topic orders'", histories, err)
+	}
+	staleHistory := histories[0].DeepCopy()
+	for version := range 2 {
+		acknowledgement := v1alpha1.SchemaChangeAcknowledgement{Part: v1alpha1.SchemaPartValue, Version: version + 2, By: "user_3", At: metav1.NewTime(at)}
+		if err := sources.AcknowledgeSchemaChanges(ctx, &histories[0], []v1alpha1.SchemaChangeAcknowledgement{acknowledgement}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if acknowledgements, err := v1alpha1.SchemaAcknowledgements(&histories[0]); err != nil || len(acknowledgements) != 2 || acknowledgements[1].Version != 3 {
+		t.Errorf("acknowledgements %+v, %v; want versions 2 and 3", acknowledgements, err)
+	}
+	if err := sources.AcknowledgeSchemaChanges(ctx, staleHistory, nil); !errors.Is(err, ErrSourceChanged) {
+		t.Errorf("acknowledging on a stale history = %v, want ErrSourceChanged", err)
 	}
 
 	deleting, err := sources.Get(ctx, "acme", "shop-app")

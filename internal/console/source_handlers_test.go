@@ -53,6 +53,61 @@ type fakeCustomSources struct {
 	// onCreate runs as a source is created, as another admin's request may
 	// meanwhile.
 	onCreate func()
+	// schemas are the topics' histories, and acknowledgeConflicts how many
+	// acknowledgements fail next, as if the history changed meanwhile.
+	schemas              []v1alpha1.TopicSchemas
+	acknowledgeConflicts int
+	// saved is whether a change was saved, after which failsOnceSaved
+	// makes reading the histories fail.
+	saved, failsOnceSaved bool
+}
+
+func (f *fakeCustomSources) TopicSchemas(_ context.Context, customerID string) ([]v1alpha1.TopicSchemas, error) {
+	if f.saved && f.failsOnceSaved {
+		return nil, errors.New("the API server is away")
+	}
+	var list []v1alpha1.TopicSchemas
+	for _, s := range f.schemas {
+		if s.Namespace == "customer-"+customerID {
+			list = append(list, *s.DeepCopy())
+		}
+	}
+	return list, nil
+}
+
+func (f *fakeCustomSources) AcknowledgeSchemaChanges(_ context.Context, schemas *v1alpha1.TopicSchemas, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
+	if f.acknowledgeConflicts > 0 {
+		f.acknowledgeConflicts--
+		return ErrSourceChanged
+	}
+	i := slices.IndexFunc(f.schemas, func(s v1alpha1.TopicSchemas) bool {
+		return s.Namespace == schemas.Namespace && s.Name == schemas.Name
+	})
+	if i < 0 {
+		return errors.New("no such topic")
+	}
+	f.saved = true
+	return leaveAcknowledgements(&f.schemas[i], acknowledgements)
+}
+
+// leaveAcknowledgements adds acknowledgements to a stored object's
+// annotation.
+func leaveAcknowledgements(stored metav1.Object, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
+	pending, err := v1alpha1.SchemaAcknowledgements(stored)
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(append(pending, acknowledgements...))
+	if err != nil {
+		return err
+	}
+	annotations := stored.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[v1alpha1.SchemaAcknowledgementsAnnotation] = string(value)
+	stored.SetAnnotations(annotations)
+	return nil
 }
 
 func (f *fakeCustomSources) index(customerID, name string) int {
@@ -100,6 +155,7 @@ func (f *fakeCustomSources) Update(_ context.Context, source *v1alpha1.CustomSou
 		return errors.New("no such source")
 	}
 	f.sources[customerID][i] = *source.DeepCopy()
+	f.saved = true
 	return nil
 }
 
@@ -234,20 +290,7 @@ func (f *fakeSources) AcknowledgeSchemaChanges(_ context.Context, source *v1alph
 	if i < 0 {
 		return errors.New("no such source")
 	}
-	stored := &f.sources[customerID][i]
-	pending, err := stored.SchemaAcknowledgements()
-	if err != nil {
-		return err
-	}
-	value, err := json.Marshal(append(pending, acknowledgements...))
-	if err != nil {
-		return err
-	}
-	if stored.Annotations == nil {
-		stored.Annotations = map[string]string{}
-	}
-	stored.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation] = string(value)
-	return nil
+	return leaveAcknowledgements(&f.sources[customerID][i], acknowledgements)
 }
 
 func (f *fakeSources) SetPassword(ctx context.Context, source *v1alpha1.PostgresSource, password string) error {
@@ -994,11 +1037,11 @@ func TestAdminsAcknowledgeSchemaChanges(t *testing.T) {
 	source := f.sources.addApp("public.orders", "public.lines")
 	at := metav1.NewTime(time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC))
 	source.Status.Tables = []v1alpha1.TableStatus{
-		{Schema: "public", Name: "orders", SchemaChanges: []v1alpha1.SchemaChange{
+		{Schema: "public", Name: "orders", SchemaHistory: v1alpha1.SchemaHistory{SchemaChanges: []v1alpha1.SchemaChange{
 			{At: at, Part: v1alpha1.SchemaPartValue, Version: 2, Severity: "Breaking", Message: "Column qty went from int to long."},
 			{At: at, Part: v1alpha1.SchemaPartKey, Version: 2, Severity: "Dangerous", Message: "Column code joined the key."},
 			{At: at, Part: v1alpha1.SchemaPartValue, Version: 3, Severity: "Caution", Message: "Column note now allows null."},
-		}},
+		}}},
 		{Schema: "public", Name: "lines"},
 	}
 	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
@@ -1006,7 +1049,7 @@ func TestAdminsAcknowledgeSchemaChanges(t *testing.T) {
 	const path = "/api/customer/sources/app/schema-changes/acknowledge"
 	pending := func() []string {
 		t.Helper()
-		acknowledgements, err := f.sources.sources["acme"][0].SchemaAcknowledgements()
+		acknowledgements, err := v1alpha1.SchemaAcknowledgements(&f.sources.sources["acme"][0])
 		if err != nil {
 			t.Fatal(err)
 		}

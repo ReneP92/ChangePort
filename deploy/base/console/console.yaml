@@ -28,6 +28,11 @@ rules:
   - apiGroups: [changeport.io]
     resources: [customsources]
     verbs: [get, list, create, update, patch, delete]
+  # The schema changes of the topics custom sources write, which an admin
+  # acknowledges through an annotation.
+  - apiGroups: [changeport.io]
+    resources: [topicschemas]
+    verbs: [get, list, patch]
   # Customers' Snowflake destinations, in their namespaces; their key
   # Secrets are the destination controller's, which the console never
   # reads (deploy/base/console/write-once-secrets.yaml).

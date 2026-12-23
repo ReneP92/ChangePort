@@ -67,6 +67,13 @@ type CustomSources interface {
 	// Delete deletes a custom source; its finalizer holds it until its
 	// user is gone.
 	Delete(ctx context.Context, source *v1alpha1.CustomSource) error
+	// TopicSchemas returns what became of the schemas of the topics a
+	// customer's custom sources write.
+	TopicSchemas(ctx context.Context, customerID string) ([]v1alpha1.TopicSchemas, error)
+	// AcknowledgeSchemaChanges leaves admins' acknowledgements of a topic's
+	// schema changes for the topic's controller, after those it has yet to
+	// take, refusing a TopicSchemas changed meanwhile.
+	AcknowledgeSchemaChanges(ctx context.Context, schemas *v1alpha1.TopicSchemas, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error
 }
 
 // KubeCustomSources keeps custom sources as CustomSource resources, through
@@ -114,6 +121,20 @@ func (k KubeCustomSources) Create(ctx context.Context, customerID string, source
 		return fmt.Errorf("create custom source %s: %w", source.Name, err)
 	}
 	return nil
+}
+
+// TopicSchemas implements CustomSources.
+func (k KubeCustomSources) TopicSchemas(ctx context.Context, customerID string) ([]v1alpha1.TopicSchemas, error) {
+	var list v1alpha1.TopicSchemasList
+	if err := k.Client.List(ctx, &list, client.InNamespace(namespaceOf(customerID))); err != nil {
+		return nil, fmt.Errorf("list the topics' schemas of customer %s: %w", customerID, err)
+	}
+	return list.Items, nil
+}
+
+// AcknowledgeSchemaChanges implements CustomSources.
+func (k KubeCustomSources) AcknowledgeSchemaChanges(ctx context.Context, schemas *v1alpha1.TopicSchemas, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
+	return acknowledgeSchemaChanges(ctx, k.Client, schemas, "topic "+schemas.Spec.Topic, acknowledgements)
 }
 
 // Update implements CustomSources.
@@ -257,25 +278,33 @@ func (k KubeSources) Update(ctx context.Context, source *v1alpha1.PostgresSource
 
 // AcknowledgeSchemaChanges implements Sources.
 func (k KubeSources) AcknowledgeSchemaChanges(ctx context.Context, source *v1alpha1.PostgresSource, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
-	pending, err := source.SchemaAcknowledgements()
+	return acknowledgeSchemaChanges(ctx, k.Client, source, "source "+source.Name, acknowledgements)
+}
+
+// acknowledgeSchemaChanges adds acknowledgements to the annotation of the
+// object that keeps the changes, which errors call what.
+func acknowledgeSchemaChanges(ctx context.Context, c client.Client, object client.Object, what string, acknowledgements []v1alpha1.SchemaChangeAcknowledgement) error {
+	pending, err := v1alpha1.SchemaAcknowledgements(object)
 	if err != nil {
 		return err
 	}
 	value, err := json.Marshal(append(pending, acknowledgements...))
 	if err != nil {
-		return fmt.Errorf("write the acknowledgements of source %s: %w", source.Name, err)
+		return fmt.Errorf("write the acknowledgements of %s: %w", what, err)
 	}
-	patch := client.MergeFromWithOptions(source.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	if source.Annotations == nil {
-		source.Annotations = map[string]string{}
+	patch := client.MergeFromWithOptions(object.DeepCopyObject().(client.Object), client.MergeFromWithOptimisticLock{})
+	annotations := object.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
 	}
-	source.Annotations[v1alpha1.SchemaAcknowledgementsAnnotation] = string(value)
-	err = k.Client.Patch(ctx, source, patch)
+	annotations[v1alpha1.SchemaAcknowledgementsAnnotation] = string(value)
+	object.SetAnnotations(annotations)
+	err = c.Patch(ctx, object, patch)
 	if apierrors.IsConflict(err) {
-		return fmt.Errorf("source %s: %w", source.Name, ErrSourceChanged)
+		return fmt.Errorf("%s: %w", what, ErrSourceChanged)
 	}
 	if err != nil {
-		return fmt.Errorf("acknowledge schema changes of source %s: %w", source.Name, err)
+		return fmt.Errorf("acknowledge schema changes of %s: %w", what, err)
 	}
 	return nil
 }

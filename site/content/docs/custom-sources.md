@@ -68,7 +68,8 @@ Your program's serializer follows most of these by itself.
   versions (`FULL_TRANSITIVE`). Adding or removing a field is fine when it
   has a default. The registry refuses the rest, such as a new field without
   a default or a changed type, and your program gets the error before it
-  writes anything.
+  writes anything. A few changes it accepts still hurt readers:
+  [Changing a topic's schema](#changing-a-topics-schema) lists them.
 - **A null value deletes.** A message with a key and no value says the row is
   gone.
 - **Topics keep every message** for their retention: a compacted topic can't
@@ -78,6 +79,78 @@ A topic that already holds messages may join, unless its schemas already
 break these rules, such as a key with two versions: the console then says
 which one. Messages from before it joined were never held to the rules, and
 the source's page says so.
+
+## Changing a topic's schema
+
+When your program writes with a changed value schema, its serializer registers
+a new version under `<topic>-value`. The registry checks that readers on
+either version can decode the other's messages, but not that they read what
+you meant. So a few changes pass its check and still hurt the apps that read
+the topic, and Changeport tells you about those.
+
+### What a change does to the apps that read it
+
+This is for apps that read with a fixed schema, such as classes generated
+from the topic's schema. Apps that decode each message with its own schema,
+as Confluent's deserializers do by default, always read the right values, but
+your code sees the new shape, such as a renamed field under its new name.
+
+| Change to the value's schema                                                                                        | An app on the previous schema, reading new messages | An app on the new schema, reading older ones         | The console shows it |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---------------------------------------------------- | -------------------- |
+| Add a field with a default                                                                                          | Reads them                                          | Reads them, with the default                         | Under Changes        |
+| Remove a field that has a default                                                                                   | Reads them, with the default                        | Reads them                                           | Under Changes        |
+| Change a field's default                                                                                            | Reads them                                          | Reads them                                           | Under Changes        |
+| Give a decimal more digits, at the same scale                                                                       | Reads them                                          | Reads them                                           | Under Changes        |
+| Give a decimal fewer digits, at the same scale                                                                      | Reads them                                          | Can meet a value too wide for its type               | As caution           |
+| Add a value to an enum that has a default                                                                           | Reads the new value as the enum's default           | Reads them                                           | As caution           |
+| Rename a field that has a default                                                                                   | Reads the field's default                           | Reads the field's default                            | As dangerous         |
+| Change the scale of a decimal, such as 2 to 4                                                                       | Can read 6.50 as 650.00, without an error           | Can read 6.50 as 0.0650, without an error            | As dangerous         |
+| Change what a number means, such as a time from milliseconds to microseconds, or a plain `long` to a timestamp      | Can read another value, without an error            | Can read another value, without an error             | As dangerous         |
+| Change `bytes` to `string`, or back                                                                                 | Reads the new values as `bytes`, without an error   | Reads the older values as `string`, without an error | As dangerous         |
+| Add a field without a default, remove one that has none, or change a type in any other way, such as `int` to `long` | Never sees one: the registry refuses it             | Never sees one                                       | Not at all           |
+
+A renamed field is one removed and one of the same type added in the same
+version, which is how a rename looks in Avro. When the version adds or removes
+other fields too, Changeport can't tell which became which: it shows them under
+Changes as added and removed, without an alert. Naming the old field in the new
+one's `aliases` lets apps on the new schema read older messages, but not apps
+on the previous schema new ones. The same goes for fields of a record inside
+the value, which the console names after their record, such as `Address.zip`.
+
+### How Changeport tells you
+
+- **Every change** shows under Changes on the topic's page, and on the page
+  of each consumer group that reads it, within about two minutes.
+- **Changes that can hurt your apps,** caution and worse, show on the
+  source's page under their topic, with the consumer groups that read it. A
+  topic that several sources write shows them on each source's page.
+- **Breaking and dangerous changes** raise an alert, one per topic, which
+  admins can turn off. See [A topic's change can break
+  consumers](alerts.md#a-topics-change-can-break-consumers).
+- **Once the apps handle a change,** an admin acknowledges it on the source's
+  page, once for every source that writes the topic.
+
+Changeport follows a topic's schemas from when it joins its first source. What
+changed before then doesn't show, and once no source writes the topic, its
+changes go.
+
+Going back to an earlier schema shows nothing new either, as the registry
+already has it as an earlier version. Apps that had moved to the later schema
+then read the same way as with older messages in the table above.
+
+### Making a change safely
+
+- **Add, don't change.** To change a field's type or scale, or rename it, add
+  a new field with a default and write both. Move your apps to the new one,
+  then remove the old one, which needs a default as well.
+- **Give every field a default** that you may want to remove one day. A field
+  without one stays in the topic's schema for good.
+- **Never change the scale of a decimal in place.** Apps on either schema can
+  read the other's values wrong, without an error.
+- **Give an enum a default** before you add values to it, and make sure your
+  apps handle that default.
+- **To change the key,** or anything else the registry refuses, write to a new
+  topic, and move your apps to it.
 
 ## Landing its topics in Snowflake
 

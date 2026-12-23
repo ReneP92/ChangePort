@@ -2,21 +2,19 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
-	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/provisioning"
 	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
-// SchemaRegistry reads a source's customer's schema registry.
+// SchemaRegistry reads the schema registry in a customer's namespace.
 type SchemaRegistry interface {
 	// Versions lists a subject's versions, oldest first; none when the
 	// registry has no such subject.
-	Versions(ctx context.Context, source *v1alpha1.PostgresSource, subject string) ([]int, error)
+	Versions(ctx context.Context, namespace, subject string) ([]int, error)
 	// Schema returns a version of a subject.
-	Schema(ctx context.Context, source *v1alpha1.PostgresSource, subject string, version int) (schemaregistry.RegisteredSchema, error)
+	Schema(ctx context.Context, namespace, subject string, version int) (schemaregistry.RegisteredSchema, error)
 }
 
 // Registry is the SchemaRegistry of the customer's Apicurio registry,
@@ -46,21 +44,13 @@ func (r *Registry) client() *schemaregistry.Client {
 }
 
 // Versions implements SchemaRegistry.
-func (r *Registry) Versions(ctx context.Context, source *v1alpha1.PostgresSource, subject string) ([]int, error) {
-	versions, err := r.client().Versions(ctx, source.Namespace, subject)
-	if err != nil {
-		return nil, fmt.Errorf("source %s: %w", source.Name, err)
-	}
-	return versions, nil
+func (r *Registry) Versions(ctx context.Context, namespace, subject string) ([]int, error) {
+	return r.client().Versions(ctx, namespace, subject)
 }
 
 // Schema implements SchemaRegistry.
-func (r *Registry) Schema(ctx context.Context, source *v1alpha1.PostgresSource, subject string, version int) (schemaregistry.RegisteredSchema, error) {
-	schema, err := r.client().Schema(ctx, source.Namespace, subject, version)
-	if err != nil {
-		return schema, fmt.Errorf("source %s: %w", source.Name, err)
-	}
-	return schema, nil
+func (r *Registry) Schema(ctx context.Context, namespace, subject string, version int) (schemaregistry.RegisteredSchema, error) {
+	return r.client().Schema(ctx, namespace, subject, version)
 }
 
 // Subjects implements SubjectRules.

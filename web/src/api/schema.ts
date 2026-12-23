@@ -455,7 +455,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Acknowledges the changes of a table's schema that the admin saw, which then no longer alert; for organization admins */
+        /** Acknowledges the changes of the schema of a Postgres source's table, or of a topic a custom source writes, that the admin saw, which then no longer alert; for organization admins */
         post: operations["acknowledgeSchemaChanges"];
         delete?: never;
         options?: never;
@@ -1663,7 +1663,7 @@ export interface components {
         };
         SchemaChangeNotice: {
             /**
-             * @description Value, for the table's columns, or Key
+             * @description Value, for a table's columns or a message's fields, or Key
              * @enum {string}
              */
             part: "Value" | "Key";
@@ -1676,9 +1676,11 @@ export interface components {
             /** Format: date-time */
             at: string;
         };
+        /** @description Names a Postgres source's table by schema and name, or a custom source's topic by topic, whose changes are then acknowledged for every source that writes it */
         SchemaChangesAcknowledgement: {
-            schema: string;
-            name: string;
+            schema?: string;
+            name?: string;
+            topic?: string;
             /** @description The changes the admin saw, which the source may have more of since */
             changes: components["schemas"]["SchemaChangeRef"][];
         };
@@ -1770,6 +1772,8 @@ export interface components {
             joined: boolean;
             /** @description Whether the topic held messages when it joined, which land nowhere */
             heldData: boolean;
+            /** @description The changes of the topic's schema that can hurt its consumers and no admin acknowledged, oldest first, the same on each source that writes the topic; left out in the answers to a new source and a new password */
+            schemaChanges?: components["schemas"]["SchemaChangeNotice"][];
         };
         PostgresSource: {
             /**
@@ -3607,7 +3611,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PostgresSource"];
+                    "application/json": components["schemas"]["Source"];
                 };
             };
             400: components["responses"]["BadRequest"];
