@@ -127,9 +127,14 @@ var customSourceChanged = predicate.Funcs{
 }
 
 // destinationCameOrWent lets through a destination's creation and deletion,
-// not its every status update.
+// and a change of the topics the sink reads for it, not its every status
+// update.
 var destinationCameOrWent = predicate.Funcs{
-	UpdateFunc: func(event.UpdateEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok1 := e.ObjectOld.(*v1alpha1.SnowflakeDestination)
+		after, ok2 := e.ObjectNew.(*v1alpha1.SnowflakeDestination)
+		return ok1 && ok2 && !slices.Equal(before.Spec.Topics, after.Spec.Topics)
+	},
 }
 
 // customerOfObject is the Customer whose namespace an object is in.
@@ -449,8 +454,8 @@ func (r *CustomerReconciler) customSources(ctx context.Context, spec provisionin
 	return sources, nil
 }
 
-// destinations lists the names of the customer's Snowflake destinations,
-// for the sink, which may read their key Secrets.
+// destinations lists the customer's Snowflake destinations, for the sink,
+// which may read their key Secrets and their sources' topics.
 func (r *CustomerReconciler) destinations(ctx context.Context, spec provisioning.Spec) ([]provisioning.Destination, error) {
 	var list v1alpha1.SnowflakeDestinationList
 	if err := r.Client.List(ctx, &list, client.InNamespace(spec.Namespace())); err != nil {
@@ -458,7 +463,10 @@ func (r *CustomerReconciler) destinations(ctx context.Context, spec provisioning
 	}
 	destinations := make([]provisioning.Destination, len(list.Items))
 	for i, destination := range list.Items {
-		destinations[i] = provisioning.Destination{Name: destination.Name, Source: destination.Spec.Source}
+		destinations[i] = provisioning.Destination{
+			Name: destination.Name, Source: destination.Spec.Source,
+			CustomSource: destination.Spec.CustomSource, Topics: destination.Spec.Topics,
+		}
 	}
 	slices.SortFunc(destinations, func(a, b provisioning.Destination) int { return strings.Compare(a.Name, b.Name) })
 	return destinations, nil

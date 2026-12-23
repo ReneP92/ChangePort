@@ -1477,10 +1477,13 @@ type Destination struct {
 	Setup     *DestinationSQL `json:"setup,omitempty"`
 
 	// SetupMessage Why there is no setup SQL yet
-	SetupMessage *string                  `json:"setupMessage,omitempty"`
-	Source       string                   `json:"source"`
-	State        DestinationState         `json:"state"`
-	Tables       []DestinationTableStatus `json:"tables"`
+	SetupMessage *string          `json:"setupMessage,omitempty"`
+	Source       string           `json:"source"`
+	SourceKind   SourceKind       `json:"sourceKind"`
+	State        DestinationState `json:"state"`
+
+	// Tables A Postgres source's tables, or a custom source's topics, each a table of no schema
+	Tables []DestinationTableStatus `json:"tables"`
 
 	// User The service user Changeport signs in as; its role and network policy share its name
 	User      string `json:"user"`
@@ -1497,8 +1500,13 @@ type DestinationState string
 type DestinationChange struct {
 	IntervalSeconds *int32                  `json:"intervalSeconds,omitempty"`
 	State           *DestinationChangeState `json:"state,omitempty"`
-	Tables          *[]TableRef             `json:"tables,omitempty"`
-	Warehouse       *string                 `json:"warehouse,omitempty"`
+
+	// Tables A Postgres source's tables
+	Tables *[]TableRef `json:"tables,omitempty"`
+
+	// Topics A custom source's topics
+	Topics    *[]string `json:"topics,omitempty"`
+	Warehouse *string   `json:"warehouse,omitempty"`
 }
 
 // DestinationChangeState defines model for DestinationChange.State.
@@ -1551,9 +1559,11 @@ type DestinationTable struct {
 
 	// Reason Why it may not
 	Reason *string `json:"reason,omitempty"`
-	Schema string  `json:"schema"`
 
-	// SharesWarehouseTableWith The source's other tables that would land in the same warehouse table, such as auth.users and public.users; a destination delivers one of them
+	// Schema The Postgres table's schema; empty for a custom source's topic, which name names
+	Schema string `json:"schema"`
+
+	// SharesWarehouseTableWith The source's other tables or topics that would land in the same warehouse table, such as auth.users and public.users, or orders.v1 and orders-v1; a destination delivers one of them
 	SharesWarehouseTableWith *[]string `json:"sharesWarehouseTableWith,omitempty"`
 
 	// WarehouseTable The table it lands in, in the destination's schema
@@ -1570,7 +1580,7 @@ type DestinationTableStatus struct {
 	// CaughtUpAt When the table last caught up with every change its source had made; its warehouse table holds them all, so it is at most this far behind
 	CaughtUpAt *time.Time `json:"caughtUpAt,omitempty"`
 
-	// LatestChangeAt When the latest change merged committed in Postgres
+	// LatestChangeAt When the latest change merged committed in Postgres, or was written, for a custom source's topic
 	LatestChangeAt *time.Time `json:"latestChangeAt,omitempty"`
 
 	// Message Why the table is refused, waits or stopped
@@ -1581,11 +1591,19 @@ type DestinationTableStatus struct {
 	Resync *TableResync `json:"resync,omitempty"`
 
 	// Resyncable Whether an admin can resync the table now; the resync endpoint says why not
-	Resyncable     bool                        `json:"resyncable"`
-	RowsMerged     int64                       `json:"rowsMerged"`
-	Schema         string                      `json:"schema"`
-	State          DestinationTableStatusState `json:"state"`
-	WarehouseTable *string                     `json:"warehouseTable,omitempty"`
+	Resyncable bool  `json:"resyncable"`
+	RowsMerged int64 `json:"rowsMerged"`
+
+	// Schema The Postgres table's schema; empty for a custom source's topic, which name names
+	Schema string `json:"schema"`
+
+	// Skippable Whether an admin can skip the message a custom source's topic's table stopped at, or its resync's copy waits at
+	Skippable bool                        `json:"skippable"`
+	State     DestinationTableStatusState `json:"state"`
+
+	// StoppedAt The message of a topic's partition the table or its resync's copy stopped at, as it breaks the rules for its topic (docs/snowflake.md, Messages that break the rules)
+	StoppedAt      *MessagePlace `json:"stoppedAt,omitempty"`
+	WarehouseTable *string       `json:"warehouseTable,omitempty"`
 }
 
 // DestinationTableStatusState defines model for DestinationTableStatus.State.
@@ -1835,6 +1853,19 @@ type Me struct {
 // as a user belongs to one.
 type MeAccess string
 
+// MessagePlace The message of a topic's partition the table or its resync's copy stopped at, as it breaks the rules for its topic (docs/snowflake.md, Messages that break the rules)
+type MessagePlace struct {
+	Offset    int64 `json:"offset"`
+	Partition int32 `json:"partition"`
+}
+
+// MessageSkip The message to skip, the one the topic's table stopped at
+type MessageSkip struct {
+	Offset    int64  `json:"offset"`
+	Partition int32  `json:"partition"`
+	Topic     string `json:"topic"`
+}
+
 // MillisecondsThreshold defines model for MillisecondsThreshold.
 type MillisecondsThreshold struct {
 	Enabled      bool  `json:"enabled"`
@@ -1872,19 +1903,26 @@ type NewCustomer struct {
 // NewCustomerProfile defines model for NewCustomer.Profile.
 type NewCustomerProfile string
 
-// NewDestination defines model for NewDestination.
+// NewDestination A destination of a Postgres source delivers tables, and one of a custom source topics
 type NewDestination struct {
 	// Account The account identifier, ORGANIZATION-ACCOUNT, or its URL
 	Account  string `json:"account"`
 	Database string `json:"database"`
 
 	// IntervalSeconds One of the paces; every 15 minutes if none
-	IntervalSeconds *int32     `json:"intervalSeconds,omitempty"`
-	Name            string     `json:"name"`
-	Schema          string     `json:"schema"`
-	Source          string     `json:"source"`
-	Tables          []TableRef `json:"tables"`
-	Warehouse       string     `json:"warehouse"`
+	IntervalSeconds *int32 `json:"intervalSeconds,omitempty"`
+	Name            string `json:"name"`
+	Schema          string `json:"schema"`
+
+	// Source The Postgres or custom source
+	Source string `json:"source"`
+
+	// Tables A Postgres source's tables
+	Tables *[]TableRef `json:"tables,omitempty"`
+
+	// Topics A custom source's topics
+	Topics    *[]string `json:"topics,omitempty"`
+	Warehouse string    `json:"warehouse"`
 }
 
 // NewEnvironment defines model for NewEnvironment.
@@ -2117,7 +2155,9 @@ type ReceiverStatus struct {
 
 // ResyncRequest defines model for ResyncRequest.
 type ResyncRequest struct {
-	Name   string `json:"name"`
+	Name string `json:"name"`
+
+	// Schema The Postgres table's schema; empty for a custom source's topic, which name names
 	Schema string `json:"schema"`
 }
 
@@ -2404,6 +2444,9 @@ type TableResync struct {
 
 	// State Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
 	State TableResyncState `json:"state"`
+
+	// StoppedAt The message of a topic's partition the table or its resync's copy stopped at, as it breaks the rules for its topic (docs/snowflake.md, Messages that break the rules)
+	StoppedAt *MessagePlace `json:"stoppedAt,omitempty"`
 }
 
 // TableResyncState Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
@@ -2960,7 +3003,7 @@ type GetConsumerGroupLagParams struct {
 
 // ListDestinationTablesParams defines parameters for ListDestinationTables.
 type ListDestinationTablesParams struct {
-	// Source The source whose tables to list
+	// Source The source whose tables or topics to list
 	Source string `form:"source" json:"source"`
 }
 
@@ -3034,6 +3077,9 @@ type ChangeDestinationJSONRequestBody = DestinationChange
 
 // ResyncDestinationTableJSONRequestBody defines body for ResyncDestinationTable for application/json ContentType.
 type ResyncDestinationTableJSONRequestBody = ResyncRequest
+
+// SkipDestinationMessageJSONRequestBody defines body for SkipDestinationMessage for application/json ContentType.
+type SkipDestinationMessageJSONRequestBody = MessageSkip
 
 // CreateEnvironmentJSONRequestBody defines body for CreateEnvironment for application/json ContentType.
 type CreateEnvironmentJSONRequestBody = NewEnvironment
@@ -3347,7 +3393,7 @@ type ServerInterface interface {
 	// GetDestinationOptions What a new Snowflake destination may be, and where Changeport signs in from
 	// (GET /api/customer/destination-options)
 	GetDestinationOptions(w http.ResponseWriter, r *http.Request)
-	// ListDestinationTables The tables of a source a destination may deliver, each with its warehouse table
+	// ListDestinationTables The tables of a Postgres source, or the topics of a custom source, a destination may deliver, each with its warehouse table
 	// (GET /api/customer/destination-tables)
 	ListDestinationTables(w http.ResponseWriter, r *http.Request, params ListDestinationTablesParams)
 	// ListDestinations The customer's Snowflake destinations
@@ -3362,7 +3408,7 @@ type ServerInterface interface {
 	// GetDestination A destination, with its checks, its setup SQL and each table's progress
 	// (GET /api/customer/destinations/{destination})
 	GetDestination(w http.ResponseWriter, r *http.Request, destination DestinationName)
-	// ChangeDestination Changes a destination's tables, warehouse, pace or state, for organization admins
+	// ChangeDestination Changes a destination's tables or topics, warehouse, pace or state, for organization admins
 	// (PATCH /api/customer/destinations/{destination})
 	ChangeDestination(w http.ResponseWriter, r *http.Request, destination DestinationName)
 	// CheckDestination Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
@@ -3371,6 +3417,9 @@ type ServerInterface interface {
 	// ResyncDestinationTable Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
 	// (POST /api/customer/destinations/{destination}/resyncs)
 	ResyncDestinationTable(w http.ResponseWriter, r *http.Request, destination DestinationName)
+	// SkipDestinationMessage Skips the message a custom source's topic stopped at, for organization admins (docs/snowflake.md, Messages that break the rules)
+	// (POST /api/customer/destinations/{destination}/skips)
+	SkipDestinationMessage(w http.ResponseWriter, r *http.Request, destination DestinationName)
 	// ListDiagnoses The common Kafka problems the environment's cluster has, in plain language, the most severe first (docs/diagnosis.md): what is wrong, the numbers that show it and what to do
 	// (GET /api/customer/diagnoses)
 	ListDiagnoses(w http.ResponseWriter, r *http.Request)
@@ -4063,6 +4112,32 @@ func (siw *ServerInterfaceWrapper) ResyncDestinationTable(w http.ResponseWriter,
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ResyncDestinationTable(w, r, destination)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SkipDestinationMessage operation middleware
+func (siw *ServerInterfaceWrapper) SkipDestinationMessage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SkipDestinationMessage(w, r, destination)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5521,6 +5596,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.ChangeDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/checks", wrapper.CheckDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/resyncs", wrapper.ResyncDestinationTable)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/skips", wrapper.SkipDestinationMessage)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts", wrapper.ListAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts/stream", wrapper.StreamAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/team", wrapper.GetTeam)
@@ -7732,6 +7808,113 @@ func (response ResyncDestinationTable409JSONResponse) VisitResyncDestinationTabl
 type ResyncDestinationTable503JSONResponse struct{ NotConfiguredJSONResponse }
 
 func (response ResyncDestinationTable503JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessageRequestObject struct {
+	Destination DestinationName `json:"destination"`
+	Body        *SkipDestinationMessageJSONRequestBody
+}
+
+type SkipDestinationMessageResponseObject interface {
+	VisitSkipDestinationMessageResponse(w http.ResponseWriter) error
+}
+
+type SkipDestinationMessage200JSONResponse Destination
+
+func (response SkipDestinationMessage200JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessage400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SkipDestinationMessage400JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessage401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SkipDestinationMessage401JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessage403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response SkipDestinationMessage403JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessage404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SkipDestinationMessage404JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessage409JSONResponse struct{ ConflictJSONResponse }
+
+func (response SkipDestinationMessage409JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SkipDestinationMessage503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response SkipDestinationMessage503JSONResponse) VisitSkipDestinationMessageResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -12879,7 +13062,7 @@ type StrictServerInterface interface {
 	// GetDestinationOptions What a new Snowflake destination may be, and where Changeport signs in from
 	// (GET /api/customer/destination-options)
 	GetDestinationOptions(ctx context.Context, request GetDestinationOptionsRequestObject) (GetDestinationOptionsResponseObject, error)
-	// ListDestinationTables The tables of a source a destination may deliver, each with its warehouse table
+	// ListDestinationTables The tables of a Postgres source, or the topics of a custom source, a destination may deliver, each with its warehouse table
 	// (GET /api/customer/destination-tables)
 	ListDestinationTables(ctx context.Context, request ListDestinationTablesRequestObject) (ListDestinationTablesResponseObject, error)
 	// ListDestinations The customer's Snowflake destinations
@@ -12894,7 +13077,7 @@ type StrictServerInterface interface {
 	// GetDestination A destination, with its checks, its setup SQL and each table's progress
 	// (GET /api/customer/destinations/{destination})
 	GetDestination(ctx context.Context, request GetDestinationRequestObject) (GetDestinationResponseObject, error)
-	// ChangeDestination Changes a destination's tables, warehouse, pace or state, for organization admins
+	// ChangeDestination Changes a destination's tables or topics, warehouse, pace or state, for organization admins
 	// (PATCH /api/customer/destinations/{destination})
 	ChangeDestination(ctx context.Context, request ChangeDestinationRequestObject) (ChangeDestinationResponseObject, error)
 	// CheckDestination Asks the destination controller to check the account again, such as once the setup SQL ran; for organization admins
@@ -12903,6 +13086,9 @@ type StrictServerInterface interface {
 	// ResyncDestinationTable Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
 	// (POST /api/customer/destinations/{destination}/resyncs)
 	ResyncDestinationTable(ctx context.Context, request ResyncDestinationTableRequestObject) (ResyncDestinationTableResponseObject, error)
+	// SkipDestinationMessage Skips the message a custom source's topic stopped at, for organization admins (docs/snowflake.md, Messages that break the rules)
+	// (POST /api/customer/destinations/{destination}/skips)
+	SkipDestinationMessage(ctx context.Context, request SkipDestinationMessageRequestObject) (SkipDestinationMessageResponseObject, error)
 	// ListDiagnoses The common Kafka problems the environment's cluster has, in plain language, the most severe first (docs/diagnosis.md): what is wrong, the numbers that show it and what to do
 	// (GET /api/customer/diagnoses)
 	ListDiagnoses(ctx context.Context, request ListDiagnosesRequestObject) (ListDiagnosesResponseObject, error)
@@ -13766,6 +13952,39 @@ func (sh *strictHandler) ResyncDestinationTable(w http.ResponseWriter, r *http.R
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ResyncDestinationTableResponseObject); ok {
 		if err := validResponse.VisitResyncDestinationTableResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SkipDestinationMessage operation middleware
+func (sh *strictHandler) SkipDestinationMessage(w http.ResponseWriter, r *http.Request, destination DestinationName) {
+	var request SkipDestinationMessageRequestObject
+
+	request.Destination = destination
+
+	var body SkipDestinationMessageJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.SkipDestinationMessage(ctx, request.(SkipDestinationMessageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SkipDestinationMessage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SkipDestinationMessageResponseObject); ok {
+		if err := validResponse.VisitSkipDestinationMessageResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

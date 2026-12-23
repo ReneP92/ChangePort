@@ -161,27 +161,27 @@ func insertRowsSQL(offsets, columns, values string, partitions int, unless strin
 }
 
 // partitionRows are the bound values of insertRowsSQL's rows: each
-// partition at the end of what the source had committed.
-func partitionRows(name string, kafka topicState) []any {
+// partition at its offset in from.
+func partitionRows(name string, from []int64) []any {
 	var args []any
-	for p, end := range kafka.ends() {
-		args = append(args, name, p, end)
+	for p, at := range from {
+		args = append(args, name, p, at)
 	}
 	return args
 }
 
-// startAttempt starts an attempt of a resync request from the topic's end,
-// unless another sink did, or finished it already, as a sink that read the
-// rows before may think: one locked transaction inserts its rows only if
-// neither the table's rows nor an attempt of the table holds the request,
-// and, if it did, deletes the rows of the table's attempts of other
-// requests.
-func (s *Session) startAttempt(ctx context.Context, warehouseTable, request, attempt string, topic string, kafka topicState) error {
+// startAttempt starts an attempt of a resync request from the offsets from,
+// by partition, unless another sink did, or finished it already, as a sink
+// that read the rows before may think: one locked transaction inserts its
+// rows only if neither the table's rows nor an attempt of the table holds
+// the request, and, if it did, deletes the rows of the table's attempts of
+// other requests.
+func (s *Session) startAttempt(ctx context.Context, warehouseTable, request, attempt string, topic string, kafka topicState, from []int64) error {
 	copyTable := copyPrefix + attempt
 	insert := insertRowsSQL(s.offsets, "TOPIC, TOPIC_ID, REQUEST, RESYNC_OF", "?, ?, ?, ?", len(kafka.partitions),
 		"SELECT 1 FROM "+s.offsets+" WHERE (RESYNC_OF = ? OR TABLE_NAME = ?) AND REQUEST = ?")
 	_, err := s.transact(ctx, []statement{
-		{insert, append(append([]any{topic, kafka.id, request, warehouseTable}, partitionRows(copyTable, kafka)...), warehouseTable, warehouseTable, request)},
+		{insert, append(append([]any{topic, kafka.id, request, warehouseTable}, partitionRows(copyTable, from)...), warehouseTable, warehouseTable, request)},
 		{
 			"DELETE FROM " + s.offsets + " WHERE RESYNC_OF = ? AND REQUEST <> ? AND EXISTS (SELECT 1 FROM " + s.offsets + " WHERE TABLE_NAME = ?)",
 			[]any{warehouseTable, request, copyTable},
@@ -195,7 +195,7 @@ func (s *Session) startAttempt(ctx context.Context, warehouseTable, request, att
 func (s *Session) startInPlace(ctx context.Context, warehouseTable, topic string, kafka topicState) error {
 	insert := insertRowsSQL(s.offsets, "TOPIC, TOPIC_ID, REQUEST", "?, ?, ?", len(kafka.partitions), "SELECT 1 FROM "+s.offsets+" WHERE TABLE_NAME = ?")
 	_, err := s.transact(ctx, []statement{{
-		insert, append(append([]any{topic, kafka.id, v1alpha1.ResyncStart}, partitionRows(warehouseTable, kafka)...), warehouseTable),
+		insert, append(append([]any{topic, kafka.id, v1alpha1.ResyncStart}, partitionRows(warehouseTable, kafka.ends())...), warehouseTable),
 	}}, -1)
 	return err
 }
@@ -651,11 +651,17 @@ func (s *Session) returned(ctx context.Context, request string, args []any, inde
 }
 
 // resyncStatus is a table's resync as its rows say, for its status, with
-// what the source's scan says while it copies, or nil without one.
-func resyncStatus(live, attempt *offsetsRow, scan Scan, destination string) *v1alpha1.TableResync {
+// what the source's scan says while it copies, or where its copy waits, or
+// nil without one.
+func resyncStatus(live, attempt *offsetsRow, scan Scan, destination string, stopped *copyStop) *v1alpha1.TableResync {
 	switch {
 	case attempt != nil && attempt.Failed != "":
 		return &v1alpha1.TableResync{RequestedAt: attempt.Request, Attempt: attempt.attempt(), State: v1alpha1.ResyncFailed, Message: attempt.Failed}
+	case attempt != nil && stopped != nil:
+		return &v1alpha1.TableResync{
+			RequestedAt: attempt.Request, Attempt: attempt.attempt(), State: v1alpha1.ResyncCopying,
+			Message: stopped.reason, StoppedAt: stopped.at,
+		}
 	case attempt != nil:
 		return &v1alpha1.TableResync{
 			RequestedAt: attempt.Request, Attempt: attempt.attempt(), State: v1alpha1.ResyncCopying,
@@ -684,13 +690,19 @@ type Scan struct {
 	Resyncs []string
 	// Message says why it waits or failed.
 	Message string
+	// Topic says the table is a custom source's topic, which no source
+	// copies again: every resync's copy reads the topic itself, so it is
+	// done once it caught up.
+	Topic bool
 }
 
 // serves reports whether the scan serves a resync's key.
-func (s Scan) serves(key string) bool { return slices.Contains(s.Resyncs, key) }
+func (s Scan) serves(key string) bool { return s.Topic || slices.Contains(s.Resyncs, key) }
 
 // done reports whether the scan for a resync's key is done.
-func (s Scan) done(key string) bool { return s.serves(key) && s.State == v1alpha1.SnapshotDone }
+func (s Scan) done(key string) bool {
+	return s.Topic || s.serves(key) && s.State == v1alpha1.SnapshotDone
+}
 
 // failed returns why the scan for a resync's key failed, if it did.
 func (s Scan) failed(key string) string {
@@ -703,6 +715,8 @@ func (s Scan) failed(key string) string {
 // waiting says what a resync waits for of the source, if anything.
 func (s Scan) waiting(key string) string {
 	switch {
+	case s.Topic:
+		return "The copy reads the topic from where it joined the source, then replaces the warehouse table's rows."
 	case !s.serves(key):
 		return "Waiting for the source to copy the table again."
 	case s.State == v1alpha1.SnapshotPending && s.Message != "":

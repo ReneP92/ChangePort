@@ -36,7 +36,10 @@
 # Snowflake destination of the test account (hack/snowflake-sink-test.sh),
 # then proves that every row lands exactly once, from topics of three
 # partitions, while the sink, the Connect worker and a broker are killed and
-# Snowflake refuses for a minute (hack/snowflake-exactly-once-test.sh);
+# Snowflake refuses for a minute (hack/snowflake-exactly-once-test.sh), then
+# lands a custom source's topics from where they joined, exactly once
+# through a sink killed mid-merge, stopping at messages that break the
+# source's rules until they are skipped (hack/snowflake-custom-sink-test.sh);
 # without the test account it skips.
 # The alerts suite sets the demo customer's source thresholds
 # and stalls one of its sources until its alerts fire (hack/cdc-alerts-test.sh), then
@@ -137,6 +140,7 @@ fi
 if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"
   PARTITIONS=3 "$ROOT/hack/snowflake-exactly-once-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/snowflake-custom-sink-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
   "$ROOT/hack/cdc-alerts-test.sh" "$DEMO_CUSTOMER"

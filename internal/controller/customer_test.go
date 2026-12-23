@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -202,6 +203,10 @@ func TestReconcileRendersTheSourcesAndDestinationsAndReportsCDCApart(t *testing.
 	for _, d := range []struct{ namespace, name, source string }{{"customer-acme", "warehouse", "app"}, {"customer-acme", "lake", "billing"}, {"customer-globex", "crm", "crm"}} {
 		sources = append(sources, &v1alpha1.SnowflakeDestination{ObjectMeta: metav1.ObjectMeta{Namespace: d.namespace, Name: d.name}, Spec: v1alpha1.SnowflakeDestinationSpec{Source: d.source}})
 	}
+	sources = append(sources, &v1alpha1.SnowflakeDestination{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "orders"},
+		Spec:       v1alpha1.SnowflakeDestinationSpec{CustomSource: "shop", Topics: []string{"orders", "payments"}},
+	})
 	progress := allReady
 	progress.CDC = provisioning.Readiness{Object: "KafkaConnect customer-acme/changeport-connect", Status: "NotReady=True (Creating)"}
 	provisioner := &fakeProvisioner{progress: progress}
@@ -213,7 +218,12 @@ func TestReconcileRendersTheSourcesAndDestinationsAndReportsCDCApart(t *testing.
 	if want := []provisioning.Source{{Name: "app"}, {Name: "billing"}}; !slices.Equal(provisioner.last.Sources, want) {
 		t.Errorf("sources = %v, want %v, by name", provisioner.last.Sources, want)
 	}
-	if want := []provisioning.Destination{{Name: "lake", Source: "billing"}, {Name: "warehouse", Source: "app"}}; !slices.Equal(provisioner.last.Destinations, want) {
+	want := []provisioning.Destination{
+		{Name: "lake", Source: "billing"},
+		{Name: "orders", CustomSource: "shop", Topics: []string{"orders", "payments"}},
+		{Name: "warehouse", Source: "app"},
+	}
+	if !reflect.DeepEqual(provisioner.last.Destinations, want) {
 		t.Errorf("destinations = %v, want %v, by name", provisioner.last.Destinations, want)
 	}
 	if result.RequeueAfter != pollInterval {

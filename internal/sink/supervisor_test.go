@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -430,5 +431,119 @@ func TestATablesFailuresSayWhenTheyBegan(t *testing.T) {
 	m.failed("lake", "public.orders", snowflake.KindAuthentication, true)
 	if n := testutil.CollectAndCount(m.failingSince); n != 0 {
 		t.Errorf("a stopped table still fails: %d series", n)
+	}
+}
+
+// A custom source's destination lands each of its topics that joined the
+// source and is not refused, from where it joined; a skip of the message a
+// table stopped at wakes the engine, and resumes the table.
+func TestACustomDestinationsTopicsLandFromWhereTheyJoined(t *testing.T) {
+	const topicID = "0123456789abcdef0123456789abcdef"
+	source := &v1alpha1.CustomSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: testNamespace},
+		Spec:       v1alpha1.CustomSourceSpec{Topics: []string{"orders", "refunds", "returns", "payments"}},
+		Status: v1alpha1.CustomSourceStatus{Topics: []v1alpha1.CustomSourceTopic{
+			{Name: "orders", JoinedAt: []v1alpha1.PartitionOffset{{Partition: 0, Offset: 5}, {Partition: 2, Offset: 7}}},
+			{Name: "payments", JoinedAt: []v1alpha1.PartitionOffset{{Partition: 0, Offset: 40}}},
+			{Name: "refunds", JoinedAt: []v1alpha1.PartitionOffset{{Partition: 0, Offset: 0}}},
+		}},
+	}
+	stoppedAt := v1alpha1.MessagePlace{Topic: "orders", TopicID: topicID, Partition: 2, Offset: 9}
+	copyAt := v1alpha1.MessagePlace{Topic: "payments", TopicID: topicID, Partition: 0, Offset: 41}
+	destination := landingDestination()
+	destination.Spec.Source, destination.Spec.Tables = "", nil
+	destination.Spec.CustomSource, destination.Spec.Topics = "shop", []string{"orders", "refunds", "returns", "payments"}
+	destination.Spec.Skips = []v1alpha1.MessagePlace{{Topic: "refunds", TopicID: topicID, Partition: 0, Offset: 1}}
+	destination.Status.Tables = []v1alpha1.DestinationTableStatus{
+		{Name: "orders", WarehouseTable: "ORDERS", State: v1alpha1.TableStopped, StoppedAt: &stoppedAt},
+		{Name: "refunds", WarehouseTable: "REFUNDS", State: v1alpha1.TableRefused},
+		{Name: "returns", WarehouseTable: "RETURNS", State: v1alpha1.TablePending},
+		{
+			Name: "payments", WarehouseTable: "PAYMENTS", State: v1alpha1.TableStopped,
+			Resync: &v1alpha1.TableResync{RequestedAt: "2026-12-22T10:00:00Z", Attempt: "a1", State: v1alpha1.ResyncCopying, StoppedAt: &copyAt},
+		},
+	}
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+	d := e.latest(t)
+	if !d.Custom || d.Source != "shop" || len(d.Tables) != 2 {
+		t.Fatalf("the destination %+v, want orders and payments: refunds is refused, returns has not joined", d)
+	}
+	orders := d.Tables[0]
+	if orders.Table != (cdc.Table{Name: "orders"}) || !slices.Equal(orders.JoinedAt, []int64{5, 0, 7}) || !orders.Scan.Topic ||
+		!orders.Stopped || orders.Resume || len(orders.Skips) != 0 || orders.CopyOnly {
+		t.Errorf("orders %+v, want stopped from where it joined, with none of refunds' skips", orders)
+	}
+	// Its resync as reported goes along, whose copy's stop a pass that
+	// fails for now keeps.
+	if payments := d.Tables[1]; payments.Table != (cdc.Table{Name: "payments"}) || payments.Resync == nil || payments.Resync.StoppedAt == nil ||
+		*payments.Resync.StoppedAt != copyAt || !slices.Equal(payments.JoinedAt, []int64{40}) {
+		t.Errorf("payments %+v, want its resync waiting at %+v, from offset 40", payments, copyAt)
+	}
+
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	destination.Spec.Skips = append(destination.Spec.Skips, stoppedAt)
+	if err := c.Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if !e.woken(t) {
+		t.Error("the skip did not wake the engine")
+	}
+	if orders := e.latest(t).Tables[0]; !orders.Resume || !slices.Equal(orders.Skips, []v1alpha1.MessagePlace{stoppedAt}) {
+		t.Errorf("orders %+v, want it resuming past its skip", orders)
+	}
+
+	// Skipping the message a resync's copy waits at wakes the engine too.
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	destination.Spec.Skips = append(destination.Spec.Skips, copyAt)
+	if err := c.Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if !e.woken(t) {
+		t.Error("the skip of the copy's message did not wake the engine")
+	}
+	if payments := e.latest(t).Tables[1]; !slices.Equal(payments.Skips, []v1alpha1.MessagePlace{copyAt}) {
+		t.Errorf("payments %+v, want its copy reading past its skip", payments)
+	}
+}
+
+// The message a table stopped at is written with its stop, and goes once
+// it resumes.
+func TestTheReporterWritesWhereATableStopped(t *testing.T) {
+	destination := landingDestination()
+	_, _, c := newSupervisor(t, destination)
+	r := &StatusReporter{Client: c, Namespace: testNamespace}
+	at := v1alpha1.MessagePlace{Topic: "app.public.orders", TopicID: "0123456789abcdef0123456789abcdef", Partition: 1, Offset: 7}
+	stoppedAt := func() *v1alpha1.MessagePlace {
+		t.Helper()
+		if err := r.Report(t.Context(), "warehouse", Progress{Table: tableNamed("orders"), State: v1alpha1.TableStopped, Message: "Not Avro.", StoppedAt: &at}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+			t.Fatal(err)
+		}
+		return destination.Status.Tables[0].StoppedAt
+	}
+	if got := stoppedAt(); got == nil || *got != at {
+		t.Errorf("stopped at %+v, want %+v", got, at)
+	}
+	at.Offset = 9
+	if got := stoppedAt(); got == nil || got.Offset != 9 {
+		t.Errorf("stopped again at %+v, want offset 9", got)
+	}
+	if err := r.Report(t.Context(), "warehouse", Progress{Table: tableNamed("orders"), State: v1alpha1.TableMerging}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	if orders := destination.Status.Tables[0]; orders.State != v1alpha1.TableMerging || orders.StoppedAt != nil {
+		t.Errorf("resumed, orders %+v", orders)
 	}
 }

@@ -20,6 +20,9 @@ spec:
     - jsonPath: .spec.source
       name: Source
       type: string
+    - jsonPath: .spec.customSource
+      name: Custom Source
+      type: string
     - jsonPath: .spec.account
       name: Account
       type: string
@@ -40,9 +43,10 @@ spec:
       openAPIV3Schema:
         description: |-
           SnowflakeDestination delivers tables of one of a customer's Postgres
-          sources into their Snowflake account, each merged by primary key into a
-          table of its own (docs/snowflake.md). It lives in the customer's
-          namespace, and its name follows the rules of snowflake.ValidateName.
+          sources, or topics of one of their custom sources, into their Snowflake
+          account, each merged by key into a table of its own (docs/snowflake.md).
+          It lives in the customer's namespace, and its name follows the rules of
+          snowflake.ValidateName.
         properties:
           apiVersion:
             description: |-
@@ -64,7 +68,8 @@ spec:
           spec:
             description: |-
               SnowflakeDestinationSpec is where in a customer's Snowflake account the
-              tables of one of their Postgres sources land.
+              tables of one of their sources land: a Postgres source's tables, or a
+              custom source's topics (docs/custom-sources.md, Landing in Snowflake).
             properties:
               account:
                 description: |-
@@ -76,6 +81,17 @@ spec:
                 type: string
                 x-kubernetes-validations:
                 - message: the account cannot change
+                  rule: self == oldSelf
+              customSource:
+                description: |-
+                  CustomSource is the CustomSource in the destination's namespace whose
+                  topics it delivers. It cannot change.
+                maxLength: 40
+                minLength: 1
+                pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: the source cannot change
                   rule: self == oldSelf
               database:
                 description: |-
@@ -131,6 +147,39 @@ spec:
                 x-kubernetes-validations:
                 - message: the schema cannot change
                   rule: self == oldSelf
+              skips:
+                description: |-
+                  Skips are the messages every read of the destination's tables skips,
+                  a resync's included, as an admin chose in the console: each one a
+                  table stopped at, as it breaks its source's rules.
+                items:
+                  description: MessagePlace is where a message is in a topic.
+                  properties:
+                    offset:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    partition:
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    topic:
+                      type: string
+                    topicID:
+                      description: |-
+                        TopicID is the topic's ID, in hex, which a topic made again of the
+                        same name does not have.
+                      pattern: ^[0-9a-f]{32}$
+                      type: string
+                  required:
+                  - offset
+                  - partition
+                  - topic
+                  - topicID
+                  type: object
+                maxItems: 1000
+                type: array
+                x-kubernetes-list-type: atomic
               source:
                 description: |-
                   Source is the PostgresSource in the destination's namespace whose
@@ -154,8 +203,8 @@ spec:
                 type: string
               tables:
                 description: |-
-                  Tables are the source's tables the destination delivers, each into
-                  a warehouse table of its own.
+                  Tables are the Postgres source's tables the destination delivers,
+                  each into a warehouse table of its own.
                 items:
                   description: |-
                     PostgresTable is a table a source syncs into its own topic,
@@ -183,6 +232,18 @@ spec:
                 - schema
                 - name
                 x-kubernetes-list-type: map
+              topics:
+                description: |-
+                  Topics are the custom source's topics the destination delivers, each
+                  into a warehouse table named after it.
+                items:
+                  maxLength: 200
+                  pattern: ^[a-zA-Z0-9._-]+$
+                  type: string
+                maxItems: 50
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
               warehouse:
                 description: |-
                   Warehouse is the warehouse that loads and merges the tables, as
@@ -195,10 +256,19 @@ spec:
             - database
             - id
             - schema
-            - source
-            - tables
             - warehouse
             type: object
+            x-kubernetes-validations:
+            - message: 'a destination names one source: source for a Postgres source,
+                or customSource for a custom source'
+              rule: has(self.source) != has(self.customSource)
+            - message: a Postgres source's destination delivers tables, not topics
+              rule: '!has(self.source) || (has(self.tables) && !has(self.topics))'
+            - message: a custom source's destination delivers topics, not tables
+              rule: '!has(self.customSource) || (has(self.topics) && !has(self.tables))'
+            - message: the source cannot change
+              rule: has(self.source) == has(oldSelf.source) && has(self.customSource)
+                == has(oldSelf.customSource)
           status:
             description: SnowflakeDestinationStatus is how far the destination is.
             properties:
@@ -342,7 +412,7 @@ spec:
                     latestChangeAt:
                       description: |-
                         LatestChangeAt is when the latest change merged committed in
-                        Postgres.
+                        Postgres, or, for a custom source's topic, was written to it.
                       format: date-time
                       type: string
                     message:
@@ -358,7 +428,8 @@ spec:
                       format: date-time
                       type: string
                     name:
-                      description: Name is the source table's name.
+                      description: Name is the source table's name, or the custom
+                        source's topic.
                       type: string
                     resync:
                       description: Resync is how far the table's latest resync is.
@@ -389,6 +460,34 @@ spec:
                           - Done
                           - Failed
                           type: string
+                        stoppedAt:
+                          description: |-
+                            StoppedAt is, of a custom source's topic, the message the resync's
+                            copy waits at, which an admin may skip as a table's, while it waits
+                            there.
+                          properties:
+                            offset:
+                              format: int64
+                              minimum: 0
+                              type: integer
+                            partition:
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            topic:
+                              type: string
+                            topicID:
+                              description: |-
+                                TopicID is the topic's ID, in hex, which a topic made again of the
+                                same name does not have.
+                              pattern: ^[0-9a-f]{32}$
+                              type: string
+                          required:
+                          - offset
+                          - partition
+                          - topic
+                          - topicID
+                          type: object
                       required:
                       - requestedAt
                       - state
@@ -399,7 +498,9 @@ spec:
                       format: int64
                       type: integer
                     schema:
-                      description: Schema is the source table's schema.
+                      description: |-
+                        Schema is the source table's schema; empty for a custom source's
+                        topic.
                       type: string
                     state:
                       description: State is Pending, Refused, Creating, Loading, Merging
@@ -412,6 +513,34 @@ spec:
                       - Merging
                       - Stopped
                       type: string
+                    stoppedAt:
+                      description: |-
+                        StoppedAt is, of a custom source's topic, the message the table
+                        stopped at, while it is stopped at one that cannot land, which an
+                        admin may skip (spec.skips).
+                      properties:
+                        offset:
+                          format: int64
+                          minimum: 0
+                          type: integer
+                        partition:
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        topic:
+                          type: string
+                        topicID:
+                          description: |-
+                            TopicID is the topic's ID, in hex, which a topic made again of the
+                            same name does not have.
+                          pattern: ^[0-9a-f]{32}$
+                          type: string
+                      required:
+                      - offset
+                      - partition
+                      - topic
+                      - topicID
+                      type: object
                     warehouseTable:
                       description: |-
                         WarehouseTable is the warehouse table it lands in, in the

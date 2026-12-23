@@ -167,6 +167,26 @@ func WarehouseName(postgres string) string {
 	return postgres
 }
 
+// TableWarehouseName returns the name of a source's table's warehouse
+// table: the Postgres table's name, without its schema, as all of a
+// destination's tables land in its one schema; or a custom source's topic,
+// its dots and dashes as underscores, so that orders.v1 lands in ORDERS_V1.
+func TableWarehouseName(table cdc.Table) string {
+	if table.Schema == "" {
+		return WarehouseName(strings.NewReplacer(".", "_", "-", "_").Replace(table.Name))
+	}
+	return WarehouseName(table.Name)
+}
+
+// Noun names a source's table in a sentence: table public.orders, or topic
+// orders.v1.
+func Noun(table cdc.Table) string {
+	if table.Schema == "" {
+		return "topic " + table.Name
+	}
+	return "table " + table.String()
+}
+
 // TableName is the warehouse table of one of a destination's tables, and
 // the problem that stops the table from having it, if any.
 type TableName struct {
@@ -176,14 +196,14 @@ type TableName struct {
 }
 
 // TableNames returns the warehouse tables of a destination's tables, in the
-// order of the tables, each with the problem that stops it, if any. The
-// warehouse table's name is the Postgres table's, without its schema, as
-// all of a destination's tables land in its one schema; two tables of the
-// same name in different Postgres schemas therefore need two destinations.
+// order of the tables, each with the problem that stops it, if any, as
+// TableWarehouseName names them; two tables of the same name in different
+// Postgres schemas, or topics orders.v1 and orders-v1, therefore need two
+// destinations.
 func TableNames(tables []cdc.Table) []TableName {
 	result := make([]TableName, len(tables))
 	for i, table := range tables {
-		result[i] = TableName{Table: table, Name: WarehouseName(table.Name)}
+		result[i] = TableName{Table: table, Name: TableWarehouseName(table)}
 		result[i].Problem = nameProblem(result[i].Name)
 	}
 	for i := range result {
@@ -192,7 +212,7 @@ func TableNames(tables []cdc.Table) []TableName {
 		}
 		j := slices.IndexFunc(result, func(other TableName) bool { return other.Name == result[i].Name })
 		if j != i {
-			result[i].Problem = fmt.Sprintf("its warehouse table %s would be table %s's too; deliver one of them in another destination, to another schema", result[i].Name, result[j].Table)
+			result[i].Problem = fmt.Sprintf("its warehouse table %s would be %s's too; deliver one of them in another destination, to another schema", result[i].Name, Noun(result[j].Table))
 		}
 	}
 	return result

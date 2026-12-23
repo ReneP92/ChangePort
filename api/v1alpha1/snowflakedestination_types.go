@@ -127,7 +127,13 @@ const SnowflakeKeySecretType = "changeport.io/snowflake-key"
 const SnowflakePrivateKeyKey = "private-key.pem"
 
 // SnowflakeDestinationSpec is where in a customer's Snowflake account the
-// tables of one of their Postgres sources land.
+// tables of one of their sources land: a Postgres source's tables, or a
+// custom source's topics (docs/custom-sources.md, Landing in Snowflake).
+//
+// +kubebuilder:validation:XValidation:rule="has(self.source) != has(self.customSource)",message="a destination names one source: source for a Postgres source, or customSource for a custom source"
+// +kubebuilder:validation:XValidation:rule="!has(self.source) || (has(self.tables) && !has(self.topics))",message="a Postgres source's destination delivers tables, not topics"
+// +kubebuilder:validation:XValidation:rule="!has(self.customSource) || (has(self.topics) && !has(self.tables))",message="a custom source's destination delivers topics, not tables"
+// +kubebuilder:validation:XValidation:rule="has(self.source) == has(oldSelf.source) && has(self.customSource) == has(oldSelf.customSource)",message="the source cannot change"
 type SnowflakeDestinationSpec struct {
 	// ID makes the names the destination leaves in the customer's account
 	// unique to it: its user, role and network policy are
@@ -144,7 +150,17 @@ type SnowflakeDestinationSpec struct {
 	// +kubebuilder:validation:MaxLength=40
 	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the source cannot change"
-	Source string `json:"source"`
+	// +optional
+	Source string `json:"source,omitempty"`
+
+	// CustomSource is the CustomSource in the destination's namespace whose
+	// topics it delivers. It cannot change.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the source cannot change"
+	// +optional
+	CustomSource string `json:"customSource,omitempty"`
 
 	// Account is the Snowflake account's identifier, ORGANIZATION-ACCOUNT,
 	// as snowflake.NormalizeAccount writes it. It cannot change: the
@@ -174,14 +190,33 @@ type SnowflakeDestinationSpec struct {
 	// +kubebuilder:validation:Pattern=`^[A-Z_][A-Z0-9_$]*$`
 	Warehouse string `json:"warehouse"`
 
-	// Tables are the source's tables the destination delivers, each into
-	// a warehouse table of its own.
+	// Tables are the Postgres source's tables the destination delivers,
+	// each into a warehouse table of its own.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=200
 	// +listType=map
 	// +listMapKey=schema
 	// +listMapKey=name
-	Tables []PostgresTable `json:"tables"`
+	// +optional
+	Tables []PostgresTable `json:"tables,omitempty"`
+
+	// Topics are the custom source's topics the destination delivers, each
+	// into a warehouse table named after it.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:Pattern=`^[a-zA-Z0-9._-]+$`
+	// +listType=set
+	// +optional
+	Topics []string `json:"topics,omitempty"`
+
+	// Skips are the messages every read of the destination's tables skips,
+	// a resync's included, as an admin chose in the console: each one a
+	// table stopped at, as it breaks its source's rules.
+	// +kubebuilder:validation:MaxItems=1000
+	// +listType=atomic
+	// +optional
+	Skips []MessagePlace `json:"skips,omitempty"`
 
 	// Deletes is how a deleted row lands: Mark keeps it, marked deleted.
 	// +kubebuilder:validation:Enum=Mark
@@ -240,12 +275,26 @@ type DestinationChecks struct {
 	Results []DestinationCheck `json:"results,omitempty"`
 }
 
+// MessagePlace is where a message is in a topic.
+type MessagePlace struct {
+	Topic string `json:"topic"`
+	// TopicID is the topic's ID, in hex, which a topic made again of the
+	// same name does not have.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	TopicID string `json:"topicID"`
+	// +kubebuilder:validation:Minimum=0
+	Partition int32 `json:"partition"`
+	// +kubebuilder:validation:Minimum=0
+	Offset int64 `json:"offset"`
+}
+
 // DestinationTableStatus is how far one of a destination's tables is.
 type DestinationTableStatus struct {
-	// Schema is the source table's schema.
+	// Schema is the source table's schema; empty for a custom source's
+	// topic.
 	Schema string `json:"schema"`
 
-	// Name is the source table's name.
+	// Name is the source table's name, or the custom source's topic.
 	Name string `json:"name"`
 
 	// WarehouseTable is the warehouse table it lands in, in the
@@ -262,13 +311,19 @@ type DestinationTableStatus struct {
 	RowsMerged int64 `json:"rowsMerged,omitempty"`
 
 	// LatestChangeAt is when the latest change merged committed in
-	// Postgres.
+	// Postgres, or, for a custom source's topic, was written to it.
 	// +optional
 	LatestChangeAt *metav1.Time `json:"latestChangeAt,omitempty"`
 
 	// Message says why the table is refused, waits or stopped.
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// StoppedAt is, of a custom source's topic, the message the table
+	// stopped at, while it is stopped at one that cannot land, which an
+	// admin may skip (spec.skips).
+	// +optional
+	StoppedAt *MessagePlace `json:"stoppedAt,omitempty"`
 
 	// MissedChangesSince is when the destination controller found the table
 	// missed changes, such as the deletes made while the source did not
@@ -301,6 +356,12 @@ type TableResync struct {
 	// Message says what the resync waits for, or why it failed.
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// StoppedAt is, of a custom source's topic, the message the resync's
+	// copy waits at, which an admin may skip as a table's, while it waits
+	// there.
+	// +optional
+	StoppedAt *MessagePlace `json:"stoppedAt,omitempty"`
 
 	// FinishedAt is when the copy replaced the warehouse table's rows.
 	// +optional
@@ -343,14 +404,16 @@ type SnowflakeDestinationStatus struct {
 }
 
 // SnowflakeDestination delivers tables of one of a customer's Postgres
-// sources into their Snowflake account, each merged by primary key into a
-// table of its own (docs/snowflake.md). It lives in the customer's
-// namespace, and its name follows the rules of snowflake.ValidateName.
+// sources, or topics of one of their custom sources, into their Snowflake
+// account, each merged by key into a table of its own (docs/snowflake.md).
+// It lives in the customer's namespace, and its name follows the rules of
+// snowflake.ValidateName.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=sfdest
 // +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.source`
+// +kubebuilder:printcolumn:name="Custom Source",type=string,JSONPath=`.spec.customSource`
 // +kubebuilder:printcolumn:name="Account",type=string,JSONPath=`.spec.account`
 // +kubebuilder:printcolumn:name="Schema",type=string,JSONPath=`.spec.schema`
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.spec.state`
@@ -372,6 +435,32 @@ type SnowflakeDestinationList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []SnowflakeDestination `json:"items"`
+}
+
+// SourceName is the name of the destination's source, of either kind: no
+// two sources share a name.
+func (d *SnowflakeDestination) SourceName() string {
+	if d.Spec.CustomSource != "" {
+		return d.Spec.CustomSource
+	}
+	return d.Spec.Source
+}
+
+// Custom reports whether the destination delivers a custom source's topics.
+func (d *SnowflakeDestination) Custom() bool { return d.Spec.CustomSource != "" }
+
+// SourceTables are the tables the destination delivers: its Postgres
+// source's tables, or its custom source's topics, each as the table of no
+// schema named after it.
+func (d *SnowflakeDestination) SourceTables() []PostgresTable {
+	if !d.Custom() {
+		return d.Spec.Tables
+	}
+	tables := make([]PostgresTable, len(d.Spec.Topics))
+	for i, topic := range d.Spec.Topics {
+		tables[i] = PostgresTable{Name: topic}
+	}
+	return tables
 }
 
 // Lands reports whether the sink runs the destination's engine: it runs, is not

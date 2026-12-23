@@ -82,10 +82,14 @@ func (s *Supervisor) Sync(ctx context.Context) error {
 	if err := s.Client.List(ctx, &sources, client.InNamespace(s.Namespace)); err != nil {
 		return err
 	}
+	var customSources v1alpha1.CustomSourceList
+	if err := s.Client.List(ctx, &customSources, client.InNamespace(s.Namespace)); err != nil {
+		return err
+	}
 	landing := map[string]bool{}
 	for i := range destinations.Items {
 		d := &destinations.Items[i]
-		destination, ok, err := s.destination(ctx, d, sources.Items)
+		destination, ok, err := s.destination(ctx, d, sources.Items, customSources.Items)
 		if err != nil {
 			s.Logger.Warn("could not read a destination", "destination", d.Name, "error", err.Error())
 			// Its engine keeps running as it was.
@@ -117,13 +121,23 @@ func (s *Supervisor) Sync(ctx context.Context) error {
 
 // destination is a destination as its engine catches it up, or false if it
 // does not land.
-func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDestination, sources []v1alpha1.PostgresSource) (Destination, bool, error) {
+func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDestination, sources []v1alpha1.PostgresSource, customSources []v1alpha1.CustomSource) (Destination, bool, error) {
 	if !d.Lands() {
 		return Destination{}, false, nil
 	}
-	i := slices.IndexFunc(sources, func(source v1alpha1.PostgresSource) bool { return source.Name == d.Spec.Source })
-	if i < 0 {
-		return Destination{}, false, nil
+	var tables []DestinationTable
+	if d.Custom() {
+		i := slices.IndexFunc(customSources, func(source v1alpha1.CustomSource) bool { return source.Name == d.Spec.CustomSource })
+		if i < 0 {
+			return Destination{}, false, nil
+		}
+		tables = topicsOf(d, &customSources[i])
+	} else {
+		i := slices.IndexFunc(sources, func(source v1alpha1.PostgresSource) bool { return source.Name == d.Spec.Source })
+		if i < 0 {
+			return Destination{}, false, nil
+		}
+		tables = tablesOf(d, &sources[i])
 	}
 	names, err := snowflake.NamesFor(d.Name, d.Spec.ID)
 	if err != nil {
@@ -142,12 +156,12 @@ func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDesti
 		return Destination{}, false, fmt.Errorf("the key Secret %s: %w", secret.Name, err)
 	}
 	return Destination{
-		Name: d.Name, Source: d.Spec.Source, Names: names,
+		Name: d.Name, Source: d.SourceName(), Custom: d.Custom(), Names: names,
 		Account: snowflake.Account{
 			Identifier: d.Spec.Account, User: names.User, Key: key,
 			Role: names.Role, Warehouse: d.Spec.Warehouse, Database: d.Spec.Database, Schema: d.Spec.Schema,
 		},
-		Tables:   tablesOf(d, &sources[i]),
+		Tables:   tables,
 		Requests: s.requests(d),
 	}, true, nil
 }
@@ -165,7 +179,7 @@ func (s *Supervisor) requests(d *v1alpha1.SnowflakeDestination) map[cdc.Table]st
 		return nil
 	}
 	requests := map[cdc.Table]string{}
-	for _, t := range d.Spec.Tables {
+	for _, t := range d.SourceTables() {
 		table := cdc.Table{Schema: t.Schema, Name: t.Name}
 		if request := byName[table.String()]; request != "" {
 			requests[table] = request
@@ -200,23 +214,68 @@ func tablesOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource)
 		if copyOnly {
 			table.MissedChangesSince = t.MissedChangesSince.Time
 		}
-		tables = append(tables, table)
+		tables = append(tables, withSkips(table, d, t))
 	}
 	return tables
 }
 
+// topicsOf are the custom source's topics of the destination that are not
+// refused, each with where it joined the source.
+func topicsOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.CustomSource) []DestinationTable {
+	var tables []DestinationTable
+	for _, t := range d.Status.Tables {
+		i := slices.IndexFunc(source.Status.Topics, func(topic v1alpha1.CustomSourceTopic) bool { return topic.Name == t.Name })
+		if t.State == v1alpha1.TableRefused || t.WarehouseTable == "" || i < 0 {
+			continue
+		}
+		joined := source.Status.Topics[i].JoinedAt
+		table := DestinationTable{
+			Table: cdc.Table{Name: t.Name}, Warehouse: t.WarehouseTable,
+			Scan: Scan{Topic: true}, Stopped: t.State == v1alpha1.TableStopped, Resync: t.Resync,
+		}
+		for _, at := range joined {
+			// A partition missing is one made after the topic joined, all
+			// of which the source wrote.
+			for int(at.Partition) >= len(table.JoinedAt) {
+				table.JoinedAt = append(table.JoinedAt, 0)
+			}
+			table.JoinedAt[at.Partition] = at.Offset
+		}
+		tables = append(tables, withSkips(table, d, t))
+	}
+	return tables
+}
+
+// withSkips gives a table the destination's skips of its topic, and says
+// whether it resumes past the message it stopped at.
+func withSkips(table DestinationTable, d *v1alpha1.SnowflakeDestination, t v1alpha1.DestinationTableStatus) DestinationTable {
+	topic := cdc.SourceTopic(d.SourceName(), table.Table)
+	for _, skip := range d.Spec.Skips {
+		if skip.Topic == topic {
+			table.Skips = append(table.Skips, skip)
+		}
+	}
+	if at := t.StoppedAt; at != nil && t.State == v1alpha1.TableStopped {
+		table.Resume = table.skips(at.TopicID, at.Partition, at.Offset)
+	}
+	return table
+}
+
 // resyncSignature sums up what a destination's resyncs wait for: its
-// requests, and its tables' scans, but not its own progress, so that its
-// reports do not wake it.
+// requests, and its tables' scans, and which of its tables resume past a
+// message skipped, and the skips a resync's copy waits for, but not its own
+// progress, so that its reports do not wake it.
 func resyncSignature(d Destination) string {
 	type table struct {
 		Table   string
 		Request string
 		Scan    Scan
+		Resume  bool
+		Skips   int
 	}
 	var tables []table
 	for _, t := range d.Tables {
-		tables = append(tables, table{t.Table.String(), d.Requests[t.Table], t.Scan})
+		tables = append(tables, table{t.Table.String(), d.Requests[t.Table], t.Scan, t.Resume, len(t.Skips)})
 	}
 	signature, _ := json.Marshal(tables)
 	return string(signature)

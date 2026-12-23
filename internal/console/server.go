@@ -1550,6 +1550,19 @@ func (s *Server) ChangeTopic(ctx context.Context, request api.ChangeTopicRequest
 		return api.ChangeTopic409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(problem(http.StatusConflict,
 			"The topic belongs to a Postgres source", fmt.Sprintf("Postgres source %s writes topic %s, and keeps its settings.", source, request.Topic)))}, nil
 	}
+	if request.Body.Partitions != nil {
+		destination, err := s.landingDestination(ctx, customer.Name, request.Topic, owned[request.Topic])
+		if err != nil {
+			return nil, err
+		}
+		if destination != "" {
+			p := problem(http.StatusConflict, "A Snowflake destination lands the topic", fmt.Sprintf(
+				"The destination %s lands topic %s, whose keys keep their order only while they keep their partitions. Remove the topic from the destination to add partitions.",
+				destination, request.Topic))
+			p.Field = ptr.To("partitions")
+			return api.ChangeTopic409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(p)}, nil
+		}
+	}
 	policy, err := topicPolicy(customer)
 	if err != nil {
 		return nil, err

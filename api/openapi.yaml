@@ -795,17 +795,17 @@ paths:
   /api/customer/destination-tables:
     get:
       operationId: listDestinationTables
-      summary: The tables of a source a destination may deliver, each with its warehouse table
+      summary: The tables of a Postgres source, or the topics of a custom source, a destination may deliver, each with its warehouse table
       parameters:
         - name: source
           in: query
           required: true
-          description: The source whose tables to list
+          description: The source whose tables or topics to list
           schema:
             type: string
       responses:
         "200":
-          description: The source's tables, in its order
+          description: The source's tables or topics, in its order
           content:
             application/json:
               schema:
@@ -895,7 +895,7 @@ paths:
           $ref: "#/components/responses/NotConfigured"
     patch:
       operationId: changeDestination
-      summary: Changes a destination's tables, warehouse, pace or state, for organization admins
+      summary: Changes a destination's tables or topics, warehouse, pace or state, for organization admins
       requestBody:
         required: true
         content:
@@ -977,7 +977,7 @@ paths:
     post:
       operationId: resyncDestinationTable
       summary: Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
-      description: The source copies the table again, read-only, and a fresh copy catches up beside the warehouse table, which stays readable and keeps merging, then replaces its rows in one step. A resync asked for while one runs starts over.
+      description: The source copies the table again, read-only, and a fresh copy catches up beside the warehouse table, which stays readable and keeps merging, then replaces its rows in one step; a custom source's topic is read again instead, from where it joined the source or its oldest message if later. A resync asked for while one runs starts over.
       requestBody:
         required: true
         content:
@@ -987,6 +987,38 @@ paths:
       responses:
         "202":
           description: The destination, whose table's resync answers the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /api/customer/destinations/{destination}/skips:
+    parameters:
+      - $ref: "#/components/parameters/DestinationName"
+    post:
+      operationId: skipDestinationMessage
+      summary: Skips the message a custom source's topic stopped at, for organization admins (docs/snowflake.md, Messages that break the rules)
+      description: The destination records the skip, and its sink passes over the message from then on, a resync's reads included, so that the table resumes from the next one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessageSkip"
+      responses:
+        "200":
+          description: The destination, whose table resumes
           content:
             application/json:
               schema:
@@ -3180,6 +3212,7 @@ components:
       properties:
         schema:
           type: string
+          description: The Postgres table's schema; empty for a custom source's topic, which name names
         name:
           type: string
         warehouseTable:
@@ -3193,7 +3226,7 @@ components:
           description: Why it may not
         sharesWarehouseTableWith:
           type: array
-          description: The source's other tables that would land in the same warehouse table, such as auth.users and public.users; a destination delivers one of them
+          description: The source's other tables or topics that would land in the same warehouse table, such as auth.users and public.users, or orders.v1 and orders-v1; a destination delivers one of them
           items:
             type: string
     DestinationTableList:
@@ -3206,12 +3239,14 @@ components:
             $ref: "#/components/schemas/DestinationTable"
     NewDestination:
       type: object
-      required: [name, source, account, database, schema, warehouse, tables]
+      description: A destination of a Postgres source delivers tables, and one of a custom source topics
+      required: [name, source, account, database, schema, warehouse]
       properties:
         name:
           type: string
         source:
           type: string
+          description: The Postgres or custom source
         account:
           type: string
           description: The account identifier, ORGANIZATION-ACCOUNT, or its URL
@@ -3223,8 +3258,14 @@ components:
           type: string
         tables:
           type: array
+          description: A Postgres source's tables
           items:
             $ref: "#/components/schemas/TableRef"
+        topics:
+          type: array
+          description: A custom source's topics
+          items:
+            type: string
         intervalSeconds:
           type: integer
           format: int32
@@ -3234,8 +3275,14 @@ components:
       properties:
         tables:
           type: array
+          description: A Postgres source's tables
           items:
             $ref: "#/components/schemas/TableRef"
+        topics:
+          type: array
+          description: A custom source's topics
+          items:
+            type: string
         warehouse:
           type: string
         intervalSeconds:
@@ -3246,10 +3293,11 @@ components:
           enum: [Running, Stopped]
     DestinationTableStatus:
       type: object
-      required: [schema, name, state, rowsMerged, resyncable]
+      required: [schema, name, state, rowsMerged, resyncable, skippable]
       properties:
         schema:
           type: string
+          description: The Postgres table's schema; empty for a custom source's topic, which name names
         name:
           type: string
         warehouseTable:
@@ -3263,7 +3311,7 @@ components:
         latestChangeAt:
           type: string
           format: date-time
-          description: When the latest change merged committed in Postgres
+          description: When the latest change merged committed in Postgres, or was written, for a custom source's topic
         caughtUpAt:
           type: string
           format: date-time
@@ -3271,6 +3319,11 @@ components:
         message:
           type: string
           description: Why the table is refused, waits or stopped
+        stoppedAt:
+          $ref: "#/components/schemas/MessagePlace"
+        skippable:
+          type: boolean
+          description: Whether an admin can skip the message a custom source's topic's table stopped at, or its resync's copy waits at
         resyncable:
           type: boolean
           description: Whether an admin can resync the table now; the resync endpoint says why not
@@ -3299,6 +3352,9 @@ components:
         message:
           type: string
           description: What it waits for, or why it failed
+        stoppedAt:
+          $ref: "#/components/schemas/MessagePlace"
+          description: Of a custom source's topic, the message the copy waits at while it is Copying, which an admin may skip as the table's
         rowsCopied:
           type: integer
           format: int64
@@ -3313,8 +3369,33 @@ components:
       properties:
         schema:
           type: string
+          description: The Postgres table's schema; empty for a custom source's topic, which name names
         name:
           type: string
+    MessagePlace:
+      type: object
+      description: The message of a topic's partition the table or its resync's copy stopped at, as it breaks the rules for its topic (docs/snowflake.md, Messages that break the rules)
+      required: [partition, offset]
+      properties:
+        partition:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int64
+    MessageSkip:
+      type: object
+      description: The message to skip, the one the topic's table stopped at
+      required: [topic, partition, offset]
+      properties:
+        topic:
+          type: string
+        partition:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int64
     DestinationChecks:
       type: object
       required: [ok, checkedAt, results]
@@ -3343,7 +3424,7 @@ components:
           description: The SQL to run in a Snowsight worksheet
     Destination:
       type: object
-      required: [name, id, source, account, database, schema, warehouse, user, role, tables, deletes, intervalSeconds, state, phase, ready, reason, message, checking, createdAt]
+      required: [name, id, source, sourceKind, account, database, schema, warehouse, user, role, tables, deletes, intervalSeconds, state, phase, ready, reason, message, checking, createdAt]
       properties:
         name:
           type: string
@@ -3351,6 +3432,8 @@ components:
           type: string
         source:
           type: string
+        sourceKind:
+          $ref: "#/components/schemas/SourceKind"
         account:
           type: string
         database:
@@ -3366,6 +3449,7 @@ components:
           type: string
         tables:
           type: array
+          description: A Postgres source's tables, or a custom source's topics, each a table of no schema
           items:
             $ref: "#/components/schemas/DestinationTableStatus"
         deletes:

@@ -810,6 +810,34 @@ export function useResyncTable(name: string) {
 }
 
 /**
+ * Skips the message a custom source's topic stopped its table at, which
+ * the destination then passes over, so that the table resumes.
+ */
+export function useSkipMessage(name: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async (message: { topic: string; partition: number; offset: number }) =>
+      unwrap(
+        await api.POST("/api/customer/destinations/{destination}/skips", {
+          params: { path: { destination: name } },
+          body: message,
+        }),
+      ),
+    onMutate: () =>
+      queries.cancelQueries({ queryKey: ["customer", "destinations", organization, name] }),
+    onSuccess: (destination) => {
+      queries.setQueryData(["customer", "destinations", organization, name], destination);
+      void queries.invalidateQueries({
+        queryKey: ["customer", "destinations", organization],
+        exact: true,
+      });
+    },
+  });
+}
+
+/**
  * Deletes a destination, with its name typed, answering with the SQL that
  * removes what it left in the account.
  */

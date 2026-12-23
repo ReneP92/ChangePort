@@ -45,8 +45,9 @@ var _ Warehouses = snowflake.Checker{}
 //     which goes with it, and puts the public half in the status for the
 //     console's setup SQL;
 //   - it refuses what breaks a guardrail: a table the source does not sync,
-//     two tables of one warehouse table, two destinations of one source into
-//     one schema, and a warehouse table another destination delivers into;
+//     or a topic that has not joined the custom source, two tables of one
+//     warehouse table, two destinations of one source into one schema, and
+//     a warehouse table another destination delivers into;
 //   - it runs the checks of the customer's account with the key, when the
 //     destination or its key changes, when the console asks, and again while
 //     they fail, but not while the destination is stopped;
@@ -71,8 +72,10 @@ type SnowflakeDestinationReconciler struct {
 func (r *SnowflakeDestinationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.SnowflakeDestination{}).
-		// A destination refuses the tables its source does not sync.
+		// A destination refuses the tables its source does not sync, and the
+		// topics that have not joined its custom source.
 		Watches(&v1alpha1.PostgresSource{}, handler.EnqueueRequestsFromMapFunc(r.destinationsOfSource)).
+		Watches(&v1alpha1.CustomSource{}, handler.EnqueueRequestsFromMapFunc(r.destinationsOfSource)).
 		Named("snowflakedestination").
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
@@ -87,7 +90,8 @@ func (r *SnowflakeDestinationReconciler) destinationsOfSource(ctx context.Contex
 	}
 	var requests []ctrl.Request
 	for _, destination := range list.Items {
-		if destination.Spec.Source == obj.GetName() {
+		_, custom := obj.(*v1alpha1.CustomSource)
+		if destination.SourceName() == obj.GetName() && destination.Custom() == custom {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&destination)})
 		}
 	}
@@ -255,20 +259,51 @@ func (r *SnowflakeDestinationReconciler) key(ctx context.Context, destination *v
 	return key, nil
 }
 
-// source returns the PostgresSource the destination reads, or nil and why
-// the destination waits for it.
-func (r *SnowflakeDestinationReconciler) source(ctx context.Context, destination *v1alpha1.SnowflakeDestination) (*v1alpha1.PostgresSource, string, error) {
-	var source v1alpha1.PostgresSource
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: destination.Namespace, Name: destination.Spec.Source}, &source)
+// sourceView is the source a destination reads, of either kind, as
+// its tables need it.
+type sourceView struct {
+	name   string
+	custom bool
+	// tables are the Postgres source's tables, or the custom source's
+	// topics that joined it, as tables.
+	tables []v1alpha1.PostgresTable
+	// writes are all the custom source's topics, joined or not.
+	writes []string
+}
+
+// has reports whether the source syncs a table, or has a topic joined.
+func (s *sourceView) has(table cdc.Table) bool {
+	return slices.Contains(s.tables, v1alpha1.PostgresTable{Schema: table.Schema, Name: table.Name})
+}
+
+// source returns the source the destination reads, or nil and why the
+// destination waits for it.
+func (r *SnowflakeDestinationReconciler) source(ctx context.Context, destination *v1alpha1.SnowflakeDestination) (*sourceView, string, error) {
+	var source client.Object = &v1alpha1.PostgresSource{}
+	if destination.Custom() {
+		source = &v1alpha1.CustomSource{}
+	}
+	name := destination.SourceName()
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: destination.Namespace, Name: name}, source)
 	switch {
 	case apierrors.IsNotFound(err):
-		return nil, fmt.Sprintf("The source %s does not exist.", destination.Spec.Source), nil
+		return nil, fmt.Sprintf("The source %s does not exist.", name), nil
 	case err != nil:
-		return nil, "", fmt.Errorf("get the source %s: %w", destination.Spec.Source, err)
-	case !source.DeletionTimestamp.IsZero():
-		return nil, fmt.Sprintf("The source %s is being deleted.", destination.Spec.Source), nil
+		return nil, "", fmt.Errorf("get the source %s: %w", name, err)
+	case !source.GetDeletionTimestamp().IsZero():
+		return nil, fmt.Sprintf("The source %s is being deleted.", name), nil
 	}
-	return &source, "", nil
+	found := &sourceView{name: name, custom: destination.Custom()}
+	switch source := source.(type) {
+	case *v1alpha1.PostgresSource:
+		found.tables = source.Spec.Tables
+	case *v1alpha1.CustomSource:
+		found.writes = source.Spec.Topics
+		for _, topic := range source.Status.Topics {
+			found.tables = append(found.tables, v1alpha1.PostgresTable{Name: topic.Name})
+		}
+	}
+	return found, "", nil
 }
 
 // sameSchema returns the namespace's other destinations into the
@@ -307,13 +342,17 @@ func first(a, b *v1alpha1.SnowflakeDestination) bool {
 // first, that the destination gives way to it.
 func sharesSchema(destination *v1alpha1.SnowflakeDestination, others []v1alpha1.SnowflakeDestination) string {
 	i := slices.IndexFunc(others, func(other v1alpha1.SnowflakeDestination) bool {
-		return other.Name != destination.Name && other.Spec.Source == destination.Spec.Source && first(&other, destination)
+		return other.Name != destination.Name && other.SourceName() == destination.SourceName() && other.Custom() == destination.Custom() && first(&other, destination)
 	})
 	if i < 0 {
 		return ""
 	}
-	return fmt.Sprintf("The destination %s already delivers the source %s into %s.%s. Add the tables to it, or deliver them to another schema.",
-		others[i].Name, destination.Spec.Source, destination.Spec.Database, destination.Spec.Schema)
+	what := "tables"
+	if destination.Custom() {
+		what = "topics"
+	}
+	return fmt.Sprintf("The destination %s already delivers the source %s into %s.%s. Add the %s to it, or deliver them to another schema.",
+		others[i].Name, destination.SourceName(), destination.Spec.Database, destination.Spec.Schema, what)
 }
 
 // claim is a warehouse table another destination into the schema delivers
@@ -348,7 +387,7 @@ func claims(destination *v1alpha1.SnowflakeDestination, others []v1alpha1.Snowfl
 		if sharesSchema(&other, all) != "" {
 			continue
 		}
-		for _, t := range other.Spec.Tables {
+		for _, t := range other.SourceTables() {
 			state := v1alpha1.TablePending
 			if i := slices.IndexFunc(other.Status.Tables, func(s v1alpha1.DestinationTableStatus) bool { return s.Schema == t.Schema && s.Name == t.Name }); i >= 0 {
 				state = other.Status.Tables[i].State
@@ -357,7 +396,7 @@ func claims(destination *v1alpha1.SnowflakeDestination, others []v1alpha1.Snowfl
 				continue
 			}
 			c := claim{destination: other.Name, landing: landing(state), older: first(&other, destination)}
-			name := snowflake.WarehouseName(t.Name)
+			name := snowflake.TableWarehouseName(cdc.Table{Schema: t.Schema, Name: t.Name})
 			if current, ok := claimed[name]; !ok || c.landing && !current.landing || c.landing == current.landing && c.older && !current.older {
 				claimed[name] = c
 			}
@@ -371,10 +410,14 @@ func claims(destination *v1alpha1.SnowflakeDestination, others []v1alpha1.Snowfl
 // that cannot land is Refused, with why; one that no longer is goes back to
 // Pending for the sink, but not while the source, which may be why, is
 // missing. A table that missed changes stays refused until a resync done
-// since puts it right (docs/snowflake.md, Resyncing a table).
-func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, others []v1alpha1.SnowflakeDestination, status *v1alpha1.SnowflakeDestinationStatus, now time.Time) {
-	tables := make([]cdc.Table, len(destination.Spec.Tables))
-	for i, t := range destination.Spec.Tables {
+// since puts it right (docs/snowflake.md, Resyncing a table); a custom
+// source's topic resumes once it joins again, which the sink stops if
+// messages were written to it while it was out (docs/snowflake.md, Custom
+// sources' topics).
+func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *sourceView, others []v1alpha1.SnowflakeDestination, status *v1alpha1.SnowflakeDestinationStatus, now time.Time) {
+	specTables := destination.SourceTables()
+	tables := make([]cdc.Table, len(specTables))
+	for i, t := range specTables {
 		tables[i] = cdc.Table{Schema: t.Schema, Name: t.Name}
 	}
 	claimed := claims(destination, others)
@@ -392,21 +435,23 @@ func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v
 		// Whether its changes ever merged, which its status keeps while it
 		// is refused.
 		landed := t.RowsMerged > 0 || t.LatestChangeAt != nil
-		inSource := source == nil || slices.Contains(source.Spec.Tables, v1alpha1.PostgresTable{Schema: name.Table.Schema, Name: name.Table.Name})
+		inSource := source == nil || source.has(name.Table)
 		missed := t.State == v1alpha1.TableRefused && (t.MissedChangesSince != nil || missedChanges(t.Message))
 		switch {
 		case problem != "":
+		case !inSource && destination.Custom():
+			problem = topicProblem(source, name, landed)
 		case !inSource && landed:
 			// Its warehouse table, the customer's, stays.
-			problem = fmt.Sprintf("the source %s no longer syncs it, so it stopped; its warehouse table %s keeps its rows", source.Name, name.Name)
+			problem = fmt.Sprintf("the source %s no longer syncs it, so it stopped; its warehouse table %s keeps its rows", source.name, name.Name)
 			missed = true
 		case !inSource:
-			problem = fmt.Sprintf("the source %s does not sync it; add it to the source first", source.Name)
+			problem = fmt.Sprintf("the source %s does not sync it; add it to the source first", source.name)
 		case source != nil && missed && landed && !resyncedSince(t):
 			// Synced again, its topic gets the table's rows as they are, but
 			// not the deletes made meanwhile, which its warehouse table
 			// would keep, until a resync replaces its rows.
-			problem = fmt.Sprintf("the source %s syncs it again, but it missed the changes made while it did not, such as deletes, which its warehouse table %s does not have: resync the table", source.Name, name.Name)
+			problem = fmt.Sprintf("the source %s syncs it again, but it missed the changes made while it did not, such as deletes, which its warehouse table %s does not have: resync the table", source.name, name.Name)
 		default:
 			// While the source is missing, the table stays as it was.
 			missed = missed && source == nil
@@ -430,6 +475,20 @@ func syncDestinationTables(destination *v1alpha1.SnowflakeDestination, source *v
 		synced[i] = t
 	}
 	status.Tables = synced
+}
+
+// topicProblem says why a topic that has not joined a custom source cannot
+// land.
+func topicProblem(source *sourceView, name snowflake.TableName, landed bool) string {
+	switch writes := slices.Contains(source.writes, name.Table.Name); {
+	case writes && landed:
+		return fmt.Sprintf("the topic %s is joining the source %s again, so it stopped until it does; its warehouse table %s keeps its rows", name.Table.Name, source.name, name.Name)
+	case writes:
+		return fmt.Sprintf("the topic %s has not joined the source %s yet; the source's page says why", name.Table.Name, source.name)
+	case landed:
+		return fmt.Sprintf("the source %s no longer writes the topic %s, so it stopped; its warehouse table %s keeps its rows", source.name, name.Table.Name, name.Name)
+	}
+	return fmt.Sprintf("the source %s does not write the topic %s; add it to the source first", source.name, name.Table.Name)
 }
 
 // missedChanges reports whether a table's message says it missed changes,
@@ -608,7 +667,7 @@ func destinationReady(destination *v1alpha1.SnowflakeDestination, missing, refus
 	case landing == 0:
 		message := "No table lands."
 		if first := status.Tables[0]; first.Message != "" {
-			message += fmt.Sprintf(" %s.%s: %s", first.Schema, first.Name, first.Message)
+			message += fmt.Sprintf(" %s: %s", cdc.Table{Schema: first.Schema, Name: first.Name}, first.Message)
 		}
 		return ready(v1alpha1.PhaseFailed, metav1.ConditionFalse, v1alpha1.DestinationReasonTablesStopped, message)
 	case starting == landing:

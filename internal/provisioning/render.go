@@ -116,7 +116,7 @@ type templateValues struct {
 	CustomSources []customSourceValues
 	// CustomSourceTopics are the topics of every custom source, deleted or
 	// not, which only the sources write.
-	CustomSourceTopics []string
+	CustomSourceTopics []customTopicValues
 
 	// Runtime is the runtime of the customer's sources; nil when the
 	// template renders none.
@@ -132,6 +132,34 @@ func (s Spec) customSourceWrites(source CustomSource) []string {
 	return slices.DeleteFunc(slices.Clone(source.Topics), func(topic string) bool {
 		return slices.ContainsFunc(s.Sources, func(postgres Source) bool { return strings.HasPrefix(topic, postgres.Name+".") })
 	})
+}
+
+// customTopicsLanded are the topics the custom sources' destinations
+// deliver that their sources write, sorted, each once.
+func (s Spec) customTopicsLanded() []string {
+	var topics []string
+	for _, destination := range s.Destinations {
+		i := slices.IndexFunc(s.CustomSources, func(source CustomSource) bool { return source.Name == destination.CustomSource })
+		if destination.CustomSource == "" || i < 0 || s.CustomSources[i].Deleting {
+			continue
+		}
+		writes := s.customSourceWrites(s.CustomSources[i])
+		for _, topic := range destination.Topics {
+			if slices.Contains(writes, topic) {
+				topics = append(topics, topic)
+			}
+		}
+	}
+	slices.Sort(topics)
+	return slices.Compact(topics)
+}
+
+// customTopicValues are the template's values for a custom source's
+// topic: Landed while a destination lands it, which adding partitions would
+// break, as they move keys (docs/custom-sources.md, Partitions).
+type customTopicValues struct {
+	Name   string
+	Landed bool
 }
 
 // customSourceValues are the template's values for a custom source's user.
@@ -198,6 +226,9 @@ type sinkValues struct {
 	// Sources are the sources the destinations deliver, of those the
 	// customer has, whose topics the sink may read.
 	Sources []string
+	// Topics are the custom sources' topics the destinations deliver, of
+	// those the sources write, which the sink may read.
+	Topics []string
 	// GroupPrefix prefixes the destinations' consumer groups.
 	GroupPrefix string
 }
@@ -309,6 +340,7 @@ func RenderYAML(spec Spec) ([]byte, error) {
 					runtime.Sink.Sources = append(runtime.Sink.Sources, source.Name)
 				}
 			}
+			runtime.Sink.Topics = spec.customTopicsLanded()
 		}
 		for _, endpoint := range spec.KubernetesAPI {
 			prefix := netip.PrefixFrom(endpoint.Addr(), endpoint.Addr().BitLen())
@@ -326,6 +358,11 @@ func RenderYAML(spec Spec) ([]byte, error) {
 		}
 	}
 	slices.Sort(customTopics)
+	landed := spec.customTopicsLanded()
+	var customTopicsValues []customTopicValues
+	for _, topic := range slices.Compact(customTopics) {
+		customTopicsValues = append(customTopicsValues, customTopicValues{Name: topic, Landed: slices.Contains(landed, topic)})
+	}
 	var buf bytes.Buffer
 	err := clusterTemplate.Execute(&buf, templateValues{
 		Tenant:          spec.CustomerID,
@@ -370,7 +407,7 @@ func RenderYAML(spec Spec) ([]byte, error) {
 		DeletionProtectionLabel: DeletionProtectionLabel,
 
 		CustomSources:      customSources,
-		CustomSourceTopics: slices.Compact(customTopics),
+		CustomSourceTopics: customTopicsValues,
 
 		Runtime: runtime,
 	})

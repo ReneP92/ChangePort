@@ -505,14 +505,16 @@ spec:
 {{- end }}
 {{- with .CustomSourceTopics }}
       # The custom sources' topics: the customer reads them and changes their
-      # settings, and only the sources write them (docs/custom-sources.md).
+      # settings, and only the sources write them; while a destination lands
+      # one, no partitions may be added to it, as they would move its keys
+      # (docs/custom-sources.md).
 {{- range . }}
       - type: deny
         resource:
           type: topic
-          name: {{ quote . }}
+          name: {{ quote .Name }}
           patternType: literal
-        operations: [Write]
+        operations: [Write{{ if .Landed }}, Alter{{ end }}]
 {{- end }}
 {{- end }}
       - resource:
@@ -1722,9 +1724,9 @@ spec:
 ---
 # The Snowflake sink's user on the internal listener (docs/snowflake.md): it
 # reads the topics of the sources the destinations deliver, with their
-# transactions' markers, and commits
-# each destination's consumer group, a copy of the offsets its tables have
-# merged up to in Snowflake. It writes no topic.
+# transactions' markers, and the custom sources' topics they deliver, and
+# commits each destination's consumer group, a copy of the offsets its
+# tables have merged up to in Snowflake. It writes no topic.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -1746,6 +1748,13 @@ spec:
           patternType: prefix
         operations: [Describe, Read]
 {{- end }}
+{{- range .Topics }}
+      - resource:
+          type: topic
+          name: {{ quote . }}
+          patternType: literal
+        operations: [Describe, Read]
+{{- end }}
       - resource:
           type: group
           name: {{ quote .GroupPrefix }}
@@ -1760,9 +1769,9 @@ metadata:
   labels:
 {{- template "runtime-labels" $ }}
 ---
-# The sink reads the destinations and their sources, writes the progress of
-# the destinations' tables into their status, and reads only the
-# destinations' key Secrets, by name.
+# The sink reads the destinations and their sources of both kinds, writes
+# the progress of the destinations' tables into their status, and reads
+# only the destinations' key Secrets, by name.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -1772,7 +1781,7 @@ metadata:
 {{- template "runtime-labels" $ }}
 rules:
   - apiGroups: [changeport.io]
-    resources: [snowflakedestinations, postgressources]
+    resources: [snowflakedestinations, postgressources, customsources]
     verbs: [get, list]
   - apiGroups: [changeport.io]
     resources: [snowflakedestinations/status]

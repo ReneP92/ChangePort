@@ -409,8 +409,13 @@ func (s Spec) Validate() error {
 		if problems := validation.IsDNS1123Label(destination.Name); len(problems) > 0 {
 			return fmt.Errorf("destination %q: %s", destination.Name, strings.Join(problems, "; "))
 		}
-		if destination.Source == "" {
-			return fmt.Errorf("destination %q has no source", destination.Name)
+		if (destination.Source == "") == (destination.CustomSource == "") {
+			return fmt.Errorf("destination %q names no source, or one of each kind", destination.Name)
+		}
+		for _, topic := range destination.Topics {
+			if destination.CustomSource == "" || !ValidTopicName(topic) {
+				return fmt.Errorf("destination %q: topic %q is no custom source's topic a customer may name", destination.Name, topic)
+			}
 		}
 		if slices.ContainsFunc(s.Destinations[:i], func(d Destination) bool { return d.Name == destination.Name }) {
 			return fmt.Errorf("destination %q is listed twice", destination.Name)
@@ -426,6 +431,11 @@ type Destination struct {
 	// Source is the name of the Postgres CDC source it delivers, whose
 	// topics the sink may read while the source exists.
 	Source string
+	// CustomSource is the name of the custom source it delivers, if it
+	// delivers one's, and Topics the topics, each of which the sink may read
+	// while the source writes it.
+	CustomSource string
+	Topics       []string
 }
 
 // CDC reports whether the template renders the Kafka Connect worker of the

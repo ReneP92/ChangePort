@@ -143,7 +143,7 @@ func (k KubeDestinations) RequestResync(ctx context.Context, destination *v1alph
 			return err
 		}
 		patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
-		value, err := withResync(current.Annotations[v1alpha1.ResyncRequestAnnotation], current.Spec.Tables, table, requested)
+		value, err := withResync(current.Annotations[v1alpha1.ResyncRequestAnnotation], current.SourceTables(), table, requested)
 		if err != nil {
 			return err
 		}

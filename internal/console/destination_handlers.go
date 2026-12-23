@@ -68,8 +68,8 @@ func (s *Server) GetDestinationOptions(ctx context.Context, _ api.GetDestination
 }
 
 // ListDestinationTables implements api.StrictServerInterface: the table
-// picker, each of the source's tables with its warehouse table and why it
-// cannot land, if it cannot.
+// picker, each of the source's tables or topics with its warehouse table and
+// why it cannot land, if it cannot.
 func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDestinationTablesRequestObject) (api.ListDestinationTablesResponseObject, error) {
 	caller, refused, err := s.destinationCaller(ctx, false)
 	switch {
@@ -80,23 +80,27 @@ func (s *Server) ListDestinationTables(ctx context.Context, request api.ListDest
 	case refused != nil:
 		return api.ListDestinationTables404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*refused)}, nil
 	}
-	source, err := s.sources.Get(ctx, caller.id(), request.Params.Source)
+	source, err := s.destinationSourceNamed(ctx, caller.id(), request.Params.Source)
 	if err != nil {
 		return nil, err
 	}
 	if source == nil {
 		return api.ListDestinationTables400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(invalidDestination("source",
-			fmt.Sprintf("There is no Postgres source %s.", request.Params.Source)))}, nil
+			fmt.Sprintf("There is no source %s.", request.Params.Source)))}, nil
 	}
 	list := api.ListDestinationTables200JSONResponse{Tables: []api.DestinationTable{}}
-	all := snowflake.TableNames(specTables(source))
-	for _, t := range specTables(source) {
+	all := snowflake.TableNames(source.tables)
+	for _, t := range source.tables {
 		// A table alone, as a destination of it would have it: tables
 		// that would share a warehouse table may still land apart.
 		name := snowflake.TableNames([]cdc.Table{t})[0]
 		table := api.DestinationTable{Schema: t.Schema, Name: t.Name, WarehouseTable: name.Name, Available: name.Problem == ""}
-		if name.Problem != "" {
+		switch {
+		case name.Problem != "":
 			table.Reason = ptr.To(capitalizeFirst(name.Problem) + ".")
+		case !source.writes(t):
+			table.Available = false
+			table.Reason = ptr.To("It has not joined the source yet; the source's page says why.")
 		}
 		var shares []string
 		for _, other := range all {
@@ -205,34 +209,50 @@ func validPace(seconds int32) bool {
 var invalidPace = invalidDestination("intervalSeconds", "Choose one of the paces, from about a minute to once a day.")
 
 // destinationTablesProblem says what stops a destination of the source
-// from delivering the tables into its place, if anything, as the
+// from delivering the tables or topics into its place, if anything, as the
 // destination controller would refuse it or them, in its words: tables the
-// source does not sync, whose warehouse tables collide or are Changeport's,
-// an older destination of the source into the schema, or a warehouse table
-// another destination into the schema has the stronger claim on.
-func (s *Server) destinationTablesProblem(ctx context.Context, caller *customerContext, destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, tables []cdc.Table) (*api.Problem, error) {
+// source does not sync or topics it does not write, whose warehouse tables
+// collide or are Changeport's, an older destination of the source into the
+// schema, or a warehouse table another destination into the schema has the
+// stronger claim on. A topic yet to join its source may stay, as it lands
+// once it does, but not be added.
+func (s *Server) destinationTablesProblem(ctx context.Context, caller *customerContext, destination *v1alpha1.SnowflakeDestination, source *destinationSource, tables []cdc.Table) (*api.Problem, error) {
+	field, noun := "tables", "table"
+	if source.custom {
+		field, noun = "topics", "topic"
+	}
 	switch {
 	case len(tables) == 0:
-		p := invalidDestination("tables", "Choose at least one table.")
+		p := invalidDestination(field, fmt.Sprintf("Choose at least one %s.", noun))
 		return &p, nil
 	case len(tables) > snowflake.MaxTables:
-		p := invalidDestination("tables", fmt.Sprintf("Choose at most %d tables; deliver the others in another destination.", snowflake.MaxTables))
+		p := invalidDestination(field, fmt.Sprintf("Choose at most %d %ss; deliver the others in another destination.", snowflake.MaxTables, noun))
 		return &p, nil
 	}
+	delivered := deliveredTables(destination)
 	for i, t := range tables {
 		if slices.Contains(tables[:i], t) {
-			p := invalidDestination("tables", fmt.Sprintf("Choose each table once; %s is there twice.", t))
+			p := invalidDestination(field, fmt.Sprintf("Choose each %s once; %s is there twice.", noun, t))
 			return &p, nil
 		}
-		if !slices.Contains(specTables(source), t) {
-			p := invalidDestination("tables", fmt.Sprintf("%s: the source %s does not sync it; add it to the source first.", t, source.Name))
+		var why string
+		switch {
+		case !source.has(t) && source.custom:
+			why = fmt.Sprintf("%s: the source %s does not write it; add it to the source first.", t, source.name)
+		case !source.has(t):
+			why = fmt.Sprintf("%s: the source %s does not sync it; add it to the source first.", t, source.name)
+		case !source.writes(t) && !slices.Contains(delivered, t):
+			why = fmt.Sprintf("%s: it has not joined the source %s yet; the source's page says why.", t, source.name)
+		}
+		if why != "" {
+			p := invalidDestination(field, why)
 			return &p, nil
 		}
 	}
 	names := snowflake.TableNames(tables)
 	for _, name := range names {
 		if name.Problem != "" {
-			p := invalidDestination("tables", fmt.Sprintf("%s: %s.", name.Table, name.Problem))
+			p := invalidDestination(field, fmt.Sprintf("%s: %s.", name.Table, name.Problem))
 			return &p, nil
 		}
 	}
@@ -252,13 +272,13 @@ func (s *Server) destinationTablesProblem(ctx context.Context, caller *customerC
 			continue
 		}
 		older := olderDestination(other, destination)
-		if o.Source == d.Source && older {
+		if other.SourceName() == source.name && other.Custom() == source.custom && older {
 			p := problem(http.StatusConflict, "The schema has a destination of the source",
-				fmt.Sprintf("The destination %s already delivers the source %s into %s.%s. Add the tables to it, or deliver them to another schema.",
-					other.Name, d.Source, d.Database, d.Schema))
+				fmt.Sprintf("The destination %s already delivers the source %s into %s.%s. Add the %ss to it, or deliver them to another schema.",
+					other.Name, source.name, d.Database, d.Schema, noun))
 			return &p, nil
 		}
-		theirs := snowflake.TableNames(cdcTables(o.Tables))
+		theirs := snowflake.TableNames(deliveredTables(other))
 		for _, name := range names {
 			j := slices.IndexFunc(theirs, func(t snowflake.TableName) bool { return t.Problem == "" && t.Name == name.Name })
 			if j < 0 {
@@ -299,11 +319,10 @@ func olderDestination(a, b *v1alpha1.SnowflakeDestination) bool {
 // tableState is a destination's table's state, as its status has it, or
 // Pending.
 func tableState(destination *v1alpha1.SnowflakeDestination, table cdc.Table) string {
-	i := slices.IndexFunc(destination.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name })
-	if i < 0 {
-		return v1alpha1.TablePending
+	if status, ok := statusOf(destination, table); ok {
+		return status.State
 	}
-	return destination.Status.Tables[i].State
+	return v1alpha1.TablePending
 }
 
 // landingState reports whether the sink has started a table of the state.
@@ -341,14 +360,18 @@ func (s *Server) CreateDestination(ctx context.Context, request api.CreateDestin
 	} else if existing != nil {
 		return answer(invalidDestination("name", fmt.Sprintf("A destination named %s exists.", body.Name)))
 	}
-	source, err := s.sources.Get(ctx, caller.id(), body.Source)
+	source, err := s.destinationSourceNamed(ctx, caller.id(), body.Source)
 	switch {
 	case err != nil:
 		return nil, err
 	case source == nil:
-		return answer(invalidDestination("source", fmt.Sprintf("There is no Postgres source %s.", body.Source)))
-	case source.DeletionTimestamp != nil:
-		return answer(problem(http.StatusConflict, "The source is being deleted", fmt.Sprintf("The source %s is being deleted, so nothing can deliver its tables.", source.Name)))
+		return answer(invalidDestination("source", fmt.Sprintf("There is no source %s.", body.Source)))
+	case source.deleting:
+		return answer(problem(http.StatusConflict, "The source is being deleted", fmt.Sprintf("The source %s is being deleted, so nothing can deliver it.", source.name)))
+	}
+	tables, p := requestedTables(source, body.Tables, body.Topics, true)
+	if p != nil {
+		return answer(*p)
 	}
 	account, err := snowflake.NormalizeAccount(body.Account)
 	if err != nil {
@@ -379,25 +402,25 @@ func (s *Server) CreateDestination(ctx context.Context, request api.CreateDestin
 	destination := &v1alpha1.SnowflakeDestination{
 		ObjectMeta: metav1.ObjectMeta{Name: body.Name},
 		Spec: v1alpha1.SnowflakeDestinationSpec{
-			ID: snowflake.NewID(), Source: source.Name, Account: account,
+			ID: snowflake.NewID(), Account: account,
 			Database: place.Database, Schema: place.Schema, Warehouse: place.Warehouse,
-			Tables:  toSpecTables(toTables(&body.Tables)),
 			Deletes: v1alpha1.DeletesMark, IntervalSeconds: interval, State: v1alpha1.StateRunning,
 		},
 	}
-	if p, err := s.destinationTablesProblem(ctx, caller, destination, source, toTables(&body.Tables)); err != nil {
+	if p, err := s.destinationTablesProblem(ctx, caller, destination, source, tables); err != nil {
 		return nil, err
 	} else if p != nil {
 		return answer(*p)
 	}
+	setDelivered(destination, source, tables)
 	if err := s.destinations.Create(ctx, caller.id(), destination); errors.Is(err, ErrDestinationExists) {
 		return answer(invalidDestination("name", fmt.Sprintf("A destination named %s exists.", body.Name)))
 	} else if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, caller.principal, caller.id(), "destination created", "destination", destination.Name, "source", source.Name,
-		"account", account, "database", place.Database, "schema", place.Schema, "warehouse", place.Warehouse,
-		"tables", len(destination.Spec.Tables), "interval_seconds", interval)
+	s.audit(ctx, caller.principal, caller.id(), "destination created", "destination", destination.Name, "source", source.name,
+		"source_kind", source.kind(), "account", account, "database", place.Database, "schema", place.Schema, "warehouse", place.Warehouse,
+		"tables", len(tables), "interval_seconds", interval)
 	return api.CreateDestination201JSONResponse(s.toAPIDestination(ctx, s.withKey(ctx, caller, destination), destinationView{})), nil
 }
 
@@ -421,6 +444,53 @@ func (s *Server) withKey(ctx context.Context, caller *customerContext, destinati
 			return destination
 		case <-time.After(200 * time.Millisecond):
 		}
+	}
+}
+
+// requestedTables are the tables or topics a request asks a destination of
+// the source to deliver, or the problem with them: a Postgres source's
+// destination delivers tables, and a custom source's topics. A change asks
+// for neither when it changes something else.
+func requestedTables(source *destinationSource, tables *[]api.TableRef, topics *[]string, required bool) ([]cdc.Table, *api.Problem) {
+	refuse := func(field, detail string) ([]cdc.Table, *api.Problem) {
+		p := invalidDestination(field, detail)
+		return nil, &p
+	}
+	switch {
+	case source.custom && tables != nil:
+		return refuse("tables", fmt.Sprintf("The source %s is a custom source, whose destinations deliver topics, not tables.", source.name))
+	case !source.custom && topics != nil:
+		return refuse("topics", fmt.Sprintf("The source %s is a Postgres source, whose destinations deliver tables, not topics.", source.name))
+	case source.custom && topics != nil:
+		out := make([]cdc.Table, len(*topics))
+		for i, topic := range *topics {
+			out[i] = cdc.Table{Name: topic}
+		}
+		return out, nil
+	case tables != nil:
+		out := toTables(tables)
+		if slices.ContainsFunc(out, func(t cdc.Table) bool { return t.Schema == "" }) {
+			return refuse("tables", "Name each table with its schema, such as public.orders.")
+		}
+		return out, nil
+	case required && source.custom:
+		return refuse("topics", "Choose at least one topic.")
+	case required:
+		return refuse("tables", "Choose at least one table.")
+	}
+	return nil, nil
+}
+
+// setDelivered sets the source a destination delivers, and its tables or
+// topics.
+func setDelivered(destination *v1alpha1.SnowflakeDestination, source *destinationSource, tables []cdc.Table) {
+	if !source.custom {
+		destination.Spec.Source, destination.Spec.Tables = source.name, toSpecTables(tables)
+		return
+	}
+	destination.Spec.CustomSource, destination.Spec.Topics = source.name, make([]string, len(tables))
+	for i, t := range tables {
+		destination.Spec.Topics[i] = t.Name
 	}
 }
 
@@ -488,20 +558,23 @@ func (s *Server) changedDestination(ctx context.Context, caller *customerContext
 		return nil, nil, &destinationDeleting, nil
 	}
 	var changes []any
-	if body.Tables != nil {
-		source, err := s.sources.Get(ctx, caller.id(), destination.Spec.Source)
+	if body.Tables != nil || body.Topics != nil {
+		source, err := s.sourceOf(ctx, caller.id(), destination)
 		switch {
 		case err != nil:
 			return nil, nil, nil, err
 		case source == nil:
-			p := problem(http.StatusConflict, "The source is gone", fmt.Sprintf("The source %s does not exist, so the destination's tables cannot change.", destination.Spec.Source))
+			p := problem(http.StatusConflict, "The source is gone", fmt.Sprintf("The source %s does not exist, so what the destination delivers cannot change.", destination.SourceName()))
 			return nil, nil, &p, nil
 		}
-		tables := toTables(body.Tables)
+		tables, p := requestedTables(source, body.Tables, body.Topics, false)
+		if p != nil {
+			return nil, nil, p, nil
+		}
 		if p, err := s.destinationTablesProblem(ctx, caller, destination, source, tables); err != nil || p != nil {
 			return nil, nil, p, err
 		}
-		destination.Spec.Tables = toSpecTables(tables)
+		setDelivered(destination, source, tables)
 		changes = append(changes, "tables", len(tables))
 	}
 	if body.Warehouse != nil {
@@ -623,7 +696,7 @@ func (s *Server) ResyncDestinationTable(ctx context.Context, request api.ResyncD
 	}
 	view := s.destinationView(ctx, caller.id())
 	table := cdc.Table{Schema: request.Body.Schema, Name: request.Body.Name}
-	switch status, why := resyncRefused(destination, view.sources[destination.Spec.Source], table); status {
+	switch status, why := resyncRefused(destination, view.source(destination), table); status {
 	case http.StatusBadRequest:
 		p := problem(status, "The table cannot be resynced", why)
 		p.Field = ptr.To("name")
@@ -639,11 +712,147 @@ func (s *Server) ResyncDestinationTable(ctx context.Context, request api.ResyncD
 	return api.ResyncDestinationTable202JSONResponse(s.toAPIDestination(ctx, destination, view)), nil
 }
 
+// SkipDestinationMessage implements api.StrictServerInterface: it records
+// the skip of the message a custom source's topic stopped its table at,
+// which the sink passes over from then on, so that the table resumes
+// (docs/snowflake.md, Messages that break the rules).
+func (s *Server) SkipDestinationMessage(ctx context.Context, request api.SkipDestinationMessageRequestObject) (api.SkipDestinationMessageResponseObject, error) {
+	caller, refused, err := s.destinationCaller(ctx, true)
+	switch {
+	case err != nil:
+		return nil, err
+	case refused != nil && forbidden(refused):
+		return api.SkipDestinationMessage403JSONResponse{ForbiddenJSONResponse: api.ForbiddenJSONResponse(*refused)}, nil
+	case refused != nil:
+		return api.SkipDestinationMessage404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*refused)}, nil
+	case request.Body == nil:
+		return api.SkipDestinationMessage400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(invalidDestination("topic", "Name the message to skip."))}, nil
+	}
+	answer := func(p api.Problem) (api.SkipDestinationMessageResponseObject, error) {
+		switch p.Status {
+		case http.StatusNotFound:
+			return api.SkipDestinationMessage404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(p)}, nil
+		case http.StatusConflict:
+			return api.SkipDestinationMessage409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(p)}, nil
+		}
+		return api.SkipDestinationMessage400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
+	}
+	body := *request.Body
+	// As a change, a skip that finds the destination changed meanwhile,
+	// such as by its sink's progress, is made again on it as it then is.
+	for attempt := 1; ; attempt++ {
+		destination, p, err := s.existingDestination(ctx, caller, request.Destination)
+		switch {
+		case err != nil:
+			return nil, err
+		case p != nil:
+			return answer(*p)
+		}
+		source, err := s.sourceOf(ctx, caller.id(), destination)
+		if err != nil {
+			return nil, err
+		}
+		place, p := skipRefused(destination, source, body)
+		if p != nil {
+			return answer(*p)
+		}
+		destination.Spec.Skips = withSkip(destination, source, place)
+		err = s.destinations.Update(ctx, destination)
+		if errors.Is(err, ErrDestinationChanged) && attempt < changeAttempts {
+			continue
+		}
+		if errors.Is(err, ErrDestinationChanged) {
+			return answer(problem(http.StatusConflict, "The destination changed meanwhile", "Look at it again, and skip the message then."))
+		} else if err != nil {
+			return nil, err
+		}
+		s.audit(ctx, caller.principal, caller.id(), "message skipped", "destination", destination.Name, "topic", place.Topic,
+			"topic_id", place.TopicID, "partition", place.Partition, "offset", place.Offset)
+		return api.SkipDestinationMessage200JSONResponse(s.toAPIDestination(ctx, destination, s.destinationView(ctx, caller.id()))), nil
+	}
+}
+
+// skipRefused returns the place of the message to skip, the one the
+// topic's table stopped at or its resync's copy waits at, or the problem
+// why it cannot be skipped.
+func skipRefused(destination *v1alpha1.SnowflakeDestination, source *destinationSource, body api.MessageSkip) (v1alpha1.MessagePlace, *api.Problem) {
+	refuse := func(status int, title, detail string) (v1alpha1.MessagePlace, *api.Problem) {
+		p := problem(status, title, detail)
+		return v1alpha1.MessagePlace{}, &p
+	}
+	switch {
+	case destination.DeletionTimestamp != nil:
+		p := destinationDeleting
+		return v1alpha1.MessagePlace{}, &p
+	case !destination.Custom():
+		return refuse(http.StatusBadRequest, "The message cannot be skipped", "Only a custom source's topics skip messages; a Postgres source's tables resync instead.")
+	case !slices.Contains(destination.Spec.Topics, body.Topic):
+		return refuse(http.StatusBadRequest, "The message cannot be skipped", fmt.Sprintf("The destination does not deliver topic %s.", body.Topic))
+	}
+	waits := stops(destination, cdc.Table{Name: body.Topic})
+	i := slices.IndexFunc(waits, func(at *v1alpha1.MessagePlace) bool {
+		return at.Partition == body.Partition && at.Offset == body.Offset
+	})
+	if i < 0 {
+		return refuse(http.StatusConflict, "The table does not stop at that message",
+			fmt.Sprintf("Topic %s's table does not stop at partition %d, offset %d now. Look at it again.", body.Topic, body.Partition, body.Offset))
+	}
+	at := *waits[i]
+	if !slices.Contains(destination.Spec.Skips, at) && len(withSkip(destination, source, at)) > maxSkips {
+		return refuse(http.StatusConflict, "The destination skipped too many messages",
+			fmt.Sprintf("The destination has skipped %d messages, the most it keeps. Fix what writes topic %s, then deliver it from another destination.", maxSkips, body.Topic))
+	}
+	return at, nil
+}
+
+// stops are the messages a table waits at: the one it stopped at, and the
+// one its resync's copy waits at, as the API shows them.
+func stops(destination *v1alpha1.SnowflakeDestination, table cdc.Table) []*v1alpha1.MessagePlace {
+	status, _ := statusOf(destination, table)
+	var at []*v1alpha1.MessagePlace
+	if status.State == v1alpha1.TableStopped && status.StoppedAt != nil {
+		at = append(at, status.StoppedAt)
+	}
+	if r := toAPIResync(destination, nil, table); r != nil && r.StoppedAt != nil {
+		at = append(at, status.Resync.StoppedAt)
+	}
+	return at
+}
+
+// maxSkips is the most skips a destination keeps, as its CRD allows.
+const maxSkips = 1000
+
+// withSkip is the destination's skips with the place's, each once, keeping
+// those of the topics it delivers or its source still writes: a topic that
+// left its source goes on from where its table was, or, written meanwhile,
+// lands only what was written after it joined again (docs/snowflake.md,
+// Custom sources' topics), past them.
+func withSkip(destination *v1alpha1.SnowflakeDestination, source *destinationSource, place v1alpha1.MessagePlace) []v1alpha1.MessagePlace {
+	var skips []v1alpha1.MessagePlace
+	for _, skip := range destination.Spec.Skips {
+		kept := source == nil || slices.Contains(destination.Spec.Topics, skip.Topic) || source.has(cdc.Table{Name: skip.Topic})
+		if kept && skip != place {
+			skips = append(skips, skip)
+		}
+	}
+	return append(skips, place)
+}
+
+// skippable reports whether an admin may skip a message the table waits at.
+func skippable(destination *v1alpha1.SnowflakeDestination, source *destinationSource, table cdc.Table) bool {
+	for _, at := range stops(destination, table) {
+		if _, p := skipRefused(destination, source, api.MessageSkip{Topic: table.Name, Partition: at.Partition, Offset: at.Offset}); p == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // resyncRefused says why a destination's table cannot be resynced now, with
 // the status that answers, or nothing if it can. A table refused as it
 // missed changes can, once its source syncs it again: a resync puts it
 // right.
-func resyncRefused(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, table cdc.Table) (int, string) {
+func resyncRefused(destination *v1alpha1.SnowflakeDestination, source *destinationSource, table cdc.Table) (int, string) {
 	if destination.DeletionTimestamp != nil {
 		return http.StatusConflict, "The destination is being deleted."
 	}
@@ -654,17 +863,17 @@ func resyncRefused(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.
 		(ready.Reason == v1alpha1.DestinationReasonRefused || ready.Reason == v1alpha1.DestinationReasonWaitingForSource) {
 		return http.StatusConflict, ready.Message
 	}
-	asSpec := v1alpha1.PostgresTable{Schema: table.Schema, Name: table.Name}
-	if !slices.Contains(destination.Spec.Tables, asSpec) {
-		return http.StatusBadRequest, fmt.Sprintf("The destination does not deliver the table %s.", table)
+	if !slices.Contains(deliveredTables(destination), table) {
+		return http.StatusBadRequest, fmt.Sprintf("The destination does not deliver the %s.", snowflake.Noun(table))
 	}
-	if source == nil || !slices.Contains(source.Spec.Tables, asSpec) {
-		return http.StatusBadRequest, fmt.Sprintf("The source %s does not sync the table %s; add it to the source first.", destination.Spec.Source, table)
+	if source == nil {
+		return http.StatusBadRequest, fmt.Sprintf("The source %s does not exist.", destination.SourceName())
 	}
-	if i := slices.IndexFunc(destination.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name }); i >= 0 {
-		if t := destination.Status.Tables[i]; t.State == v1alpha1.TableRefused && t.MissedChangesSince == nil {
-			return http.StatusBadRequest, "The table is refused: " + t.Message
-		}
+	if why := source.missing(table); why != "" {
+		return http.StatusBadRequest, why
+	}
+	if t, ok := statusOf(destination, table); ok && t.State == v1alpha1.TableRefused && t.MissedChangesSince == nil {
+		return http.StatusBadRequest, "The table is refused: " + t.Message
 	}
 	return 0, ""
 }
@@ -675,8 +884,8 @@ func resyncRefused(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.
 // table again for it.
 func toAPIResync(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource, table cdc.Table) *api.TableResync {
 	var reported *v1alpha1.TableResync
-	if i := slices.IndexFunc(destination.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name }); i >= 0 {
-		reported = destination.Status.Tables[i].Resync
+	if status, ok := statusOf(destination, table); ok {
+		reported = status.Resync
 	}
 	var requests map[string]string
 	_ = json.Unmarshal([]byte(destination.Annotations[v1alpha1.ResyncRequestAnnotation]), &requests)
@@ -700,6 +909,9 @@ func toAPIResync(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.Po
 	}
 	if reported.Message != "" {
 		out.Message = ptr.To(reported.Message)
+	}
+	if at := reported.StoppedAt; at != nil && reported.State == v1alpha1.ResyncCopying {
+		out.StoppedAt = &api.MessagePlace{Partition: at.Partition, Offset: at.Offset}
 	}
 	if reported.State == v1alpha1.ResyncCopying && source != nil {
 		key := destination.Name + "/" + reported.Attempt
@@ -783,10 +995,20 @@ func (s *Server) caughtUp(ctx context.Context, customerID string) map[string]tim
 
 // destinationView is what a destination's description takes from beyond
 // it: when each table caught up, by destination and table, and the
-// customer's sources, by name, for each table's resync.
+// customer's sources of either kind, by name, for each table's resync.
 type destinationView struct {
 	caughtUp map[string]time.Time
-	sources  map[string]*v1alpha1.PostgresSource
+	sources  map[string]*destinationSource
+}
+
+// source is the destination's source, or nil if it is gone or could not
+// be read.
+func (v destinationView) source(destination *v1alpha1.SnowflakeDestination) *destinationSource {
+	source := v.sources[destination.SourceName()]
+	if source == nil || source.custom != destination.Custom() {
+		return nil
+	}
+	return source
 }
 
 // destinationView reads what the descriptions of the customer's
@@ -799,9 +1021,19 @@ func (s *Server) destinationView(ctx context.Context, customerID string) destina
 		s.logger.WarnContext(ctx, "could not read the sources of the destinations", "customer", customerID, "error", err.Error())
 		return view
 	}
-	view.sources = map[string]*v1alpha1.PostgresSource{}
+	var custom []v1alpha1.CustomSource
+	if s.customSources != nil {
+		if custom, err = s.customSources.List(ctx, customerID); err != nil {
+			s.logger.WarnContext(ctx, "could not read the custom sources of the destinations", "customer", customerID, "error", err.Error())
+			return view
+		}
+	}
+	view.sources = map[string]*destinationSource{}
 	for i := range sources {
-		view.sources[sources[i].Name] = &sources[i]
+		view.sources[sources[i].Name] = postgresDestinationSource(&sources[i])
+	}
+	for i := range custom {
+		view.sources[custom[i].Name] = customDestinationSource(&custom[i])
 	}
 	return view
 }
@@ -809,18 +1041,27 @@ func (s *Server) destinationView(ctx context.Context, customerID string) destina
 // toAPIDestination describes a destination for the API, with the setup SQL
 // once its key is there, when each table caught up, and its resync.
 func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.SnowflakeDestination, view destinationView) api.Destination {
-	caughtUp, source := view.caughtUp, view.sources[destination.Spec.Source]
+	caughtUp, source := view.caughtUp, view.source(destination)
+	var postgres *v1alpha1.PostgresSource
+	if source != nil {
+		postgres = source.postgres
+	}
+	kind := api.SourceKindPostgres
+	if destination.Custom() {
+		kind = api.SourceKindCustom
+	}
 	names, _ := snowflake.NamesFor(destination.Name, destination.Spec.ID)
 	spec, status := destination.Spec, destination.Status
+	delivered := deliveredTables(destination)
 	out := api.Destination{
-		Name: destination.Name, Id: spec.ID, Source: spec.Source, Account: spec.Account,
+		Name: destination.Name, Id: spec.ID, Source: destination.SourceName(), SourceKind: kind, Account: spec.Account,
 		Database: spec.Database, Schema: spec.Schema, Warehouse: spec.Warehouse, User: names.User, Role: names.Role,
 		Deletes:         api.DestinationDeletes(cmp.Or(spec.Deletes, v1alpha1.DeletesMark)),
 		IntervalSeconds: cmp.Or(spec.IntervalSeconds, int32(snowflake.DefaultIntervalSeconds)),
 		State:           api.DestinationState(cmp.Or(spec.State, v1alpha1.StateRunning)),
 		Phase:           cmp.Or(status.Phase, v1alpha1.PhasePending), Reason: v1alpha1.PhasePending,
 		Message: "Waiting for the destination controller.", CreatedAt: destination.CreationTimestamp.UTC(),
-		Tables: make([]api.DestinationTableStatus, 0, len(spec.Tables)),
+		Tables: make([]api.DestinationTableStatus, 0, len(delivered)),
 	}
 	if ready := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionReady); ready != nil {
 		out.Ready = ready.Status == metav1.ConditionTrue && ready.ObservedGeneration >= destination.Generation
@@ -830,11 +1071,11 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 		out.Deleting = ptr.To(true)
 		out.Ready = false
 	}
-	// The spec's tables, with the status's progress where it has them.
-	for _, t := range spec.Tables {
+	// The spec's tables or topics, with the status's progress where it has
+	// them.
+	for _, t := range delivered {
 		table := api.DestinationTableStatus{Schema: t.Schema, Name: t.Name, State: api.DestinationTableStatusState(v1alpha1.TablePending)}
-		if i := slices.IndexFunc(status.Tables, func(s v1alpha1.DestinationTableStatus) bool { return s.Schema == t.Schema && s.Name == t.Name }); i >= 0 {
-			progress := status.Tables[i]
+		if progress, ok := statusOf(destination, t); ok {
 			table.State, table.RowsMerged = api.DestinationTableStatusState(progress.State), progress.RowsMerged
 			if progress.WarehouseTable != "" {
 				table.WarehouseTable = ptr.To(progress.WarehouseTable)
@@ -845,17 +1086,20 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 			if progress.Message != "" {
 				table.Message = ptr.To(progress.Message)
 			}
+			if at := progress.StoppedAt; at != nil && progress.State == v1alpha1.TableStopped {
+				table.StoppedAt = &api.MessagePlace{Partition: at.Partition, Offset: at.Offset}
+			}
 		} else {
-			table.WarehouseTable = ptr.To(snowflake.WarehouseName(t.Name))
+			table.WarehouseTable = ptr.To(snowflake.TableWarehouseName(t))
 		}
 		// What an earlier destination of the name reported is not this one's.
-		if at, ok := caughtUp[destination.Name+"/"+t.Schema+"."+t.Name]; ok && !at.Before(destination.CreationTimestamp.Time) {
+		if at, ok := caughtUp[destination.Name+"/"+t.String()]; ok && !at.Before(destination.CreationTimestamp.Time) {
 			table.CaughtUpAt = ptr.To(at.Truncate(time.Second))
 		}
-		cdcTable := cdc.Table{Schema: t.Schema, Name: t.Name}
-		_, refusal := resyncRefused(destination, source, cdcTable)
+		_, refusal := resyncRefused(destination, source, t)
 		table.Resyncable = refusal == ""
-		table.Resync = toAPIResync(destination, source, cdcTable)
+		table.Skippable = skippable(destination, source, t)
+		table.Resync = toAPIResync(destination, postgres, t)
 		out.Tables = append(out.Tables, table)
 	}
 	checks := status.Checks

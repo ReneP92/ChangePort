@@ -79,6 +79,19 @@ break these rules, such as a key with two versions: the console then says
 which one. Messages from before it joined were never held to the rules, and
 the source's page says so.
 
+## Landing its topics in Snowflake
+
+A [Snowflake destination](snowflake.md#a-custom-sources-topics) keeps a
+source's topics as warehouse tables, merged by the key: admins choose
+**Add a Snowflake destination** on the source's page, and pick its topics.
+Each topic lands from where it joined the source. A message that breaks the
+rules above stops its table at it until you fix what wrote it and skip the
+message, and the source's page lists the tables that stopped. While a
+destination lands a topic, the topic keeps its partitions. A topic you
+remove from the source and add back goes on landing, unless something wrote
+to it meanwhile: then its table waits for a resync, which lands what was
+written since it joined again.
+
 ## Settings that matter
 
 ### One partitioner for every writer

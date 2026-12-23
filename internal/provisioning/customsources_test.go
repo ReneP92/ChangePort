@@ -287,12 +287,59 @@ func TestRenderBrokersReauthenticateEveryMinute(t *testing.T) {
 	}
 }
 
+// The sink reads the topics custom sources' destinations deliver, each
+// while its source writes it, and nothing else of the sources'.
+func TestSinkReadsTheTopicsCustomDestinationsDeliver(t *testing.T) {
+	spec := acme
+	spec.CustomSources = customSources
+	spec.Destinations = []Destination{
+		{Name: "lake", CustomSource: "shop", Topics: []string{"payments", "orders", "returns"}},
+		{Name: "pos-lake", CustomSource: "pos", Topics: []string{"orders"}},
+		{Name: "legacy", CustomSource: "old", Topics: []string{"legacy"}},
+		{Name: "gone", CustomSource: "gone", Topics: []string{"gone"}},
+	}
+	objects := renderSpec(t, spec)
+	got := acls(t, kafkaUser(t, objects, Sink))
+	want := []string{
+		"Describe topic literal orders", "Read topic literal orders",
+		"Describe topic literal payments", "Read topic literal payments",
+		"Describe group prefix changeport.sink.", "Read group prefix changeport.sink.",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the sink's user may %v, want %v", got, want)
+	}
+	// Partitions added to a landed topic would move its keys, so the
+	// customer's own user may not add them; the console refuses them too.
+	var denied []string
+	for _, acl := range rights(t, objectNamed(t, objects, "KafkaUser", AdminUser)) {
+		if strings.HasPrefix(acl, "deny topic") && strings.Contains(acl, "literal") {
+			denied = append(denied, acl)
+		}
+	}
+	wantDenied := []string{"deny topic legacy literal [Write]", "deny topic orders literal [Write Alter]", "deny topic payments literal [Write Alter]"}
+	if !slices.Equal(denied, wantDenied) {
+		t.Errorf("admin's denies of custom sources' topics = %v, want %v", denied, wantDenied)
+	}
+	for _, bad := range []Destination{
+		{Name: "both", Source: "app", CustomSource: "shop", Topics: []string{"orders"}},
+		{Name: "neither"},
+		{Name: "postgres-topics", Source: "app", Topics: []string{"orders"}},
+		{Name: "reserved", CustomSource: "shop", Topics: []string{"__consumer_offsets"}},
+	} {
+		invalid := spec
+		invalid.Destinations = []Destination{bad}
+		if err := invalid.Validate(); err == nil {
+			t.Errorf("Validate() of a destination %+v = nil, want an error", bad)
+		}
+	}
+}
+
 // The sink runs for destinations whenever the registry does, not only with
 // Kafka Connect.
 func TestSinkRunsWithTheRegistry(t *testing.T) {
 	spec := acme
 	spec.CustomSources = customSources
-	spec.Destinations = []Destination{{Name: "lake", Source: "shop"}}
+	spec.Destinations = []Destination{{Name: "lake", CustomSource: "shop", Topics: []string{"orders"}}}
 	if !spec.Sink() {
 		t.Error("Sink() = false with custom sources and a destination")
 	}

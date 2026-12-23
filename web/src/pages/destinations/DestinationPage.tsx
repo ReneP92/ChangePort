@@ -8,6 +8,7 @@ import {
   type DestinationOptions,
   type DestinationSQL,
   type DestinationTableStatus,
+  type MessagePlace,
 } from "@/api/client";
 import {
   useChangeDestination,
@@ -54,6 +55,7 @@ import {
   tableStates,
 } from "@/pages/destinations/progress";
 import { ResyncTableDialog } from "@/pages/destinations/ResyncTableDialog";
+import { SkipMessageDialog } from "@/pages/destinations/SkipMessageDialog";
 import { formatCredits } from "@/pages/destinations/wizard";
 import { CheckList } from "@/pages/sources/CheckList";
 import { EgressAddresses } from "@/pages/sources/EgressAddresses";
@@ -111,7 +113,8 @@ function DestinationDetails({ admin }: { admin: boolean }) {
       badge={<DestinationBadge destination={d} />}
       description={
         <span className="[overflow-wrap:anywhere]">
-          {d.source}&apos;s tables into {d.database}.{d.schema}, account {d.account}
+          {d.source}&apos;s {d.sourceKind === "custom" ? "topics" : "tables"} into {d.database}.
+          {d.schema}, account {d.account}
         </span>
       }
     >
@@ -197,8 +200,9 @@ function TablesCard({
             <h2>Tables</h2>
           </CardTitle>
           <CardDescription>
-            Behind is how long ago a table last held every change of its source; latest change is
-            when the newest change merged was made in Postgres.
+            {destination.sourceKind === "custom"
+              ? "Behind is how long ago a table last held every message of its topic; latest change is when the newest message merged was written."
+              : "Behind is how long ago a table last held every change of its source; latest change is when the newest change merged was made in Postgres."}
           </CardDescription>
         </div>
         {admin && <ChangeTablesDialog destination={destination} max={options.maxTables} />}
@@ -213,6 +217,7 @@ function TablesCard({
               now={now}
               destination={destination.name}
               admin={admin}
+              deleting={destination.deleting ?? false}
             />
           ))}
         </ul>
@@ -230,16 +235,26 @@ export function TableRow({
   now,
   destination = "",
   admin = false,
+  deleting = false,
   highlighted = false,
 }: {
   table: DestinationTableStatus;
   now: number;
   destination?: string;
   admin?: boolean;
+  /** Whether the destination is being deleted, which skips nothing more. */
+  deleting?: boolean;
   /** Whether the row is the one a link led to. */
   highlighted?: boolean;
 }) {
   const [resyncing, setResyncing] = useState(false);
+  const [skipping, setSkipping] = useState<{ at: MessagePlace; copy: boolean } | null>(null);
+  const skipAt = (at: MessagePlace | undefined, copy: boolean) =>
+    admin && table.skippable && at
+      ? () => {
+          setSkipping({ at, copy });
+        }
+      : undefined;
   const state = tableStates[table.state];
   const seconds = behind(table, now);
   const starting =
@@ -270,7 +285,7 @@ export function TableRow({
             </span>
           )}
         </span>
-        <span className="flex items-baseline gap-2">
+        <span className="ml-auto flex items-baseline gap-2">
           {state.problem ? (
             <Badge variant="destructive">{state.label}</Badge>
           ) : (
@@ -306,14 +321,43 @@ export function TableRow({
           value={seconds !== null ? formatBehind(seconds) : starting ? "Not caught up yet" : "–"}
         />
       </dl>
-      {table.resync && <ResyncNote table={table} now={now} onResync={openResync} />}
-      {table.message && <TableMessage table={table} onResync={openResync} />}
+      {table.resync && (
+        <ResyncNote
+          table={table}
+          now={now}
+          onResync={openResync}
+          onSkip={skipAt(table.resync.stoppedAt, true)}
+          deleting={deleting}
+        />
+      )}
+      {table.message && (
+        <TableMessage
+          table={table}
+          onResync={openResync}
+          onSkip={skipAt(table.stoppedAt, false)}
+          deleting={deleting}
+        />
+      )}
       {canResync && (
         <ResyncTableDialog
           destination={destination}
           table={table}
           open={resyncing}
           onOpenChange={setResyncing}
+        />
+      )}
+      {skipping && (
+        <SkipMessageDialog
+          destination={destination}
+          table={table}
+          at={skipping.at}
+          copy={skipping.copy}
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setSkipping(null);
+            }
+          }}
         />
       )}
     </li>
@@ -325,14 +369,35 @@ function ResyncNote({
   table,
   now,
   onResync,
+  onSkip,
+  deleting,
 }: {
   table: DestinationTableStatus;
   now: number;
   onResync: (() => void) | undefined;
+  onSkip: (() => void) | undefined;
+  deleting: boolean;
 }) {
   const resync = table.resync;
   if (!resync) {
     return null;
+  }
+  if (resync.state === "Copying" && resync.stoppedAt) {
+    return (
+      <div className="flex flex-col items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+        <p className="leading-snug break-words text-destructive">{resyncNote(resync, now)}</p>
+        <p className="leading-snug text-muted-foreground">
+          The resync&apos;s copy waits at it, and the warehouse table keeps the rows it has: fix
+          what wrote it, then skip it, and the copy goes on from the next one.
+          {!onSkip && !deleting && skipNobody(table)}
+        </p>
+        {onSkip && (
+          <Button size="sm" variant="outline" onClick={onSkip}>
+            Skip this message
+          </Button>
+        )}
+      </div>
+    );
   }
   if (resync.state !== "Failed") {
     return (
@@ -368,19 +433,42 @@ function Stat({ label, value }: { label: string; value: string }) {
 /**
  * Why a table waits, or what to do about a table that is refused or
  * stopped: one whose changes the warehouse table cannot follow, or are
- * gone, needs a resync, which admins start from here; the sink tries a
- * stopped table again at each catch-up, and the controller a refused one
- * whenever the destination or its source changes.
+ * gone, needs a resync, which admins start from here; one stopped at a
+ * message of a custom source's topic that breaks the rules waits for an
+ * admin to skip it; the sink tries a stopped table again at each catch-up,
+ * and the controller a refused one whenever the destination or its source
+ * changes.
  */
 function TableMessage({
   table,
   onResync,
+  onSkip,
+  deleting,
 }: {
   table: DestinationTableStatus;
   onResync: (() => void) | undefined;
+  onSkip: (() => void) | undefined;
+  deleting: boolean;
 }) {
   if (!tableStates[table.state].problem) {
     return <p className="leading-snug text-muted-foreground">{table.message}</p>;
+  }
+  if (table.state === "Stopped" && table.stoppedAt) {
+    return (
+      <div className="flex flex-col items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+        <p className="leading-snug break-words text-destructive">{table.message}</p>
+        <p className="leading-snug text-muted-foreground">
+          The messages before it landed, and the table waits at it: fix what wrote it, then skip it,
+          and the table resumes from the next one.
+          {!onSkip && !deleting && skipNobody(table)}
+        </p>
+        {onSkip && (
+          <Button size="sm" variant="outline" onClick={onSkip}>
+            Skip this message
+          </Button>
+        )}
+      </div>
+    );
   }
   const resync = table.message?.toLowerCase().includes("resync the table") ?? false;
   const running = table.resync?.state === "Requested" || table.resync?.state === "Copying";
@@ -390,7 +478,9 @@ function TableMessage({
       <p className="leading-snug text-muted-foreground">
         {resync
           ? running
-            ? "The resync under way puts it right. Until it is done, the warehouse table keeps the rows it has."
+            ? table.resync?.stoppedAt
+              ? "The resync under way puts it right once the message its copy waits at is skipped. Until it is done, the warehouse table keeps the rows it has."
+              : "The resync under way puts it right. Until it is done, the warehouse table keeps the rows it has."
             : "A resync copies the table anew from the source and replaces the warehouse table's rows. Until then, the warehouse table keeps the rows it has."
           : table.state === "Refused"
             ? "Changeport delivers the table once what the message says is put right."
@@ -403,6 +493,13 @@ function TableMessage({
       )}
     </div>
   );
+}
+
+/** Why the viewer has no skip button: they are no admin, or the destination keeps no more skips. */
+function skipNobody(table: DestinationTableStatus): string {
+  return table.skippable
+    ? " An admin of your organization can skip it."
+    : " The destination has skipped as many messages as it keeps, so it skips no more: fix what writes the topic, then deliver it from another destination.";
 }
 
 function ChecksCard({ destination, admin }: { destination: Destination; admin: boolean }) {
@@ -481,8 +578,9 @@ function DetailsCard({
           <h2>Details</h2>
         </CardTitle>
         <CardDescription>
-          Each warehouse table has the source table&apos;s columns, and Changeport&apos;s own, which
-          start with _CHANGEPORT_. A deleted row stays, with _CHANGEPORT_DELETED set to TRUE.
+          {destination.sourceKind === "custom"
+            ? "Each warehouse table has a row for each key of its topic, with the columns of the topic's latest value schema, and Changeport's own, which start with _CHANGEPORT_. A key whose last message is a tombstone stays, with _CHANGEPORT_DELETED set to TRUE."
+            : "Each warehouse table has the source table's columns, and Changeport's own, which start with _CHANGEPORT_. A deleted row stays, with _CHANGEPORT_DELETED set to TRUE."}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">

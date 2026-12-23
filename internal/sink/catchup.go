@@ -34,6 +34,7 @@ type tableCatchUp struct {
 // when the resync's first steps fail, which the next catch-up tries again.
 func (c *tableCatchUp) run(ctx context.Context, full bool) error {
 	t := c.table
+	var stopped *copyStop
 	live, attempt, err := c.prepare(ctx)
 	if err != nil {
 		if full && !t.CopyOnly {
@@ -75,6 +76,10 @@ func (c *tableCatchUp) run(ctx context.Context, full bool) error {
 			run := c.tableRun()
 			run.target, run.copy = attempt.Table, attempt
 			run.catchUp(ctx)
+			stopped = run.stopped
+			if r := t.Resync; stopped == nil && !run.caughtUp && r != nil && r.State == v1alpha1.ResyncCopying && r.Attempt == attempt.attempt() && r.StoppedAt != nil {
+				stopped = &copyStop{reason: r.Message, at: r.StoppedAt}
+			}
 			if run.caughtUp && t.Scan.done(key) {
 				if err := c.finish(ctx); err != nil {
 					return err
@@ -86,7 +91,7 @@ func (c *tableCatchUp) run(ctx context.Context, full bool) error {
 	if live, attempt, err = c.session.resyncRows(ctx, t.Warehouse); err != nil {
 		return err
 	}
-	if status := resyncStatus(live, attempt, t.Scan, c.destination.Name); status != nil {
+	if status := resyncStatus(live, attempt, t.Scan, c.destination.Name, stopped); status != nil {
 		c.engine.report(ctx, c.destination, Progress{Table: t.Table, Resync: status, resyncOnly: true})
 	}
 	return nil
@@ -122,9 +127,12 @@ func (c *tableCatchUp) tableRun() *tableRun {
 }
 
 // start starts a resync attempt asked for and not yet started, done or
-// failed. A table with no position whose topic no longer holds the source's
-// first copy of its rows starts in place, or, its warehouse table existing,
-// as one taken over from an earlier destination, resyncs into a copy.
+// failed. A Postgres table with no position whose topic no longer holds the
+// source's first copy of its rows starts in place, or, its warehouse table
+// existing, as one taken over from an earlier destination, resyncs into a
+// copy. A Postgres table's attempt starts at the topic's end, where the
+// source copies the table again; a custom source's topic's where its first
+// load does, as its copy reads the topic again.
 func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) error {
 	t := c.table
 	if !c.kafka.exists || c.kafka.err != nil {
@@ -136,7 +144,7 @@ func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) err
 		t.CopyOnly && !requestedSince(request, t.MissedChangesSince) {
 		request = ""
 	}
-	if request == "" && live == nil && attempt == nil && c.kafka.started() && !t.CopyOnly {
+	if request == "" && live == nil && attempt == nil && c.kafka.started() && !t.CopyOnly && !c.destination.Custom {
 		exists, err := c.session.exists(ctx, t.Warehouse)
 		if err != nil {
 			return err
@@ -151,8 +159,12 @@ func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) err
 		return nil
 	}
 	id := newAttempt()
-	c.engine.logger().Info("a resync starts", "destination", c.destination.Name, "table", t.Table.String(), "request", request, "attempt", id, "from", c.kafka.ends())
-	if err := c.session.startAttempt(ctx, t.Warehouse, request, id, c.topic, c.kafka); err != nil {
+	from := c.kafka.ends()
+	if c.destination.Custom {
+		from = startOffsets(c.destination, t, c.kafka)
+	}
+	c.engine.logger().Info("a resync starts", "destination", c.destination.Name, "table", t.Table.String(), "request", request, "attempt", id, "from", from)
+	if err := c.session.startAttempt(ctx, t.Warehouse, request, id, c.topic, c.kafka, from); err != nil {
 		return fmt.Errorf("start the resync: %w", err)
 	}
 	return c.session.dropOrphanCopies(ctx)

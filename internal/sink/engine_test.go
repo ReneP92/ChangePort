@@ -323,7 +323,9 @@ func TestATableOfChangesItCannotLandStops(t *testing.T) {
 	e := newEngine(s, r)
 	e.Metrics = NewMetrics(prometheus.NewRegistry())
 	catchUp(t, e, db, notesDestination(account))
-	if last := r.latest(); last.State != v1alpha1.TableStopped || last.Message != "Not Avro in Confluent's wire format." {
+	// A Postgres source's table resyncs; only a custom source's topics skip
+	// messages.
+	if last := r.latest(); last.State != v1alpha1.TableStopped || last.Message != "Not Avro in Confluent's wire format." || last.StoppedAt != nil {
 		t.Errorf("%+v", last)
 	}
 	if got := testutil.ToFloat64(e.Metrics.failures.WithLabelValues("notes", notesTable.String(), kindChange)); got != 1 {

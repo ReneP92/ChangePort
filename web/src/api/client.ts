@@ -26,6 +26,7 @@ export type UsageDay = components["schemas"]["UsageDay"];
 export type EnvironmentUsage = components["schemas"]["EnvironmentUsage"];
 /** A source of either kind, told apart by its kind. */
 export type Source = components["schemas"]["Source"];
+export type SourceKind = components["schemas"]["SourceKind"];
 export type PostgresSource = components["schemas"]["PostgresSource"];
 export type CustomSource = components["schemas"]["CustomSource"];
 export type CustomSourceActivity = components["schemas"]["CustomSourceActivity"];
@@ -53,6 +54,7 @@ export type Destination = components["schemas"]["Destination"];
 export type DestinationOptions = components["schemas"]["DestinationOptions"];
 export type DestinationTable = components["schemas"]["DestinationTable"];
 export type DestinationTableStatus = components["schemas"]["DestinationTableStatus"];
+export type MessagePlace = components["schemas"]["MessagePlace"];
 export type TableResync = components["schemas"]["TableResync"];
 export type DestinationChecks = components["schemas"]["DestinationChecks"];
 export type DestinationSQL = components["schemas"]["DestinationSQL"];

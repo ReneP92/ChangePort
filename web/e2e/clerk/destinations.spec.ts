@@ -3,6 +3,11 @@ import type { components } from "../../src/api/schema";
 import { kubectl, readFixtures } from "./fixtures";
 import {
   callAPI,
+  card,
+  connect,
+  customWriter,
+  downloadClientProperties,
+  kafka,
   openOverview,
   postgresCA,
   psql,
@@ -20,7 +25,9 @@ import {
 // stands in for a customer's database, the setup and cleanup SQL the pages
 // show run as the account's admin would, and the destination's tables land.
 // A table is resynced from its row's menu while the source keeps writing to
-// it (CHA-99).
+// it (CHA-99). A custom source's topic lands too, added from the source's
+// page, and stops at a message that breaks the rules until it is skipped
+// (CHA-113).
 
 type Source = components["schemas"]["Source"];
 type NewSource = components["schemas"]["NewSource"];
@@ -36,28 +43,91 @@ const destination = "run";
 const firstOrder = 930001;
 // The destination's ID, once it is created.
 let id = "";
+// The custom source, its topic, and its destination, named so that the
+// sweep finds what a dead run leaves, with its schema and ID.
+let custom: string;
+let topic: string;
+const topicsDestination = "run-topics";
+let topicsSchema: string;
+let topicsID = "";
+// The customer's own client.properties, which makes and deletes the topic.
+let adminProperties = "";
 
 test.beforeAll(() => {
   fixtures = readFixtures();
   source = `lake-${fixtures.run}`;
   schema = `RUN_E2E_${fixtures.run.toUpperCase()}`;
+  custom = `lake-app-${fixtures.run}`;
+  topic = `lake.events-${fixtures.run}`;
+  topicsSchema = `RUN_E2E_${fixtures.run.toUpperCase()}_TOPICS`;
 });
 
 test.afterAll(() => {
-  const namespace = `customer-${fixtures.customers.a.id}`;
-  for (const kind of [`snowflakedestination/${destination}`, `postgressource/${source}`]) {
+  const a = fixtures.customers.a.id;
+  const namespace = `customer-${a}`;
+  for (const kind of [
+    `snowflakedestination/${destination}`,
+    `snowflakedestination/${topicsDestination}`,
+    `postgressource/${source}`,
+  ]) {
     kubectl(["-n", namespace, "delete", kind, "--ignore-not-found", "--wait=false"]);
     kubectl(["-n", namespace, "wait", "--for=delete", kind, "--timeout=3m"]);
+  }
+  // The subjects go while the source keeps the registry up.
+  for (const subject of [`${topic}-key`, `${topic}-value`]) {
+    for (const query of ["", "?permanent=true"]) {
+      try {
+        kubectl([
+          "-n",
+          namespace,
+          "exec",
+          "deploy/changeport-registry",
+          "--",
+          "curl",
+          "-sf",
+          "-X",
+          "DELETE",
+          `http://localhost:8080/apis/ccompat/v7/subjects/${subject}${query}`,
+        ]);
+      } catch {
+        // It was never registered.
+      }
+    }
+  }
+  kubectl([
+    "-n",
+    namespace,
+    "delete",
+    `customsource/${custom}`,
+    "--ignore-not-found",
+    "--wait=false",
+  ]);
+  kubectl(["-n", namespace, "wait", "--for=delete", `customsource/${custom}`, "--timeout=3m"]);
+  if (adminProperties) {
+    kafka(a, adminProperties, "kafka-topics.sh", [
+      ...connect(a),
+      "--delete",
+      "--if-exists",
+      "--topic",
+      topic,
+    ]);
   }
   psql(sourceLeftovers(`changeport_${source.replaceAll("-", "_")}_`));
   psql(`DELETE FROM orders WHERE id >= ${String(firstOrder)};`);
   if (snowflakeAvailable) {
-    const leftovers = id
-      ? ["USER", "NETWORK POLICY", "ROLE"].map(
-          (kind) => `DROP ${kind} IF EXISTS CHANGEPORT_RUN_${id.toUpperCase()};`,
-        )
-      : [];
-    snowflake([...leftovers, `DROP SCHEMA IF EXISTS CHANGEPORT_TEST.${schema};`].join("\n"));
+    const leftovers = [
+      ...(id ? [`CHANGEPORT_RUN_${id.toUpperCase()}`] : []),
+      ...(topicsID ? [`CHANGEPORT_RUN_TOPICS_${topicsID.toUpperCase()}`] : []),
+    ].flatMap((name) =>
+      ["USER", "NETWORK POLICY", "ROLE"].map((kind) => `DROP ${kind} IF EXISTS ${name};`),
+    );
+    snowflake(
+      [
+        ...leftovers,
+        `DROP SCHEMA IF EXISTS CHANGEPORT_TEST.${schema};`,
+        `DROP SCHEMA IF EXISTS CHANGEPORT_TEST.${topicsSchema};`,
+      ].join("\n"),
+    );
   }
 });
 
@@ -187,7 +257,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   ).toBeVisible();
   await main.getByLabel("Destination name").fill(destination);
   await main.getByRole("combobox", { name: "Source" }).click();
-  await page.getByRole("option", { name: source, exact: true }).click();
+  await page.getByRole("option", { name: `${source} Postgres`, exact: true }).click();
   await main.getByLabel("Account identifier").fill("xy12345.us-east-1");
   await main.getByLabel("Database").fill("changeport_test");
   await main.getByLabel("Schema").fill(schema);
@@ -400,4 +470,182 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   expect(snowflake(`SHOW USERS LIKE '${user}';`)).toBe("");
   await main.getByRole("link", { name: "Back to destinations" }).click();
   await expect(main.getByText("There are no destinations yet.")).toBeVisible();
+});
+
+test("an admin lands a custom source's topic in Snowflake from its page, and skips a message that stops it", async ({
+  page,
+  browser,
+  request,
+}, testInfo) => {
+  test.skip(!snowflakeAvailable, "The Snowflake test account is not available to this run.");
+  test.setTimeout(25 * 60_000);
+  const a = fixtures.customers.a.id;
+  const main = page.getByRole("main");
+  const warehouseTable = topic.toUpperCase().replaceAll(/[.-]/g, "_");
+  const live = `SELECT COUNT(*) FROM CHANGEPORT_TEST.${topicsSchema}.${warehouseTable} WHERE NOT _CHANGEPORT_DELETED`;
+
+  // A topic of three partitions, with what the customer wrote before it
+  // joined a custom source, which never lands.
+  await openOverview(page, fixtures.users.adminA);
+  adminProperties = testInfo.outputPath("admin.properties");
+  await downloadClientProperties(page, adminProperties);
+  kafka(a, adminProperties, "kafka-topics.sh", [
+    ...connect(a),
+    "--create",
+    "--topic",
+    topic,
+    "--partitions",
+    "3",
+  ]);
+  kafka(
+    a,
+    adminProperties,
+    "kafka-console-producer.sh",
+    [
+      ...connect(a).slice(0, 2),
+      "--producer.config",
+      "/config/client.properties",
+      "--topic",
+      topic,
+      "--producer-property",
+      "max.block.ms=15000",
+    ],
+    "before-1\nbefore-2\n",
+  );
+  const admin = await signedIn(browser, fixtures.users.adminA);
+  const created = await callAPI(request, "POST", "/api/customer/sources", admin, {
+    kind: "custom",
+    name: custom,
+    topics: [topic],
+  });
+  await admin.close();
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+
+  // Its program writes keyed Avro messages as its user.
+  await page.goto(`/e/production/sources/${custom}`);
+  const download = main.getByRole("button", { name: "Download client.properties" });
+  await expect(download).toBeEnabled({ timeout: 3 * 60_000 });
+  await expect(main.getByRole("status").getByText(/^Waiting for its first write/)).toBeVisible({
+    timeout: 3 * 60_000,
+  });
+  const sourceProperties = testInfo.outputPath("source.properties");
+  const downloading = page.waitForEvent("download");
+  await download.click();
+  await (await downloading).saveAs(sourceProperties);
+  const upserts = (from: number, to: number) =>
+    Array.from(
+      { length: to - from + 1 },
+      (_, i) => `upsert ${String(from + i)} ${String((from + i) * 10)}`,
+    ).join("\n");
+  customWriter(a, sourceProperties, topic, `${upserts(1, 20)}\ndelete 5\n`);
+
+  // The admin adds a destination from the source's page, which picks the
+  // source, and its topics.
+  const destinations = card(page, "Snowflake destinations");
+  await expect(destinations).toContainText("No destination lands its topics yet.");
+  await destinations.getByRole("link", { name: "Add a Snowflake destination" }).click();
+  await expect(main.getByRole("heading", { name: "Add a Snowflake destination" })).toBeVisible();
+  await expect(main.getByRole("combobox", { name: "Source" })).toContainText(custom);
+  await main.getByLabel("Destination name").fill(topicsDestination);
+  await main.getByLabel("Account identifier").fill(process.env.SNOWFLAKE_ACCOUNT ?? "");
+  await main.getByLabel("Database").fill("changeport_test");
+  await main.getByLabel("Schema").fill(topicsSchema);
+  await main.getByLabel("Warehouse").fill("CHANGEPORT_TEST_WH");
+  await main.getByRole("button", { name: "Continue" }).click();
+  await expect(main.getByRole("heading", { name: "Choose topics" })).toBeVisible();
+  await expect(
+    main.getByText("Messages written before it joined don't land.", { exact: false }),
+  ).toBeVisible();
+  const picker = main.getByRole("list", { name: "Topics" });
+  await expect(picker.getByRole("listitem")).toHaveCount(1);
+  await expect(picker).toContainText(`${topic}Lands in ${warehouseTable}`);
+  await main.getByRole("button", { name: "Choose all" }).click();
+  await expect(main.getByText("1 topic chosen.")).toBeVisible();
+  await main.getByLabel("About every minute").check();
+  await main.getByRole("button", { name: "Create destination" }).click();
+
+  // The setup SQL, run as the account's admin would; then the checks pass.
+  await expect(main.getByRole("heading", { name: "Run the setup SQL" })).toBeVisible({
+    timeout: 60_000,
+  });
+  const setup = await shownSQL(main);
+  const user =
+    /CREATE USER IF NOT EXISTS "(CHANGEPORT_RUN_TOPICS_[A-Z0-9]+)"/.exec(setup)?.[1] ?? "";
+  expect(user).not.toBe("");
+  topicsID = user.slice("CHANGEPORT_RUN_TOPICS_".length).toLowerCase();
+  snowflake(setup);
+  snowflake(`GRANT ROLE ${user} TO ROLE CHANGEPORT_TEST;`);
+  await main.getByRole("button", { name: "I ran it" }).click();
+  await expect(main.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 3 * 60_000 });
+  await main.getByRole("button", { name: "Continue" }).click();
+  await main.getByRole("link", { name: "Open destination" }).click();
+
+  // The topic lands what came after it joined: every row but the deleted one.
+  const row = main.getByRole("listitem", { name: topic });
+  await expect(row).toContainText("Merging", { timeout: 10 * 60_000 });
+  await expect
+    .poll(() => snowflake(`${live};`), { timeout: 5 * 60_000, intervals: [5_000] })
+    .toBe("19");
+
+  // A message whose key is not Avro stops the table at it, the source's
+  // page says so too, and skipping it resumes the table.
+  const [partition = "", offset = ""] = customWriter(a, sourceProperties, topic, "raw 1\n")
+    .trim()
+    .split(" ");
+  customWriter(a, sourceProperties, topic, "upsert 21 210\n");
+  await expect(row).toContainText("Stopped", { timeout: 5 * 60_000 });
+  await expect(row).toContainText(
+    `partition ${partition}, offset ${offset} has a key that is not Avro`,
+  );
+  await page.goto(`/e/production/sources/${custom}`);
+  await expect(destinations).toContainText(`Topic ${topic} stopped.`);
+  await destinations.getByRole("link", { name: "the destination's page" }).click();
+  await expect(row).toHaveAttribute("aria-current", "location");
+  await row.getByRole("button", { name: "Skip this message" }).click();
+  const skip = page.getByRole("dialog", { name: "Skip this message?" });
+  await expect(skip).toContainText(`Partition ${partition}, offset ${offset} of topic ${topic}.`);
+  await skip.getByRole("button", { name: "Skip message" }).click();
+  await expect(skip).toBeHidden();
+  await expect(row).toContainText("Merging", { timeout: 5 * 60_000 });
+  await expect
+    .poll(() => snowflake(`${live};`), { timeout: 5 * 60_000, intervals: [5_000] })
+    .toBe("20");
+
+  // A resync reads the topic again from where it joined, past the skip.
+  await row.getByRole("button", { name: `Actions for ${topic}` }).click();
+  await page.getByRole("menuitem", { name: "Resync table…" }).click();
+  const resync = page.getByRole("dialog", { name: `Resync ${topic}?` });
+  await expect(resync).toContainText("A fresh copy reads the topic again");
+  await resync.getByRole("button", { name: "Resync table" }).click();
+  await expect(resync).toBeHidden();
+  await expect(row).toContainText("Resynced", { timeout: 10 * 60_000 });
+  await expect(row).toContainText("Merging");
+  expect(snowflake(`${live};`)).toBe("20");
+
+  // Deleted, it leaves the SQL that removes what it made.
+  await main.getByRole("button", { name: "Delete destination" }).click();
+  const deletion = page.getByRole("dialog", { name: `Delete ${topicsDestination}?` });
+  await deletion.getByLabel(/to confirm/).fill(topicsDestination);
+  await deletion.getByRole("button", { name: "Delete destination" }).click();
+  await expect(
+    main.getByRole("heading", { name: "Remove what it left in your account" }),
+  ).toBeVisible();
+  const cleanup = await shownSQL(main);
+  await expect
+    .poll(
+      () =>
+        kubectl([
+          "-n",
+          `customer-${a}`,
+          "get",
+          `snowflakedestination/${topicsDestination}`,
+          "--ignore-not-found",
+          "-o",
+          "name",
+        ]),
+      { timeout: 2 * 60_000 },
+    )
+    .toBe("");
+  snowflake(cleanup);
+  expect(snowflake(`SHOW USERS LIKE '${user}';`)).toBe("");
 });

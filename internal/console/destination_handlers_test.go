@@ -132,7 +132,7 @@ func (f *fakeDestinations) RequestResync(_ context.Context, destination *v1alpha
 	}
 	stored := &f.destinations[customerID][i]
 	requested := "2026-12-02T10:00:00Z"
-	value, err := withResync(stored.Annotations[v1alpha1.ResyncRequestAnnotation], stored.Spec.Tables, table, requested)
+	value, err := withResync(stored.Annotations[v1alpha1.ResyncRequestAnnotation], stored.SourceTables(), table, requested)
 	if err != nil {
 		return "", err
 	}
@@ -265,7 +265,7 @@ func TestTheTablePickerSaysWhereEachTableLands(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the picker\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if status, body, _ := get(t, f.handler, "/api/customer/destination-tables?source=shop", admin); status != 400 || !strings.Contains(body, "There is no Postgres source shop.") {
+	if status, body, _ := get(t, f.handler, "/api/customer/destination-tables?source=shop", admin); status != 400 || !strings.Contains(body, "There is no source shop.") {
 		t.Errorf("the picker of a source that does not exist = %d %s, want 400", status, body)
 	}
 }
@@ -312,7 +312,7 @@ func TestAdminsCreateDestinationsWithTheirSetupSQL(t *testing.T) {
 	if len(stored) != 1 || snowflake.ValidateID(stored[0].Spec.ID) != nil || stored[0].Spec.Source != "app" || len(stored[0].Spec.Tables) != 2 {
 		t.Errorf("stored %+v", stored)
 	}
-	if !strings.Contains(f.log.String(), `"msg":"destination created","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","destination":"lake","source":"app","account":"ACME-ANALYTICS"`) {
+	if !strings.Contains(f.log.String(), `"msg":"destination created","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","destination":"lake","source":"app","source_kind":"postgres","account":"ACME-ANALYTICS"`) {
 		t.Errorf("no audit line for the creation in %s", f.log.String())
 	}
 
@@ -353,7 +353,7 @@ func TestCreatingADestinationSaysWhatIsWrong(t *testing.T) {
 		{"a name", with(`"name":"lake"`, `"name":"Lake"`), 400, "name", "Use lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit."},
 		{"a long name", with(`"name":"lake"`, `"name":"`+strings.Repeat("a", 41)+`"`), 400, "name", "Use at most 40 characters."},
 		{"an existing name", with(`"name":"lake"`, `"name":"warehouse"`), 400, "name", "A destination named warehouse exists."},
-		{"no source", with(`"source":"app"`, `"source":"shop"`), 400, "source", "There is no Postgres source shop."},
+		{"no source", with(`"source":"app"`, `"source":"shop"`), 400, "source", "There is no source shop."},
 		{"an account locator", with(`"account":"https://acme-analytics.snowflakecomputing.com/"`, `"account":"xy12345.us-east-1"`), 400, "account", "an account locator, such as XY12345.us-east-1, does not work."},
 		{"no database", with(`"database":"acme_analytics"`, `"database":" "`), 400, "database", "Enter the database."},
 		{"a quoted schema", with(`"schema":"app_cdc"`, `"schema":"\"App\""`), 400, "schema", "The schema: use letters, digits, underscores and dollar signs, starting with a letter or underscore."},

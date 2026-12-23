@@ -109,7 +109,7 @@ function Setup({
       title="Set up the destination"
       className="[&>*]:max-w-3xl"
     >
-      <WizardSteps steps={wizardSteps} step={step} />
+      <WizardSteps steps={wizardSteps(destination.sourceKind)} step={step} />
       <Card>
         {step === setupStep && (
           <StepCard
@@ -180,9 +180,16 @@ function Setup({
         {step === startStep && (
           <StepCard
             title="Start"
-            description="Every check passed, so the destination has started. Each table's existing rows land first, then its changes merge at the destination's pace."
+            description={
+              destination.sourceKind === "custom"
+                ? "Every check passed, so the destination has started. Each topic's messages from when it joined the source land first, then each one written since merges at the destination's pace."
+                : "Every check passed, so the destination has started. Each table's existing rows land first, then its changes merge at the destination's pace."
+            }
           >
-            <ul aria-label="Tables" className="flex flex-col divide-y rounded-lg border text-sm">
+            <ul
+              aria-label={destination.sourceKind === "custom" ? "Topics" : "Tables"}
+              className="flex flex-col divide-y rounded-lg border text-sm"
+            >
               {destination.tables.map((table) => {
                 const state = tableStates[table.state];
                 return (

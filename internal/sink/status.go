@@ -51,11 +51,12 @@ func apply(t *v1alpha1.DestinationTableStatus, progress Progress) bool {
 		return changed
 	}
 	before := *t
-	t.State, t.Message = progress.State, progress.Message
+	t.State, t.Message, t.StoppedAt = progress.State, progress.Message, progress.StoppedAt
 	t.RowsMerged += progress.Merged
 	if !progress.LatestChangeAt.IsZero() && (t.LatestChangeAt == nil || progress.LatestChangeAt.After(t.LatestChangeAt.Time)) {
 		at := metav1.NewTime(progress.LatestChangeAt.UTC())
 		t.LatestChangeAt = &at
 	}
-	return t.State != before.State || t.Message != before.Message || t.RowsMerged != before.RowsMerged || t.LatestChangeAt != before.LatestChangeAt
+	return t.State != before.State || t.Message != before.Message || t.RowsMerged != before.RowsMerged || t.LatestChangeAt != before.LatestChangeAt ||
+		!equality.Semantic.DeepEqual(t.StoppedAt, before.StoppedAt)
 }

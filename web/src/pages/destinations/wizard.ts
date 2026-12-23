@@ -1,16 +1,19 @@
-import type { Destination } from "@/api/client";
+import type { Destination, SourceKind } from "@/api/client";
 
 /**
  * The steps of adding a Snowflake destination, in order: the first two on
  * the new destination's page, the rest on its setup page, once it exists.
+ * A Postgres source's destination delivers tables, a custom source's topics.
  */
-export const wizardSteps = [
-  "Connect",
-  "Choose tables",
-  "Run the setup SQL",
-  "Verify",
-  "Start",
-] as const;
+export function wizardSteps(kind: SourceKind | undefined): string[] {
+  return [
+    "Connect",
+    kind === "custom" ? "Choose topics" : "Choose tables",
+    "Run the setup SQL",
+    "Verify",
+    "Start",
+  ];
+}
 
 /** The steps of the setup page. */
 export const setupStep = 2;
