@@ -354,8 +354,9 @@ jobs:
   # variables CLERK_PUBLISHABLE_KEY and CHANGEPORT_STAFF_ORG_ID. Where the
   # secret is not available, such as in pull requests from forks, it skips
   # with a notice.
-  # The suite runs in two shards, each on a kind cluster and with Clerk test
-  # users of its own, as one runner took longer than its timeout.
+  # The suite runs in three shards, each on a kind cluster and with Clerk
+  # test users of its own, as one runner took longer than its timeout, and
+  # two came within minutes of it.
   console-e2e:
     name: Console end to end with Clerk
     needs: changes
@@ -365,7 +366,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2]
+        shard: [1/3, 2/3, 3/3]
     env:
       CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
       CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
