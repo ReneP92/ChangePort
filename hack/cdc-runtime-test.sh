@@ -39,7 +39,7 @@ expect() {
   [[ $got == "$4" ]] || die "$1 to $2:$3 is $got, want $4"
 }
 
-if kubectl -n "$namespace" get postgressources -o name | grep -q .; then
+if kubectl -n "$namespace" get postgressources -o name | grep . >/dev/null; then
   die "customer $customer has Postgres sources already; this test needs a customer without"
 fi
 wait_condition CDCReady "True No sources"

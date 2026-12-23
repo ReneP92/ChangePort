@@ -107,7 +107,9 @@ start_producer() {
     --topic "$3" --num-records 3000 --record-size 100 --throughput 5 --producer.config "/config/$2" \
     --producer-props "bootstrap.servers=$bootstrap" delivery.timeout.ms=20000 request.timeout.ms=10000 >/dev/null
 }
-producer_failed() { docker logs "$1" 2>&1 | grep -qE "SaslAuthenticationException|Authentication failed"; }
+# grep reads all of a pipe: a -q that stops at the first match fails the
+# pipe under pipefail while its writer has more to write.
+producer_failed() { docker logs "$1" 2>&1 | grep -E "SaslAuthenticationException|Authentication failed" >/dev/null; }
 # Starts registering a source's key and value schemas of payments through
 # the gateway in the background, five times a second, as a source's program
 # that starts often would, printing each answer's status.

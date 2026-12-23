@@ -131,5 +131,5 @@ for _ in $(seq 10); do
   [[ -n $(events) ]] && break
   sleep 2
 done
-events | grep -q "Changeport aborted it" || die "the timeline does not say the controller aborted the transaction:"$'\n'"$(events)"
+events | grep "Changeport aborted it" >/dev/null || die "the timeline does not say the controller aborted the transaction:"$'\n'"$(events)"
 log "Hanging transaction test passed: the controller ended the transaction $(($(date +%s) - hung_at)) seconds after it hung, and the source streamed again"

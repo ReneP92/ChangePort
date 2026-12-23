@@ -38,7 +38,7 @@ revalidate="public, max-age=0, s-maxage=31536000, must-revalidate"
 unknown=$(find "$dist" -type f | sed -n 's/.*\.\([^./]*\)$/\1/p' | sort -u | while read -r extension; do
   [[ -v "types[$extension]" ]] || echo "$extension"
 done)
-if [[ -n $unknown ]] || find "$dist" -type f ! -name '*.*' | grep -q .; then
+if [[ -n $unknown ]] || find "$dist" -type f ! -name '*.*' | grep . >/dev/null; then
   echo "publish-site: no content type for these files: ${unknown:-(without an extension)}" >&2
   exit 1
 fi
