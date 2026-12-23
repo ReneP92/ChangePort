@@ -84,16 +84,16 @@ test("an admin downloads client.properties and produces with it", async ({ page 
   await expect(page.getByRole("heading", { name: "Add a custom source" })).toBeVisible();
 
   // The topic shows on the overview, with its size once the brokers'
-  // metrics have it.
+  // metrics have it, and tiered once the agent's next pass turns it on.
   await openEnvironment(page, "production");
   const row = main.getByRole("row").filter({ hasText: topic });
   await expect(async () => {
     await page.reload();
     await expect(row).toBeVisible();
     await expect(row.getByRole("cell").nth(5)).not.toHaveText("–");
+    await expect(row.getByText("Tiered")).toBeVisible();
   }).toPass({ timeout: 150_000, intervals: [10_000] });
   await expect(row.getByRole("cell").nth(2)).toHaveText("3");
-  await expect(row.getByText("Tiered")).toBeVisible();
   await expectFits(main.locator("#topics table"));
 });
 
