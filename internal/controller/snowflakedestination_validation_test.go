@@ -32,6 +32,14 @@ func validDestination(namespace, name string) *v1alpha1.SnowflakeDestination {
 	}
 }
 
+// validCustomDestination is a destination of a custom source's topics.
+func validCustomDestination(namespace, name string) *v1alpha1.SnowflakeDestination {
+	destination := validDestination(namespace, name)
+	destination.Spec.Source, destination.Spec.Tables = "", nil
+	destination.Spec.CustomSource, destination.Spec.Topics = "shop", []string{"orders", "orders.v2"}
+	return destination
+}
+
 func TestSnowflakeDestinationDefaults(t *testing.T) {
 	requireEnv(t)
 	c, err := client.New(testEnv, client.Options{Scheme: testScheme(t)})
@@ -119,11 +127,13 @@ func TestSnowflakeDestinationValidation(t *testing.T) {
 		want   string
 	}{
 		{"an ID that is not one", func(d *v1alpha1.SnowflakeDestination) { d.Spec.ID = "A1B2C3" }, "spec.id"},
-		{"no source", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Source = "" }, "spec.source"},
+		{"no source", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Source = "" }, "a destination names one source"},
+		{"sources of both kinds", func(d *v1alpha1.SnowflakeDestination) { d.Spec.CustomSource = "shop" }, "a destination names one source"},
+		{"a Postgres source's topics", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Topics = []string{"orders"} }, "a Postgres source's destination delivers tables, not topics"},
 		{"a source that is no source's name", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Source = "App" }, "spec.source"},
 		{"no account", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Account = "" }, "spec.account"},
 		{"no warehouse", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Warehouse = "" }, "spec.warehouse"},
-		{"no tables", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Tables = nil }, "spec.tables"},
+		{"no tables", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Tables = nil }, "a Postgres source's destination delivers tables"},
 		{"too many tables", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Tables = tooMany }, "spec.tables: Too many: 201: must have at most 200 items"},
 		{"a table twice", func(d *v1alpha1.SnowflakeDestination) {
 			d.Spec.Tables = append(d.Spec.Tables, v1alpha1.PostgresTable{Schema: "public", Name: "orders"})
@@ -131,6 +141,12 @@ func TestSnowflakeDestinationValidation(t *testing.T) {
 		{"deletes removed", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Deletes = "Remove" }, `spec.deletes: Unsupported value: "Remove"`},
 		{"a pace that is no preset", func(d *v1alpha1.SnowflakeDestination) { d.Spec.IntervalSeconds = 120 }, "spec.intervalSeconds: Unsupported value: 120"},
 		{"an unknown state", func(d *v1alpha1.SnowflakeDestination) { d.Spec.State = "Paused" }, `spec.state: Unsupported value: "Paused"`},
+		{"a skip of no topic ID", func(d *v1alpha1.SnowflakeDestination) {
+			d.Spec.Skips = []v1alpha1.MessagePlace{{Topic: "app.public.orders", TopicID: "orders", Partition: 0, Offset: 4}}
+		}, "spec.skips[0].topicID"},
+		{"a skip before the first offset", func(d *v1alpha1.SnowflakeDestination) {
+			d.Spec.Skips = []v1alpha1.MessagePlace{{Topic: "app.public.orders", TopicID: strings.Repeat("ab", 16), Partition: 0, Offset: -1}}
+		}, "spec.skips[0].offset"},
 	}
 	for i, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -141,6 +157,61 @@ func TestSnowflakeDestinationValidation(t *testing.T) {
 			}
 		})
 	}
+
+	customTests := []struct {
+		name   string
+		change func(*v1alpha1.SnowflakeDestination)
+		want   string
+	}{
+		{"no topics", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Topics = nil }, "a custom source's destination delivers topics"},
+		{"tables", func(d *v1alpha1.SnowflakeDestination) {
+			d.Spec.Tables = []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}}
+		}, "a custom source's destination delivers topics, not tables"},
+		{"a topic twice", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Topics = append(d.Spec.Topics, "orders") }, "spec.topics[2]: Duplicate value"},
+		{"a topic of no topic's name", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Topics = []string{"orders/v2"} }, "spec.topics[0]"},
+		{"too many topics", func(d *v1alpha1.SnowflakeDestination) {
+			d.Spec.Topics = nil
+			for i := range v1alpha1.MaxCustomSourceTopics + 1 {
+				d.Spec.Topics = append(d.Spec.Topics, fmt.Sprintf("t%d", i))
+			}
+		}, "spec.topics: Too many: 51: must have at most 50 items"},
+		{"a custom source that is no source's name", func(d *v1alpha1.SnowflakeDestination) { d.Spec.CustomSource = "Shop" }, "spec.customSource"},
+	}
+	for i, test := range customTests {
+		t.Run("custom: "+test.name, func(t *testing.T) {
+			destination := validCustomDestination(namespace, fmt.Sprintf("invalid-custom-%d", i))
+			test.change(destination)
+			if err := c.Create(t.Context(), destination); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Create() error = %v, want it invalid with %q", err, test.want)
+			}
+		})
+	}
+
+	t.Run("custom changes", func(t *testing.T) {
+		destination := validCustomDestination(namespace, "custom-changes")
+		if err := c.Create(t.Context(), destination); err != nil {
+			t.Fatal(err)
+		}
+		// The topics and the skips may change.
+		destination.Spec.Topics = append(destination.Spec.Topics, "payments")
+		destination.Spec.Skips = []v1alpha1.MessagePlace{{Topic: "orders", TopicID: strings.Repeat("0f", 16), Partition: 2, Offset: 41}}
+		if err := c.Update(t.Context(), destination); err != nil {
+			t.Fatalf("Update() = %v, want allowed", err)
+		}
+		for name, change := range map[string]func(*v1alpha1.SnowflakeDestination){
+			"the custom source": func(d *v1alpha1.SnowflakeDestination) { d.Spec.CustomSource = "pos" },
+			"a Postgres source": func(d *v1alpha1.SnowflakeDestination) {
+				d.Spec.CustomSource, d.Spec.Topics = "", nil
+				d.Spec.Source, d.Spec.Tables = "app", []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}}
+			},
+		} {
+			changed := destination.DeepCopy()
+			change(changed)
+			if err := c.Update(t.Context(), changed); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "the source cannot change") {
+				t.Errorf("Update() to %s: error = %v, want %q", name, err, "the source cannot change")
+			}
+		}
+	})
 
 	t.Run("changes", func(t *testing.T) {
 		destination := validDestination(namespace, "changes")

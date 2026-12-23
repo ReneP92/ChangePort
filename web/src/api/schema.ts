@@ -508,7 +508,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The tables of a source a destination may deliver, each with its warehouse table */
+        /** The tables of a Postgres source, or the topics of a custom source, a destination may deliver, each with its warehouse table */
         get: operations["listDestinationTables"];
         put?: never;
         post?: never;
@@ -560,7 +560,7 @@ export interface paths {
         delete: operations["deleteDestination"];
         options?: never;
         head?: never;
-        /** Changes a destination's tables, warehouse, pace or state, for organization admins */
+        /** Changes a destination's tables or topics, warehouse, pace or state, for organization admins */
         patch: operations["changeDestination"];
         trace?: never;
     };
@@ -598,9 +598,32 @@ export interface paths {
         put?: never;
         /**
          * Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
-         * @description The source copies the table again, read-only, and a fresh copy catches up beside the warehouse table, which stays readable and keeps merging, then replaces its rows in one step. A resync asked for while one runs starts over.
+         * @description The source copies the table again, read-only, and a fresh copy catches up beside the warehouse table, which stays readable and keeps merging, then replaces its rows in one step; a custom source's topic is read again instead, from where it joined the source or its oldest message if later. A resync asked for while one runs starts over.
          */
         post: operations["resyncDestinationTable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customer/destinations/{destination}/skips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skips the message a custom source's topic stopped at, for organization admins (docs/snowflake.md, Messages that break the rules)
+         * @description The destination records the skip, and its sink passes over the message from then on, a resync's reads included, so that the table resumes from the next one.
+         */
+        post: operations["skipDestinationMessage"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1797,6 +1820,7 @@ export interface components {
             egressAddresses: string[];
         };
         DestinationTable: {
+            /** @description The Postgres table's schema; empty for a custom source's topic, which name names */
             schema: string;
             name: string;
             /** @description The table it lands in, in the destination's schema */
@@ -1805,21 +1829,26 @@ export interface components {
             available: boolean;
             /** @description Why it may not */
             reason?: string;
-            /** @description The source's other tables that would land in the same warehouse table, such as auth.users and public.users; a destination delivers one of them */
+            /** @description The source's other tables or topics that would land in the same warehouse table, such as auth.users and public.users, or orders.v1 and orders-v1; a destination delivers one of them */
             sharesWarehouseTableWith?: string[];
         };
         DestinationTableList: {
             tables: components["schemas"]["DestinationTable"][];
         };
+        /** @description A destination of a Postgres source delivers tables, and one of a custom source topics */
         NewDestination: {
             name: string;
+            /** @description The Postgres or custom source */
             source: string;
             /** @description The account identifier, ORGANIZATION-ACCOUNT, or its URL */
             account: string;
             database: string;
             schema: string;
             warehouse: string;
-            tables: components["schemas"]["TableRef"][];
+            /** @description A Postgres source's tables */
+            tables?: components["schemas"]["TableRef"][];
+            /** @description A custom source's topics */
+            topics?: string[];
             /**
              * Format: int32
              * @description One of the paces; every 15 minutes if none
@@ -1827,7 +1856,10 @@ export interface components {
             intervalSeconds?: number;
         };
         DestinationChange: {
+            /** @description A Postgres source's tables */
             tables?: components["schemas"]["TableRef"][];
+            /** @description A custom source's topics */
+            topics?: string[];
             warehouse?: string;
             /** Format: int32 */
             intervalSeconds?: number;
@@ -1835,6 +1867,7 @@ export interface components {
             state?: "Running" | "Stopped";
         };
         DestinationTableStatus: {
+            /** @description The Postgres table's schema; empty for a custom source's topic, which name names */
             schema: string;
             name: string;
             warehouseTable?: string;
@@ -1844,7 +1877,7 @@ export interface components {
             rowsMerged: number;
             /**
              * Format: date-time
-             * @description When the latest change merged committed in Postgres
+             * @description When the latest change merged committed in Postgres, or was written, for a custom source's topic
              */
             latestChangeAt?: string;
             /**
@@ -1854,6 +1887,9 @@ export interface components {
             caughtUpAt?: string;
             /** @description Why the table is refused, waits or stopped */
             message?: string;
+            stoppedAt?: components["schemas"]["MessagePlace"];
+            /** @description Whether an admin can skip the message a custom source's topic's table stopped at, or its resync's copy waits at */
+            skippable: boolean;
             /** @description Whether an admin can resync the table now; the resync endpoint says why not */
             resyncable: boolean;
             resync?: components["schemas"]["TableResync"];
@@ -1879,6 +1915,8 @@ export interface components {
             finishedAt?: string;
             /** @description What it waits for, or why it failed */
             message?: string;
+            /** @description Of a custom source's topic, the message the copy waits at while it is Copying, which an admin may skip as the table's */
+            stoppedAt?: components["schemas"]["MessagePlace"];
             /**
              * Format: int64
              * @description How many rows the source has copied again, while it copies
@@ -1891,8 +1929,24 @@ export interface components {
             rowsEstimated?: number;
         };
         ResyncRequest: {
+            /** @description The Postgres table's schema; empty for a custom source's topic, which name names */
             schema: string;
             name: string;
+        };
+        /** @description The message of a topic's partition the table or its resync's copy stopped at, as it breaks the rules for its topic (docs/snowflake.md, Messages that break the rules) */
+        MessagePlace: {
+            /** Format: int32 */
+            partition: number;
+            /** Format: int64 */
+            offset: number;
+        };
+        /** @description The message to skip, the one the topic's table stopped at */
+        MessageSkip: {
+            topic: string;
+            /** Format: int32 */
+            partition: number;
+            /** Format: int64 */
+            offset: number;
         };
         DestinationChecks: {
             /** @description Whether every check passed, for the destination as it now is */
@@ -1911,6 +1965,7 @@ export interface components {
             name: string;
             id: string;
             source: string;
+            sourceKind: components["schemas"]["SourceKind"];
             account: string;
             database: string;
             schema: string;
@@ -1918,6 +1973,7 @@ export interface components {
             /** @description The service user Changeport signs in as; its role and network policy share its name */
             user: string;
             role: string;
+            /** @description A Postgres source's tables, or a custom source's topics, each a table of no schema */
             tables: components["schemas"]["DestinationTableStatus"][];
             /** @enum {string} */
             deletes: "Mark";
@@ -3644,7 +3700,7 @@ export interface operations {
     listDestinationTables: {
         parameters: {
             query: {
-                /** @description The source whose tables to list */
+                /** @description The source whose tables or topics to list */
                 source: string;
             };
             header?: never;
@@ -3653,7 +3709,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The source's tables, in its order */
+            /** @description The source's tables or topics, in its order */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3860,6 +3916,39 @@ export interface operations {
         responses: {
             /** @description The destination, whose table's resync answers the request */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    skipDestinationMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessageSkip"];
+            };
+        };
+        responses: {
+            /** @description The destination, whose table resumes */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

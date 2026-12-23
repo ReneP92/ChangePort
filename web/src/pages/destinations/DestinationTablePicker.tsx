@@ -11,20 +11,24 @@ import { cn } from "@/lib/utils";
 const filterFrom = 8;
 
 /**
- * The tables of a source to deliver: each with the warehouse table it
- * lands in, and those that cannot be chosen disabled, with the reason.
+ * The tables of a Postgres source, or the topics of a custom source, to
+ * deliver: each with the warehouse table it lands in, and those that cannot
+ * be chosen disabled, with the reason.
  */
 export function DestinationTablePicker({
   tables,
   selected,
   onChange,
   max,
+  noun = "table",
 }: {
   tables: DestinationTable[];
   selected: TableRef[];
   onChange: (selected: TableRef[]) => void;
   max: number;
+  noun?: "table" | "topic";
 }) {
+  const nouns = `${noun}s`;
   const id = useId();
   const [filter, setFilter] = useState("");
   const chosen = new Set(selected.map(tableKey));
@@ -64,12 +68,12 @@ export function DestinationTablePicker({
     <div className="flex flex-col gap-3 text-sm">
       {tables.length >= filterFrom && (
         <div className="flex flex-col gap-2">
-          <Label htmlFor={`${id}-filter`}>Filter tables</Label>
+          <Label htmlFor={`${id}-filter`}>Filter {nouns}</Label>
           <Input
             id={`${id}-filter`}
             type="search"
             autoComplete="off"
-            placeholder="public.orders"
+            placeholder={noun === "topic" ? "orders" : "public.orders"}
             value={filter}
             onChange={(event) => {
               setFilter(event.target.value);
@@ -77,7 +81,10 @@ export function DestinationTablePicker({
           />
         </div>
       )}
-      <ul aria-label="Tables" className="flex flex-col divide-y rounded-lg border">
+      <ul
+        aria-label={noun === "topic" ? "Topics" : "Tables"}
+        className="flex flex-col divide-y rounded-lg border"
+      >
         {shown.map((table) => {
           const key = tableKey(table);
           // Element IDs by position: table names hold characters IDs should not.
@@ -125,17 +132,19 @@ export function DestinationTablePicker({
         {shown.length === 0 && (
           <li className="px-3 py-2.5 text-muted-foreground">
             {tables.length === 0
-              ? "The source syncs no tables yet."
-              : "No table matches the filter."}
+              ? noun === "topic"
+                ? "The source writes no topics yet."
+                : "The source syncs no tables yet."
+              : `No ${noun} matches the filter.`}
           </li>
         )}
       </ul>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <p className="text-muted-foreground" role="status">
           {chosen.size === 0
-            ? "No table chosen yet."
-            : `${String(chosen.size)} table${chosen.size === 1 ? "" : "s"} chosen.`}
-          {full && ` A destination delivers at most ${String(max)} tables.`}
+            ? `No ${noun} chosen yet.`
+            : `${String(chosen.size)} ${chosen.size === 1 ? noun : nouns} chosen.`}
+          {full && ` A destination delivers at most ${String(max)} ${nouns}.`}
         </p>
         {choosable && !full && (
           <Button type="button" variant="outline" size="sm" onClick={chooseAll}>

@@ -59,7 +59,7 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 		s.row.Offset, s.row.Partition, s.row.CommittedAt, s.row.Deleted = change.Offset, change.Partition, change.CommittedAt, change.Op == OpDelete
 		for i, column := range change.Table.Columns {
 			value, ok := change.Row[change.Table.Fields[i]]
-			if !ok || unavailable(value) || change.Op == OpDelete && !isKey(change.Table, i) {
+			if !ok || change.Table.Placeholders && unavailable(value) || change.Op == OpDelete && !isKey(change.Table, i) {
 				continue
 			}
 			text, err := column.Text(value)

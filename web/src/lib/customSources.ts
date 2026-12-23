@@ -1,4 +1,10 @@
-import type { CustomSourceActivity, Topic } from "@/api/client";
+import type {
+  CustomSource,
+  CustomSourceActivity,
+  Destination,
+  DestinationTableStatus,
+  Topic,
+} from "@/api/client";
 import { exampleEnvironment, type ExampleConnection } from "@/lib/examples";
 import { formatAgo, formatDuration, formatRate } from "@/lib/format";
 
@@ -70,4 +76,31 @@ export function activitySentence(
 /** A moment in the viewer's locale, with its date: Dec 20, 2026, 3:42 PM. */
 function formatMoment(at: string): string {
   return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** The destinations that land a custom source's topics. */
+export function destinationsOf(
+  destinations: Destination[] | undefined,
+  source: CustomSource,
+): Destination[] {
+  return (destinations ?? []).filter(
+    (d) => d.sourceKind === "custom" && d.source === source.name && !d.deleting,
+  );
+}
+
+/**
+ * What a custom source's topic's table waits at for its programs to be put
+ * right and the message skipped: the message the table stopped at, or the
+ * one its resync's copy waits at; or nothing.
+ */
+export function messageStop(
+  table: DestinationTableStatus,
+): { copy: boolean; message: string } | undefined {
+  if (table.state === "Stopped" && table.stoppedAt) {
+    return { copy: false, message: table.message ?? "" };
+  }
+  if (table.resync?.state === "Copying" && table.resync.stoppedAt) {
+    return { copy: true, message: table.resync.message ?? "" };
+  }
+  return undefined;
 }

@@ -100,7 +100,7 @@ func serveResyncs(status *v1alpha1.PostgresSourceStatus, outstanding map[cdc.Tab
 // resyncSource enqueues a destination's source, in its namespace.
 func resyncSource(_ context.Context, object client.Object) []ctrl.Request {
 	d, ok := object.(*v1alpha1.SnowflakeDestination)
-	if !ok {
+	if !ok || d.Custom() {
 		return nil
 	}
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Namespace: d.Namespace, Name: d.Spec.Source}}}

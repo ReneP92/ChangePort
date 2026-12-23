@@ -92,3 +92,24 @@ func TestDestinationEventsRecordWhatChanged(t *testing.T) {
 		t.Errorf("recorded %+v outside a customer's namespace", e)
 	}
 }
+
+// A custom source's topic is its table, named as the topic, which its
+// events name.
+func TestDestinationEventsNameACustomSourcesTopic(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	d := &DestinationEvents{Now: func() time.Time { return now }}
+	destination := func(version, state string) *v1alpha1.SnowflakeDestination {
+		return &v1alpha1.SnowflakeDestination{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: "shop-lake", UID: "u1", ResourceVersion: version},
+			Spec:       v1alpha1.SnowflakeDestinationSpec{CustomSource: "shop", Topics: []string{"orders.v2"}},
+			Status: v1alpha1.SnowflakeDestinationStatus{Tables: []v1alpha1.DestinationTableStatus{
+				{Name: "orders.v2", WarehouseTable: "ORDERS_V2", State: state, Message: "The message at partition 1, offset 7 has no key, which its row merges by."},
+			}},
+		}
+	}
+	e := d.changes(destination("1", v1alpha1.TableMerging), destination("2", v1alpha1.TableStopped))
+	want := "Topic orders.v2 of Snowflake destination shop-lake stopped: The message at partition 1, offset 7 has no key, which its row merges by."
+	if len(e) != 1 || e[0].Kind != events.TableStopped || e[0].Table != "orders.v2" || e[0].Topic != "orders.v2" || e[0].Message != want {
+		t.Errorf("recorded %+v, want the topic's table stopped", e)
+	}
+}

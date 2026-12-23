@@ -168,12 +168,30 @@ func SourceOfTransactionalID(id string) (string, bool) {
 }
 
 // Table is a table in the customer's database.
+//
+// A custom source's topic, which lands like a table, is the Table of no
+// schema, named after the topic.
 type Table struct {
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
 }
 
-func (t Table) String() string { return t.Schema + "." + t.Name }
+// String is schema.name, or a custom source's topic.
+func (t Table) String() string {
+	if t.Schema == "" {
+		return t.Name
+	}
+	return t.Schema + "." + t.Name
+}
+
+// SourceTopic is the topic a source's table lands from: a Postgres source's
+// table's, as TopicName names it, or a custom source's topic itself.
+func SourceTopic(source string, table Table) string {
+	if table.Schema == "" {
+		return table.Name
+	}
+	return TopicName(source, table)
+}
 
 // TopicName is the topic of a source's table, named as Debezium names it:
 // <source>.<schema>.<table>, with each character Kafka does not allow in

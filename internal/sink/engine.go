@@ -28,8 +28,12 @@ import (
 type Destination struct {
 	// Name is the destination's, which names its consumer group.
 	Name string
-	// Source is the source's name, its topics' prefix.
+	// Source is the source's name: a Postgres source's, its topics'
+	// prefix, or a custom source's.
 	Source string
+	// Custom says the source is a custom source, whose tables are its
+	// topics (docs/custom-sources.md, Landing in Snowflake).
+	Custom bool
 	Names  snowflake.Names
 	// Account signs in as the destination's user, with its role,
 	// warehouse, database and schema.
@@ -58,7 +62,32 @@ type DestinationTable struct {
 	// Stopped says the table's status has it stopped, which its metrics
 	// say from the start, until a catch-up says otherwise.
 	Stopped bool
+	// JoinedAt is, of a custom source's topic, each partition's offset when
+	// the topic joined the source, by partition: what the source wrote
+	// starts there, and so do the table's first load and its resyncs, or at
+	// the partition's start if it is later.
+	JoinedAt []int64
+	// Resync is, of a custom source's topic, its resync as its status last
+	// had it, whose copy's stop a pass that fails for now keeps.
+	Resync *v1alpha1.TableResync
+	// Skips are the messages of the table's topic every read skips, as an
+	// admin chose.
+	Skips []v1alpha1.MessagePlace
+	// Resume says the table stopped at a message it now skips, so that it
+	// catches up at once rather than at the destination's pace.
+	Resume bool
 }
+
+// skips reports whether the table skips the message at a place of its
+// topic, of ID topicID.
+func (t DestinationTable) skips(topicID string, partition int32, offset int64) bool {
+	return slices.ContainsFunc(t.Skips, func(skip v1alpha1.MessagePlace) bool {
+		return skip.TopicID == topicID && skip.Partition == partition && skip.Offset == offset
+	})
+}
+
+// topic is a table's topic.
+func (d Destination) topic(t DestinationTable) string { return cdc.SourceTopic(d.Source, t.Table) }
 
 // Group is a destination's consumer group, which the sink commits each
 // table's position to as a copy, for the agent's lag and the alerts: the
@@ -78,6 +107,9 @@ type Progress struct {
 	LatestChangeAt time.Time
 	// Message says why the table waits or stopped.
 	Message string
+	// StoppedAt is the message the table stopped at, if it stopped at one
+	// that cannot land, which an admin may skip.
+	StoppedAt *v1alpha1.MessagePlace
 	// Resync is the table's resync, as its rows in Snowflake say; a
 	// progress of only it changes nothing else of the table's status.
 	Resync     *v1alpha1.TableResync
@@ -330,7 +362,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	defer client.Close()
 	topics := make([]string, len(d.Tables))
 	for i, t := range d.Tables {
-		topics[i] = cdc.TopicName(d.Source, t.Table)
+		topics[i] = d.topic(t)
 	}
 	kafka, err := listTopics(ctx, kadm.NewClient(client), topics)
 	if err != nil {
@@ -356,7 +388,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 		}
 	}
 	for i, t := range d.Tables {
-		if !resyncing(d, t) && (!full || t.CopyOnly) {
+		if !resyncing(d, t) && (!full || t.CopyOnly) && !t.Resume {
 			continue
 		}
 		release, err := e.acquire(ctx)
@@ -364,7 +396,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 			return err
 		}
 		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added[t.Warehouse]}
-		err = tc.run(ctx, full)
+		err = tc.run(ctx, full || t.Resume)
 		release()
 		if err != nil {
 			e.logger().Warn("a table's resync failed for now", "destination", d.Name, "table", t.Table.String(), "error", err.Error())
@@ -466,6 +498,8 @@ type tableRun struct {
 	inPlace, resyncing bool
 	// caughtUp says the run caught up with the end of the topic it read to.
 	caughtUp bool
+	// stopped is where a copy waits, if it does.
+	stopped *copyStop
 
 	position Position
 	// merged says whether the table's changes have merged before.
@@ -484,7 +518,7 @@ type tableRun struct {
 func (r *tableRun) catchUp(ctx context.Context) {
 	backoff := cmp.Or(r.engine.Backoff, time.Second)
 	for attempt := 1; ; attempt++ {
-		r.progress = Progress{Table: r.table.Table}
+		r.progress, r.stopped = Progress{Table: r.table.Table}, nil
 		err := r.attempt(ctx)
 		if err != nil {
 			// The warehouse table may not be as the sink thought.
@@ -499,15 +533,23 @@ func (r *tableRun) catchUp(ctx context.Context) {
 		for _, cannot := range []struct {
 			err  error
 			kind string
-		}{{ErrUndecodable, kindChange}, {ErrKeyMoved, kindChange}, {ErrCannotEvolve, snowflake.KindSchemaChange}} {
+		}{{ErrUndecodable, kindChange}, {ErrKeyMoved, kindChange}, {ErrCannotEvolve, snowflake.KindSchemaChange}, {ErrSchemasUnlandable, snowflake.KindSchemaChange}} {
 			if errors.Is(err, cannot.err) {
 				fault, kind, reason = snowflake.TableFault, cannot.kind, sentence(strings.ReplaceAll(err.Error(), cannot.err.Error()+": ", ""))
 			}
 		}
+		skip := r.skippable(err)
 		if r.copy != nil {
-			// A copy that cannot land a change fails its attempt; the
-			// customer's account failing, the table says so.
-			if fault == snowflake.TableFault {
+			// A copy of a custom source's topic waits at a message an admin
+			// may skip, or at schemas no message lands with, rather than
+			// failing, as its next attempt would stop there again
+			// (docs/snowflake.md, Custom sources' topics). Any other copy
+			// that cannot land a change fails its attempt; the customer's
+			// account failing, the table says so.
+			switch {
+			case fault != snowflake.Transient && (skip != nil || errors.Is(err, ErrSchemasUnlandable)):
+				r.stopped = &copyStop{reason: reason, at: skip}
+			case fault == snowflake.TableFault:
 				r.failCopy(ctx, reason)
 			}
 			if fault != snowflake.Transient {
@@ -516,7 +558,7 @@ func (r *tableRun) catchUp(ctx context.Context) {
 		} else {
 			r.engine.Metrics.failed(r.destination.Name, r.table.Table.String(), kind, fault != snowflake.Transient)
 			if fault != snowflake.Transient {
-				r.progress.State, r.progress.Message = v1alpha1.TableStopped, reason
+				r.progress.State, r.progress.Message, r.progress.StoppedAt = v1alpha1.TableStopped, reason, skip
 				r.engine.report(ctx, r.destination, r.progress)
 				return
 			}
@@ -536,6 +578,50 @@ func (r *tableRun) catchUp(ctx context.Context) {
 
 // errStepped stops a catch-up at a test's step.
 var errStepped = errors.New("stopped at a step")
+
+// messageError is a message a table cannot land, which an admin may skip,
+// at its place in the topic.
+type messageError struct {
+	at  Place
+	err error
+}
+
+func (e *messageError) Error() string { return e.err.Error() }
+func (e *messageError) Unwrap() error { return e.err }
+
+// skippable returns the place of the message a catch-up stopped at, if it
+// stopped at one an admin may skip: one that is no change the table can
+// land, but not one of a key that moved partitions, whose later changes
+// would stop it again.
+func skippable(err error) (Place, bool) {
+	var message *messageError
+	if errors.As(err, &message) {
+		return message.at, true
+	}
+	var change *ChangeError
+	if errors.As(err, &change) && !errors.Is(err, ErrKeyMoved) {
+		return change.At, true
+	}
+	return Place{}, false
+}
+
+// skippable returns the message the run stopped at, if an admin may skip
+// it: only a custom source's topics skip messages.
+func (r *tableRun) skippable(err error) *v1alpha1.MessagePlace {
+	at, ok := skippable(err)
+	if !ok || !r.destination.Custom {
+		return nil
+	}
+	return &v1alpha1.MessagePlace{Topic: r.topic, TopicID: r.kafka.id, Partition: at.Partition, Offset: at.Offset}
+}
+
+// copyStop is where a resync's copy of a custom source's topic waits, and
+// why: at a message an admin may skip, or at schemas that no message of the
+// topic lands with, until a later version of its value schema can.
+type copyStop struct {
+	reason string
+	at     *v1alpha1.MessagePlace
+}
 
 // attempt catches the table up once, from its position in Snowflake.
 func (r *tableRun) attempt(ctx context.Context) error {
@@ -574,6 +660,9 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	}
 	if !found {
 		r.position = startPosition(r.topic, r.kafka.id, len(r.kafka.partitions))
+		for p, from := range startOffsets(r.destination, r.table, r.kafka) {
+			r.position.Partitions[p].Next = from
+		}
 	} else {
 		// Said while the table catches up, as each merge reports.
 		r.progress.Message = addedNote(r.added)
@@ -619,7 +708,8 @@ func (r *tableRun) positionProblem(found bool) (stopped, copyFailed string) {
 		return stopped, strings.ReplaceAll(stopped, ": resync the table.", ", so the copy misses changes: resync the table again.")
 	}
 	if !found {
-		if r.kafka.started() {
+		// A custom source's topic lands what it still holds.
+		if r.kafka.started() && !r.destination.Custom {
 			return missed(fmt.Sprintf("The source's topic %s no longer holds the table's first changes, which its retention dropped: resync the table.", r.topic))
 		}
 		return "", ""
@@ -631,6 +721,23 @@ func (r *tableRun) positionProblem(found bool) (stopped, copyFailed string) {
 		stopped = fmt.Sprintf("The source's topic %s has %d partitions, and had %d when the table started, so a key's changes may be in more than one: resync the table.", r.topic, has, had)
 		return stopped, strings.ReplaceAll(stopped, ": resync the table.", ": resync the table again.")
 	}
+	// A custom source's topic's position starts where it joined its source
+	// at the earliest and only moves on, so one behind where it joined
+	// means it joined again after messages, not the source's, were written
+	// while it was out (docs/snowflake.md, Custom sources' topics).
+	for p, joined := range r.table.JoinedAt {
+		if !r.destination.Custom || p >= len(r.position.Partitions) {
+			break
+		}
+		if next := r.position.Partitions[p].Next; next < joined {
+			where := "The topic " + r.topic
+			if r.kafka.partitioned() {
+				where = fmt.Sprintf("Partition %d of the topic %s", p, r.topic)
+			}
+			return fmt.Sprintf("%s holds messages from offset %d to %d, written while the topic was out of its source, which are not the source's: resync the table.", where, next, joined),
+				fmt.Sprintf("The topic %s joined its source again while the resync ran: resync the table again.", r.topic)
+		}
+	}
 	for p, partition := range r.kafka.partitions {
 		if next := r.position.Partitions[p].Next; next < partition.start {
 			where := "the source's topic " + r.topic
@@ -641,6 +748,21 @@ func (r *tableRun) positionProblem(found bool) (stopped, copyFailed string) {
 		}
 	}
 	return "", ""
+}
+
+// startOffsets is where in each partition a table's first load starts: a
+// custom source's topic's at the later of its start and where it joined
+// the source, where its resyncs start too, and a Postgres table's at its
+// start, the source's first copy of its rows.
+func startOffsets(d Destination, t DestinationTable, kafka topicState) []int64 {
+	from := make([]int64, len(kafka.partitions))
+	for p, partition := range kafka.partitions {
+		from[p] = partition.start
+		if d.Custom && p < len(t.JoinedAt) {
+			from[p] = max(from[p], t.JoinedAt[p])
+		}
+	}
+	return from
 }
 
 // behind returns the first partition whose next offset is before its end,
@@ -697,6 +819,9 @@ func (r *tableRun) read(ctx context.Context) error {
 			client.PauseFetchPartitions(map[string][]int32{r.topic: {p}})
 		}
 	}
+	if r.destination.Custom {
+		r.engine.Decoder.ForgetSubjects(r.topic)
+	}
 	maxChanges, maxBytes := cmp.Or(r.engine.BatchChanges, DefaultBatchChanges), cmp.Or(r.engine.BatchBytes, DefaultBatchBytes)
 	pollTimeout := cmp.Or(r.engine.PollTimeout, 30*time.Second)
 	var batch []Change
@@ -728,12 +853,20 @@ func (r *tableRun) read(ctx context.Context) error {
 				continue
 			}
 			at := Place{Partition: p, Offset: record.Offset, Partitioned: r.kafka.partitioned()}
-			change, ok, err := r.engine.Decoder.Decode(ctx, at, record.Key, record.Value)
+			if r.table.skips(r.kafka.id, p, record.Offset) {
+				next[p]++
+				pauseAtEnd(p)
+				continue
+			}
+			change, ok, err := r.decode(ctx, at, record)
 			if err != nil {
 				// The changes before it land, and the table resumes from
 				// it; if they do not, they are tried again first.
 				if flushErr := r.flush(ctx, batch, next); flushErr != nil {
 					return flushErr
+				}
+				if errors.Is(err, ErrUndecodable) {
+					err = &messageError{at: at, err: err}
 				}
 				return err
 			}
@@ -781,6 +914,15 @@ func (r *tableRun) read(ctx context.Context) error {
 		return nil
 	}
 	return r.flush(ctx, batch, ends)
+}
+
+// decode decodes a record of the table's topic with the decoder of the
+// destination's source's kind.
+func (r *tableRun) decode(ctx context.Context, at Place, record *kgo.Record) (Change, bool, error) {
+	if r.destination.Custom {
+		return r.engine.Decoder.DecodeRecord(ctx, r.topic, at, record.Key, record.Value, record.Timestamp)
+	}
+	return r.engine.Decoder.Decode(ctx, at, record.Key, record.Value)
 }
 
 // flush merges a batch, recording each partition's position as to's, the

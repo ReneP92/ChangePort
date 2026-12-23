@@ -113,9 +113,10 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	// The process's start time tells the operators' alerts that the sink
 	// restarted (docs/runbook.md, A Snowflake sink restarts).
 	registry.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), collectors.NewGoCollector())
+	schemas := &tail.Registry{URL: o.registryURL}
 	engine := &sink.Engine{
 		Kafka:    []kgo.Opt{kgo.SeedBrokers(o.bootstrap), kgo.DialTLSConfig(tlsConfig)},
-		Decoder:  &sink.Decoder{Schemas: &tail.Registry{URL: o.registryURL}},
+		Decoder:  &sink.Decoder{Schemas: schemas, Subjects: schemas},
 		Reporter: &sink.StatusReporter{Client: kube, Namespace: o.namespace},
 		Metrics:  sink.NewMetrics(registry),
 		Logger:   logger,

@@ -331,7 +331,9 @@ spec:
           patternType: prefix
         operations: [Write, Create, Delete, Alter, AlterConfigs]
       # The custom sources' topics: the customer reads them and changes their
-      # settings, and only the sources write them (docs/custom-sources.md).
+      # settings, and only the sources write them; while a destination lands
+      # one, no partitions may be added to it, as they would move its keys
+      # (docs/custom-sources.md).
       - type: deny
         resource:
           type: topic
@@ -343,13 +345,13 @@ spec:
           type: topic
           name: "orders"
           patternType: literal
-        operations: [Write]
+        operations: [Write, Alter]
       - type: deny
         resource:
           type: topic
           name: "payments"
           patternType: literal
-        operations: [Write]
+        operations: [Write, Alter]
       - resource:
           type: cluster
         operations: [Describe, DescribeConfigs, IdempotentWrite]
@@ -1697,9 +1699,9 @@ spec:
 ---
 # The Snowflake sink's user on the internal listener (docs/snowflake.md): it
 # reads the topics of the sources the destinations deliver, with their
-# transactions' markers, and commits
-# each destination's consumer group, a copy of the offsets its tables have
-# merged up to in Snowflake. It writes no topic.
+# transactions' markers, and the custom sources' topics they deliver, and
+# commits each destination's consumer group, a copy of the offsets its
+# tables have merged up to in Snowflake. It writes no topic.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -1727,6 +1729,16 @@ spec:
           patternType: prefix
         operations: [Describe, Read]
       - resource:
+          type: topic
+          name: "orders"
+          patternType: literal
+        operations: [Describe, Read]
+      - resource:
+          type: topic
+          name: "payments"
+          patternType: literal
+        operations: [Describe, Read]
+      - resource:
           type: group
           name: "changeport.sink."
           patternType: prefix
@@ -1742,9 +1754,9 @@ metadata:
     app.kubernetes.io/managed-by: changeport-provisioner
     changeport.io/tenant: "acme"
 ---
-# The sink reads the destinations and their sources, writes the progress of
-# the destinations' tables into their status, and reads only the
-# destinations' key Secrets, by name.
+# The sink reads the destinations and their sources of both kinds, writes
+# the progress of the destinations' tables into their status, and reads
+# only the destinations' key Secrets, by name.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -1756,7 +1768,7 @@ metadata:
     changeport.io/tenant: "acme"
 rules:
   - apiGroups: [changeport.io]
-    resources: [snowflakedestinations, postgressources]
+    resources: [snowflakedestinations, postgressources, customsources]
     verbs: [get, list]
   - apiGroups: [changeport.io]
     resources: [snowflakedestinations/status]
@@ -1766,6 +1778,8 @@ rules:
     resourceNames:
       - changeport-snowflake-key-lake
       - changeport-snowflake-key-warehouse
+      - changeport-snowflake-key-shop-orders
+      - changeport-snowflake-key-legacy
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

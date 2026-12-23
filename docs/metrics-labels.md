@@ -206,7 +206,8 @@ allow list.
 The Snowflake sink of a customer with destinations (docs/snowflake.md)
 exports each destination's tables' series, with `tenant`, `cluster`, `env`,
 `instance`, `destination`, the destination's name, and `table`, the source
-table as `<schema>.<name>`; the `changeport-sink` job scrapes them. A
+table as `<schema>.<name>`, or a custom source's topic by its name; the
+`changeport-sink` job scrapes them. A
 destination's series go once its engine stops, as when it is stopped or
 deleted, and a table's once the destination no longer lands it.
 
@@ -216,7 +217,7 @@ deleted, and a table's once the destination no longer lands it.
 | `changeport_sink_batches_merged_total` | Batches of the table's changes merged, each in a transaction; a truncate, which merges no batch, does not count |
 | `changeport_sink_bytes_merged_total` | Bytes of the change messages, keys and values as the topic holds them, in the batches merged; the console's usage shows them as delivered |
 | `changeport_sink_batch_duration_seconds` | A histogram of how long each batch took to load into Snowflake and merge into the warehouse table |
-| `changeport_sink_latest_change_timestamp_seconds` | When the latest change merged into the warehouse table committed in Postgres. Its age grows while nothing changes the table in Postgres, so it tells how fresh the data is, not whether the sink keeps up |
+| `changeport_sink_latest_change_timestamp_seconds` | When the latest change merged into the warehouse table committed in Postgres, or, for a custom source's topic, was written to it. Its age grows while nothing changes the table, so it tells how fresh the data is, not whether the sink keeps up |
 | `changeport_sink_caught_up_timestamp_seconds` | When the table last caught up with everything its topic held; it moves every catch-up, at the destination's pace, while the sink keeps up, and stops while the table is stopped or failing |
 | `changeport_sink_table_stopped` | 1 while the table is stopped, with why in the destination's status, else 0, for each table the destination lands from the start of its engine, as its status has it until a catch-up says otherwise; a refused table, which only resyncs, has none, so the alerts read it as the tables the destination lands |
 | `changeport_sink_failures_total` | Failed catch-ups of the table, by `kind`: `transient`, of Snowflake, Kafka, the registry or the network, tried again; `authentication`, `account`, `privileges` or `warehouse_suspended`, which need the customer; `schema_change` or `change`, of a change that cannot land (`snowflake.Kind`) |

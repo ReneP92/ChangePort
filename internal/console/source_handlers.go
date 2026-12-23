@@ -1231,6 +1231,28 @@ func postgresTopics(owned map[string][]api.TopicSource) map[string]string {
 }
 
 // postgresSourceOf returns the Postgres source of a topic's sources, or "".
+// landingDestination names the Snowflake destination that lands a custom
+// source's topic, if one does: more partitions would move its keys, and
+// with them the order of a key's changes (docs/custom-sources.md).
+func (s *Server) landingDestination(ctx context.Context, customerID, topic string, sources []api.TopicSource) (string, error) {
+	if s.destinations == nil || !slices.ContainsFunc(sources, func(source api.TopicSource) bool { return source.Kind == api.SourceKindCustom }) {
+		return "", nil
+	}
+	destinations, err := s.destinations.List(ctx, customerID)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range destinations {
+		writes := slices.ContainsFunc(sources, func(source api.TopicSource) bool {
+			return source.Kind == api.SourceKindCustom && source.Name == d.Spec.CustomSource
+		})
+		if d.DeletionTimestamp == nil && writes && slices.Contains(d.Spec.Topics, topic) {
+			return d.Name, nil
+		}
+	}
+	return "", nil
+}
+
 func postgresSourceOf(sources []api.TopicSource) string {
 	for _, source := range sources {
 		if source.Kind == api.SourceKindPostgres {

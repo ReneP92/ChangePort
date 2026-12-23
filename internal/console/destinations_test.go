@@ -90,6 +90,29 @@ func TestKubeDestinationsAsTheConsole(t *testing.T) {
 	if err := json.Unmarshal([]byte(got.Annotations[v1alpha1.ResyncRequestAnnotation]), &requests); err != nil || len(requests) != 2 || requests["public.orders"] == "" || requests["public.customers"] == "" {
 		t.Errorf("the requests %v, %v", requests, err)
 	}
+	// So do those of a custom source's two topics.
+	lake := &v1alpha1.SnowflakeDestination{ObjectMeta: metav1.ObjectMeta{Name: "shop-lake"}, Spec: destination.Spec}
+	lake.Spec.ID, lake.Spec.Schema, lake.Spec.Source, lake.Spec.Tables = snowflake.NewID(), "SHOP", "", nil
+	lake.Spec.CustomSource, lake.Spec.Topics = "shop", []string{"orders", "payments"}
+	if err := destinations.Create(ctx, "acme", lake); err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range lake.Spec.Topics {
+		stale := lake.DeepCopy()
+		wg.Go(func() {
+			if _, err := destinations.RequestResync(ctx, stale, cdc.Table{Name: topic}); err != nil {
+				t.Errorf("RequestResync(%s) = %v", topic, err)
+			}
+		})
+	}
+	wg.Wait()
+	if err := console.Get(ctx, client.ObjectKeyFromObject(lake), lake); err != nil {
+		t.Fatal(err)
+	}
+	requests = nil
+	if err := json.Unmarshal([]byte(lake.Annotations[v1alpha1.ResyncRequestAnnotation]), &requests); err != nil || len(requests) != 2 || requests["orders"] == "" || requests["payments"] == "" {
+		t.Errorf("the topics' requests %v, %v", requests, err)
+	}
 	got.Spec.State = v1alpha1.StateStopped
 	if err := destinations.Update(ctx, got); err != nil {
 		t.Fatal(err)

@@ -143,7 +143,77 @@ type Registry struct {
 
 	mu      sync.Mutex
 	schemas map[uint32]avro.Schema
-	down    time.Time
+	// ids are the IDs of subjects' versions, by subject and version, which
+	// never change either.
+	ids  map[string]map[int]uint32
+	down time.Time
+}
+
+// SubjectIDs returns the IDs of a subject's versions, oldest first, or none
+// when the registry has no such subject; its versions are read each time,
+// as new ones come.
+func (r *Registry) SubjectIDs(ctx context.Context, subject string) ([]uint32, error) {
+	if err := r.answering(); err != nil {
+		return nil, err
+	}
+	escaped := url.PathEscape(subject)
+	var versions []int
+	if err := r.track(r.get(ctx, "/subjects/"+escaped+"/versions", &versions)); errors.Is(err, errNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("list the versions of %s: %w", subject, err)
+	}
+	ids := make([]uint32, 0, len(versions))
+	for _, version := range versions {
+		r.mu.Lock()
+		id, ok := r.ids[subject][version]
+		r.mu.Unlock()
+		if !ok {
+			var registered struct {
+				ID uint32 `json:"id"`
+			}
+			err := r.track(r.get(ctx, fmt.Sprintf("/subjects/%s/versions/%d", escaped, version), &registered))
+			if errors.Is(err, errNotFound) {
+				// Deleted since it was listed.
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read version %d of %s: %w", version, subject, err)
+			}
+			id = registered.ID
+			r.mu.Lock()
+			if r.ids == nil {
+				r.ids = map[string]map[int]uint32{}
+			}
+			if r.ids[subject] == nil {
+				r.ids[subject] = map[int]uint32{}
+			}
+			r.ids[subject][version] = id
+			r.mu.Unlock()
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// answering fails while the registry did not answer lately.
+func (r *Registry) answering() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if time.Since(r.down) < time.Minute {
+		return fmt.Errorf("the registry at %s did not answer lately", r.URL)
+	}
+	return nil
+}
+
+// track notes when the registry did not answer, and returns err.
+func (r *Registry) track(err error) error {
+	if errors.Is(err, errUnreachable) {
+		r.mu.Lock()
+		r.down = time.Now()
+		r.mu.Unlock()
+	}
+	return err
 }
 
 // Schema implements Schemas.
@@ -176,6 +246,9 @@ func (r *Registry) Schema(ctx context.Context, id uint32) (avro.Schema, error) {
 
 // errUnreachable means the registry did not answer at all.
 var errUnreachable = errors.New("the registry did not answer")
+
+// errNotFound is the registry's 404.
+var errNotFound = errors.New("not found")
 
 // registered is a schema as the registry answers for it: its text, and the
 // schemas it refers to by name, which Apicurio registers apart, such as the
@@ -250,7 +323,11 @@ func (r *Registry) get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	if response.StatusCode != http.StatusOK {
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return fmt.Errorf("%s: %w", path, errNotFound)
+	default:
 		return fmt.Errorf("%s: %s", path, response.Status)
 	}
 	return json.Unmarshal(body, out)

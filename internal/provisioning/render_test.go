@@ -77,7 +77,12 @@ const (
 
 // destinations are the Snowflake destinations of the golden files with
 // sources, whose sink reads their key Secrets.
-var destinations = []Destination{{Name: "lake", Source: "billing"}, {Name: "warehouse", Source: "app"}}
+var destinations = []Destination{
+	{Name: "lake", Source: "billing"},
+	{Name: "warehouse", Source: "app"},
+	{Name: "shop-orders", CustomSource: "shop", Topics: []string{"orders", "payments"}},
+	{Name: "legacy", CustomSource: "old", Topics: []string{"legacy"}},
+}
 
 func withSourcesGoldenSpecs() []Spec {
 	eks := EKSProdPlatform
@@ -89,7 +94,7 @@ func withSourcesGoldenSpecs() []Spec {
 			KubernetesAPI: eksAPIServer, DeletionProtection: true,
 		},
 		// Custom sources alone run the registry without Kafka Connect.
-		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, CustomSources: customSources, KubernetesAPI: kindAPIServer},
+		{CustomerID: "acme", Profile: DevProfile, Platform: KindPlatform, CustomSources: customSources, Destinations: destinations[2:], KubernetesAPI: kindAPIServer},
 	}
 }
 

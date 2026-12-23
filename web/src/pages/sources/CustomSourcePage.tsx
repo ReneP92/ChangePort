@@ -9,6 +9,7 @@ import {
 import {
   useChangeSource,
   useConnection,
+  useDestinations,
   useDownloadSourceClientProperties,
   useRotateSourcePassword,
   useSourceActivity,
@@ -39,7 +40,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import customSourceExamples from "@/lib/custom-source-examples.json";
-import { activitySentence, sourceEnvironment } from "@/lib/customSources";
+import {
+  activitySentence,
+  destinationsOf,
+  messageStop,
+  sourceEnvironment,
+} from "@/lib/customSources";
 import { startersFirst } from "@/lib/examples";
 import { breakable, nameBreaks } from "@/lib/breakable";
 import { formatRate } from "@/lib/format";
@@ -52,6 +58,7 @@ import { Address } from "@/pages/overview/ConnectionCard";
 import { CreateTopicDialog } from "@/pages/overview/CreateTopicDialog";
 import { wideDialog } from "@/pages/sources/AddTablesDialog";
 import { DeleteSourceDialog } from "@/pages/sources/DeleteSourceDialog";
+import { SourceDestinationsCard } from "@/pages/sources/SourceDestinationsCard";
 import { detailsGrid } from "@/pages/sources/layout";
 import { TopicPicker } from "@/pages/sources/TopicPicker";
 
@@ -108,6 +115,10 @@ export function CustomSourceView({
   const connection = useConnection();
   const deleting = source.deleting ?? false;
   const activity = useSourceActivity(source.name, !deleting);
+  const destinations = useDestinations();
+  const stopped = destinationsOf(destinations.data, source).flatMap((d) =>
+    d.tables.filter((t) => messageStop(t)),
+  ).length;
   return (
     <Page
       crumbs={crumbs}
@@ -115,7 +126,7 @@ export function CustomSourceView({
       badge={<CustomStatusBadge source={source} />}
       description={`Custom source: your program writes ${countTopics(source.topics.length)} as its own Kafka user.`}
     >
-      <CustomStatusNote source={source} detail={activity.data} />
+      <CustomStatusNote source={source} detail={activity.data} stopped={stopped} />
       {deleting && (
         <Card>
           <CardHeader>
@@ -135,6 +146,7 @@ export function CustomSourceView({
         detail={activity.data}
         detailError={activity.isError ? errorText(activity.error) : undefined}
       />
+      <SourceDestinationsCard source={source} admin={admin} />
       {!deleting && (
         <ExamplesCard
           source={source}
@@ -156,9 +168,12 @@ function countTopics(n: number) {
 export function CustomStatusNote({
   source,
   detail,
+  stopped = 0,
 }: {
   source: CustomSource;
   detail: CustomSourceActivityDetail | undefined;
+  /** How many of its topics' tables, or their resyncs' copies, wait at a message that breaks the rules. */
+  stopped?: number;
 }) {
   const now = useNow();
   const refused = source.reason === "TopicRefused" || source.reason === "Unreachable";
@@ -182,6 +197,17 @@ export function CustomStatusNote({
       {errors > 0 && (
         <p className="text-destructive">
           Its programs report failing to send {formatPerSecond(errors, "record")}.
+        </p>
+      )}
+      {stopped > 0 && (
+        <p className="text-destructive">
+          {stopped === 1 ? "A table of its topics" : `${String(stopped)} tables of its topics`}{" "}
+          {stopped === 1 ? "waits" : "wait"} in Snowflake at a message its programs wrote that
+          breaks the rules.{" "}
+          <a href="#destinations" className="font-medium underline underline-offset-4">
+            See which
+          </a>
+          .
         </p>
       )}
     </div>

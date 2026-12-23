@@ -113,13 +113,16 @@ while IFS= read -r file; do
   internal/cdc/schemachange/*.go) mark "$file" go "${suites[@]}" e2e_destinations e2e_debezium console images ;;
   # The rest of what lands a source's tables in Snowflake: the sink's
   # command and image, the sources and the resources of both, the
-  # controllers that run them, the template that renders their runtimes,
-  # the stand-in database, and the commands that print the SQL the
-  # destinations suite runs as the customer.
-  cmd/sink/* | images/sink/* | internal/cdc/* | api/v1alpha1/snowflakedestination* | api/v1alpha1/postgressource* | \
-    internal/provisioning/templates/* | \
+  # controllers that run them, the registry and its gateway a custom
+  # source's schemas come through, the template that renders their
+  # runtimes, the stand-in database, and the commands that print the SQL
+  # the destinations suite runs as the customer and write its custom
+  # source's topics.
+  cmd/sink/* | images/sink/* | internal/cdc/* | internal/tail/* | api/v1alpha1/snowflakedestination* | api/v1alpha1/postgressource* | \
+    api/v1alpha1/customsource* | cmd/registry-gateway/* | images/registry-gateway/* | internal/provisioning/templates/* | \
     internal/controller/snowflakedestination* | internal/controller/destination* | internal/controller/postgressource* | \
-    internal/controller/resyncs* | internal/controller/snapshot* | deploy/base/source-postgres/* | cmd/cdcsql/* | cmd/snowflakesql/*)
+    internal/controller/customsource* | internal/controller/resyncs* | internal/controller/snapshot* | deploy/base/source-postgres/* | \
+    cmd/cdcsql/* | cmd/snowflakesql/* | cmd/customwriter/*)
     mark "$file" go "${suites[@]}" e2e_destinations console images
     ;;
   # The console's API of sources, through which its destination tests add
@@ -137,7 +140,7 @@ while IFS= read -r file; do
   hack/snowflake-lib.sh) mark "$file" e2e_destinations ;;
   # The scripts of one suite or two (hack/e2e.sh), and what only they use.
   hack/smoke-test.sh) mark "$file" go "${suites[@]}" console images ;;
-  hack/*-test.sh | hack/kafka-with.sh | hack/Transaction.java | hack/host-dns.sh | hack/load.sh)
+  hack/*-test.sh | hack/kafka-with.sh | hack/custom-writer.sh | hack/Transaction.java | hack/host-dns.sh | hack/load.sh)
     case ${file#hack/} in
     chaos-test.sh) mark "$file" e2e_chaos ;;
     failover-test.sh | alerting-test.sh) mark "$file" e2e_failover ;;
@@ -145,12 +148,14 @@ while IFS= read -r file; do
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
     cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh | reading-sources-test.sh) mark "$file" e2e_cdc ;;
     custom-source-test.sh | custom-source-examples-test.sh) mark "$file" e2e_sources ;;
-    snowflake-sink-test.sh | snowflake-exactly-once-test.sh) mark "$file" e2e_destinations ;;
+    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh) mark "$file" e2e_alerts ;;
     debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;
     # The core suite's lag test and the console's signed-in tests run
     # Kafka's tools with these.
     kafka-with.sh | Transaction.java) mark "$file" e2e_core console ;;
+    # The console's destination tests write a custom source's topic with it.
+    custom-writer.sh) mark "$file" console console_destinations ;;
     metrics-test.sh | deletion-protection-test.sh | agent-test.sh | lag-test.sh | \
       client-telemetry-test.sh | console-access-test.sh | console-test.sh | tiered-storage-test.sh | replay-test.sh | \
       host-access-test.sh | host-dns.sh | connecting-guide-test.sh | postgres-test.sh | cdc-runtime-test.sh)

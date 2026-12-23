@@ -15,6 +15,7 @@ import (
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/events"
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
 // DestinationEvents records for the timeline (docs/timeline.md) when a
@@ -80,11 +81,12 @@ func (d *DestinationEvents) changes(before, after *v1alpha1.SnowflakeDestination
 
 	was := map[string]v1alpha1.DestinationTableStatus{}
 	for _, t := range before.Status.Tables {
-		was[t.Schema+"."+t.Name] = t
+		was[cdc.Table{Schema: t.Schema, Name: t.Name}.String()] = t
 	}
 	for _, t := range after.Status.Tables {
 		table := cdc.Table{Schema: t.Schema, Name: t.Name}
-		name, topic := table.String(), cdc.TopicName(after.Spec.Source, table)
+		name, topic := table.String(), cdc.SourceTopic(after.SourceName(), table)
+		noun := capitalizeFirst(snowflake.Noun(table))
 		old := was[name]
 		into := t.WarehouseTable
 		if into == "" {
@@ -95,13 +97,13 @@ func (d *DestinationEvents) changes(before, after *v1alpha1.SnowflakeDestination
 		landed := old.RowsMerged > 0 || old.LatestChangeAt != nil || old.State == v1alpha1.TableStopped
 		switch {
 		case catchingUp(t.State) && !catchingUp(old.State) && !landed:
-			record(events.TableStarted, name, topic, now, fmt.Sprintf("Table %s started landing in %s of Snowflake destination %s.", name, into, after.Name))
+			record(events.TableStarted, name, topic, now, fmt.Sprintf("%s started landing in %s of Snowflake destination %s.", noun, into, after.Name))
 		case catchingUp(t.State) && !catchingUp(old.State):
-			record(events.TableResumed, name, topic, now, fmt.Sprintf("Table %s of Snowflake destination %s catches up again.", name, after.Name))
+			record(events.TableResumed, name, topic, now, fmt.Sprintf("%s of Snowflake destination %s catches up again.", noun, after.Name))
 		case t.State == v1alpha1.TableStopped && old.State != v1alpha1.TableStopped:
-			message := fmt.Sprintf("Table %s of Snowflake destination %s stopped.", name, after.Name)
+			message := fmt.Sprintf("%s of Snowflake destination %s stopped.", noun, after.Name)
 			if t.Message != "" {
-				message = fmt.Sprintf("Table %s of Snowflake destination %s stopped: %s", name, after.Name, t.Message)
+				message = fmt.Sprintf("%s of Snowflake destination %s stopped: %s", noun, after.Name, t.Message)
 			}
 			record(events.TableStopped, name, topic, now, message)
 		}
@@ -110,7 +112,7 @@ func (d *DestinationEvents) changes(before, after *v1alpha1.SnowflakeDestination
 			if t.Resync.FinishedAt != nil {
 				at = t.Resync.FinishedAt.Time
 			}
-			record(events.TableResynced, name, topic, at, fmt.Sprintf("A resync of table %s replaced the rows of %s in Snowflake destination %s.", name, into, after.Name))
+			record(events.TableResynced, name, topic, at, fmt.Sprintf("A resync of %s replaced the rows of %s in Snowflake destination %s.", snowflake.Noun(table), into, after.Name))
 		}
 	}
 	return changes

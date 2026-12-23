@@ -726,7 +726,7 @@ func TestAReplaceRefusesACopyBehindInAnyPartition(t *testing.T) {
 		}
 	}
 	live(5, 15, 25)
-	if err := session.startAttempt(t.Context(), "NOTES", "request", "ATTEMPT1", notesTopic, kafka); err != nil {
+	if err := session.startAttempt(t.Context(), "NOTES", "request", "ATTEMPT1", notesTopic, kafka, kafka.ends()); err != nil {
 		t.Fatal(err)
 	}
 	_, attempt, err := session.resyncRows(t.Context(), "NOTES")

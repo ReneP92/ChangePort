@@ -7,9 +7,11 @@ import type {
   DestinationTableStatus,
   TableRef,
 } from "@/api/client";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
 import { TableRow } from "@/pages/destinations/DestinationPage";
 import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePicker";
+import { SkipMessageForm } from "@/pages/destinations/SkipMessageDialog";
 import {
   behind,
   formatBehind,
@@ -23,6 +25,7 @@ import {
   setupStep,
   startStep,
   verifyStep,
+  wizardSteps,
 } from "@/pages/destinations/wizard";
 
 afterEach(cleanup);
@@ -128,6 +131,7 @@ const status = (
   state: "Merging",
   rowsMerged: 1200,
   resyncable: true,
+  skippable: false,
   ...extra,
 });
 
@@ -135,6 +139,7 @@ const destination: Destination = {
   name: "analytics",
   id: "w4r3h5",
   source: "shop",
+  sourceKind: "postgres",
   account: "ACME-ANALYTICS",
   database: "ANALYTICS",
   schema: "SHOP",
@@ -298,6 +303,169 @@ describe("TableRow", () => {
     );
     expect(item.textContent).toContain("resyncing again starts over.");
     expect(within(item).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("a custom source's topic", () => {
+  const stopped = status("orders.v2", {
+    schema: "",
+    warehouseTable: "ORDERS_V2",
+    state: "Stopped",
+    message:
+      "The message at partition 1, offset 7 has a key that is not Avro in Confluent's wire format.",
+    stoppedAt: { partition: 1, offset: 7 },
+    skippable: true,
+    resyncable: false,
+  });
+
+  test("is named as its topic, which lands in a table of its name", () => {
+    render(
+      <ul>
+        <TableRow
+          table={status("orders.v2", { schema: "", warehouseTable: "ORDERS_V2" })}
+          now={now}
+        />
+      </ul>,
+    );
+    expect(screen.getByRole("listitem", { name: "orders.v2" }).textContent).toContain(
+      "orders.v2 → ORDERS_V2",
+    );
+  });
+
+  test("stopped at a message, tells members an admin can skip it", () => {
+    render(
+      <ul>
+        <TableRow table={stopped} now={now} />
+      </ul>,
+    );
+    const item = screen.getByRole("listitem", { name: "orders.v2" });
+    expect(item.textContent).toContain("has a key that is not Avro");
+    expect(item.textContent).toContain("An admin of your organization can skip it.");
+    expect(within(item).queryByRole("button")).toBeNull();
+  });
+
+  test("stopped at a message, offers admins its skip", () => {
+    render(
+      <ul>
+        <TableRow table={stopped} now={now} destination="lake" admin />
+      </ul>,
+    );
+    const item = screen.getByRole("listitem", { name: "orders.v2" });
+    expect(item.textContent).not.toContain("An admin of your organization");
+    expect(within(item).getByRole("button", { name: "Skip this message" })).toBeDefined();
+  });
+
+  test("skipped, says first that the message never lands", () => {
+    const onSkip = mock(() => undefined);
+    render(
+      <Dialog open>
+        <DialogContent>
+          <SkipMessageForm
+            table={stopped}
+            at={{ partition: 1, offset: 7 }}
+            pending={false}
+            error={null}
+            onSkip={onSkip}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Skip this message?" });
+    expect(dialog.textContent).toContain("Partition 1, offset 7 of topic orders.v2.");
+    expect(dialog.textContent).toContain("The message never lands, now or in a resync");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Skip message" }));
+    expect(onSkip).toHaveBeenCalledTimes(1);
+  });
+
+  test("stopped once the destination keeps no more skips, says so, even to an admin", () => {
+    render(
+      <ul>
+        <TableRow table={{ ...stopped, skippable: false }} now={now} destination="lake" admin />
+      </ul>,
+    );
+    const item = screen.getByRole("listitem", { name: "orders.v2" });
+    expect(screen.queryByRole("button", { name: "Skip this message" })).toBeNull();
+    expect(item.textContent).not.toContain("An admin of your organization");
+    expect(item.textContent).toContain(
+      "The destination has skipped as many messages as it keeps, so it skips no more",
+    );
+  });
+
+  test("whose resync's copy waits at a message, offers admins its skip", () => {
+    const waiting = status("orders.v2", {
+      schema: "",
+      warehouseTable: "ORDERS_V2",
+      state: "Stopped",
+      message:
+        "Partition 2 of the topic orders.v2 holds messages from offset 40 to 41, written while the topic was out of its source, which are not the source's: resync the table.",
+      skippable: true,
+      resyncable: false,
+      resync: {
+        state: "Copying",
+        automatic: false,
+        message:
+          "The message at partition 2, offset 3 has a value that is not Avro in Confluent's wire format.",
+        stoppedAt: { partition: 2, offset: 3 },
+      },
+    });
+    render(
+      <ul>
+        <TableRow table={waiting} now={now} destination="lake" admin />
+      </ul>,
+    );
+    const item = screen.getByRole("listitem", { name: "orders.v2" });
+    expect(item.textContent).toContain("Resyncing. The message at partition 2, offset 3");
+    expect(item.textContent).toContain("The resync's copy waits at it");
+    expect(item.textContent).toContain(
+      "The resync under way puts it right once the message its copy waits at is skipped.",
+    );
+    expect(within(item).getByRole("button", { name: "Skip this message" })).toBeDefined();
+    cleanup();
+    render(
+      <Dialog open>
+        <DialogContent>
+          <SkipMessageForm
+            table={waiting}
+            at={{ partition: 2, offset: 3 }}
+            copy
+            pending={false}
+            error={null}
+            onSkip={() => undefined}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Skip this message?" });
+    expect(dialog.textContent).toContain("Partition 2, offset 3 of topic orders.v2.");
+    expect(dialog.textContent).toContain("the resync's copy goes on from the next message");
+  });
+
+  test("is picked as a topic", () => {
+    render(
+      <DestinationTablePicker
+        tables={[
+          table("orders", { schema: "" }),
+          table("refunds", {
+            schema: "",
+            available: false,
+            reason: "It has not joined the source yet; the source's page says why.",
+          }),
+        ]}
+        selected={[]}
+        onChange={() => undefined}
+        max={200}
+        noun="topic"
+      />,
+    );
+    const list = screen.getByRole("list", { name: "Topics" });
+    expect(within(list).getByLabelText(/^orders/)).toBeDefined();
+    expect(list.textContent).toContain("It has not joined the source yet");
+    expect(screen.getByRole("status").textContent).toBe("No topic chosen yet.");
+  });
+
+  test("is chosen in the wizard's second step", () => {
+    expect(wizardSteps("custom")[1]).toBe("Choose topics");
+    expect(wizardSteps("postgres")[1]).toBe("Choose tables");
   });
 });
 

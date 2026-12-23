@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   errorText,
   ApiError,
   type DestinationOptions,
   type Problem,
+  type SourceKind,
   type TableRef,
 } from "@/api/client";
 import {
@@ -40,8 +41,14 @@ const objectName = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 /** The fields of each of the wizard's steps here, where their problems show. */
 const stepFields: string[][] = [
   ["name", "source", "account", "database", "schema", "warehouse"],
-  ["tables", "intervalSeconds"],
+  ["tables", "topics", "intervalSeconds"],
 ];
+
+/** A source a destination may deliver, of either kind. */
+interface SourceChoice {
+  name: string;
+  kind: SourceKind;
+}
 
 /**
  * The first steps of adding a Snowflake destination, for admins: where it
@@ -67,6 +74,8 @@ export function NewDestination() {
 function Options() {
   const options = useDestinationOptions();
   const sources = useSources();
+  // A source's page links here with it chosen.
+  const [params] = useSearchParams();
   if (options.isPending || sources.isPending) {
     return <Notice title="Loading" busy />;
   }
@@ -77,9 +86,13 @@ function Options() {
       </Notice>
     );
   }
-  // Custom sources' topics land in Snowflake from CHA-113 on.
-  const names = sources.data.filter((s) => s.kind === "postgres" && !s.deleting).map((s) => s.name);
-  return <Wizard options={options.data} sources={names} />;
+  const choices = sources.data
+    .filter((s) => !s.deleting)
+    .map((s): SourceChoice => ({ name: s.name, kind: s.kind }));
+  const asked = params.get("source");
+  const initial =
+    choices.find((s) => s.name === asked)?.name ?? (choices.length === 1 ? choices[0]?.name : "");
+  return <Wizard options={options.data} sources={choices} initialSource={initial ?? ""} />;
 }
 
 interface Draft {
@@ -93,14 +106,22 @@ interface Draft {
   intervalSeconds: number;
 }
 
-function Wizard({ options, sources }: { options: DestinationOptions; sources: string[] }) {
+function Wizard({
+  options,
+  sources,
+  initialSource,
+}: {
+  options: DestinationOptions;
+  sources: SourceChoice[];
+  initialSource: string;
+}) {
   const envPath = useEnvironmentPath();
   const crumbs = useEnvironmentCrumb();
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [draft, setDraft] = useState<Draft>({
     name: "",
-    source: sources.length === 1 ? (sources[0] ?? "") : "",
+    source: initialSource,
     account: "",
     database: "",
     schema: "",
@@ -111,7 +132,10 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
   const [problem, setProblem] = useState<Problem | null>(null);
   const tables = useDestinationTables(step === 1 ? draft.source : "");
   const create = useCreateDestination();
+  const custom = sources.find((s) => s.name === draft.source)?.kind === "custom";
+  const noun = custom ? "topic" : "table";
 
+  const place = `${draft.database.trim().toUpperCase()}.${draft.schema.trim().toUpperCase()}`;
   const fieldProblem = (field: string) =>
     problem?.field === field ? (problem.detail ?? problem.title) : null;
   const objectProblem = (value: string) =>
@@ -161,7 +185,7 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
         database: draft.database.trim(),
         schema: draft.schema.trim(),
         warehouse: draft.warehouse.trim(),
-        tables: draft.tables,
+        ...(custom ? { topics: draft.tables.map((t) => t.name) } : { tables: draft.tables }),
         intervalSeconds: draft.intervalSeconds,
       });
       void navigate(envPath(`/destinations/${destination.name}/setup`), { replace: true });
@@ -183,7 +207,7 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
       title="Add a Snowflake destination"
       className="[&>*]:max-w-3xl"
     >
-      <WizardSteps steps={wizardSteps} step={step} />
+      <WizardSteps steps={wizardSteps(custom ? "custom" : "postgres")} step={step} />
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -220,7 +244,8 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
                 hint={
                   sources.length === 0 ? (
                     <>
-                      A destination delivers a Postgres source&apos;s tables.{" "}
+                      A destination delivers a Postgres source&apos;s tables, or a custom
+                      source&apos;s topics.{" "}
                       <Link
                         to={envPath("/sources/new")}
                         className="font-medium text-foreground underline underline-offset-4"
@@ -230,7 +255,7 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
                       first.
                     </>
                   ) : (
-                    "The Postgres source whose tables it delivers."
+                    "The Postgres source whose tables it delivers, or the custom source whose topics it delivers."
                   )
                 }
                 problem={fieldProblem("source")}
@@ -246,9 +271,12 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
                     <SelectValue placeholder="Choose a source" />
                   </SelectTrigger>
                   <SelectContent>
-                    {sources.map((name) => (
-                      <SelectItem key={name} value={name}>
-                        {name}
+                    {sources.map((source) => (
+                      <SelectItem key={source.name} value={source.name}>
+                        <span className="[overflow-wrap:anywhere]">{source.name}</span>{" "}
+                        <span className="ml-1 text-muted-foreground">
+                          {source.kind === "custom" ? "Custom source" : "Postgres"}
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -329,12 +357,16 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
 
           {step === 1 && (
             <StepCard
-              title="Choose tables"
-              description={`Each table lands in ${draft.database.trim().toUpperCase()}.${draft.schema.trim().toUpperCase()} as a warehouse table of its own: its rows first, then its changes, merged at the pace you choose.`}
+              title={custom ? "Choose topics" : "Choose tables"}
+              description={
+                custom
+                  ? `Each topic lands in ${place} as a warehouse table of its own, a row for each key: the messages it holds from when it joined the source first, then each one written since, merged at the pace you choose. Messages written before it joined don't land.`
+                  : `Each table lands in ${place} as a warehouse table of its own: its rows first, then its changes, merged at the pace you choose.`
+              }
             >
               {tables.isPending && (
                 <p className="text-sm text-muted-foreground" role="status">
-                  Listing the source&apos;s tables
+                  Listing the source&apos;s {noun}s
                 </p>
               )}
               {tables.isError && (
@@ -347,13 +379,14 @@ function Wizard({ options, sources }: { options: DestinationOptions; sources: st
                   tables={tables.data}
                   selected={draft.tables}
                   max={options.maxTables}
+                  noun={noun}
                   onChange={(chosen) => {
                     setDraft({ ...draft, tables: chosen });
                   }}
                 />
               )}
-              {fieldProblem("tables") && (
-                <p className="text-sm text-destructive">{fieldProblem("tables")}</p>
+              {fieldProblem(`${noun}s`) && (
+                <p className="text-sm text-destructive">{fieldProblem(`${noun}s`)}</p>
               )}
               <fieldset className="flex flex-col gap-2">
                 <legend className="mb-1 text-sm font-medium">How often tables catch up</legend>

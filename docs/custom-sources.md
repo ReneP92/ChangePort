@@ -109,12 +109,14 @@ The design builds on these, mapped from the code:
   404 to any path with a dot or empty segment. The gateway now refuses such
   paths itself and forwards the path its rules checked (CHA-104).
 - **The sink** reads every partition of each topic (CHA-112, see
-  Partitions in [Landing in Snowflake](#landing-in-snowflake)), decodes only Debezium's envelope (`internal/sink/change.go:90-129`,
-  `:208-253`), skips tombstones (`:91-93`), and orders a key's changes by
-  offset (`internal/sink/warehouse.go:370`). A destination names a Postgres
-  source and its tables (`api/v1alpha1/snowflakedestination_types.go:141-184`).
-  A resync has the source copy the table again
-  (`internal/controller/resyncs.go`).
+  Partitions in [Landing in Snowflake](#landing-in-snowflake)) and orders a
+  key's changes by offset (`internal/sink/warehouse.go`). It decodes
+  Debezium's envelope for a Postgres source's tables
+  (`internal/sink/change.go`), and a custom source's keyed Avro messages for
+  its topics (`internal/sink/record.go`, CHA-113). A destination names a
+  source of either kind (`api/v1alpha1/snowflakedestination_types.go`). A
+  Postgres table's resync has the source copy the table again
+  (`internal/controller/resyncs.go`); a topic's reads the topic again.
 - **Types:** plain Avro `date`, `time-*` and `timestamp-*` map to
   `NUMBER(38,0)` and then fail to load, as the decoder yields times
   (`internal/snowflake/types.go:294-320`); a plain decimal's precision is
@@ -506,13 +508,20 @@ earlier, which would delay a new write's status by as much.
 
 ### Landing in Snowflake
 
+Built in CHA-113, and tested on kind by
+`hack/snowflake-custom-sink-test.sh` and in the console by
+`web/e2e/clerk/destinations.spec.ts`.
+
 **Choosing:** a destination names a source of either kind. For a custom
 source it picks topics instead of tables: `spec.customSource` and
 `spec.topics`, exactly one of `spec.source` (Postgres) and
 `spec.customSource` set, enforced by the CRD. The console's destination
-flow works from a custom source's page as from a Postgres source's. Each
-topic lands in a table named after the topic (dots and dashes as
-underscores), with the existing collision checks.
+flow works from a custom source's page ("Add a Snowflake destination") as
+from the Destinations page, which lists sources of both kinds; source names
+are unique across kinds. Each topic lands in a table named after the topic
+(dots and dashes as underscores), with the existing collision checks. A
+topic that has not joined its source can't be added; one already delivered
+stays, its table waiting.
 
 **Reading:** the sink gets a second decoder, chosen per destination, that
 produces the same `Change` values the folding and merging already take:
@@ -534,7 +543,9 @@ produces the same `Change` values the folding and merging already take:
   carry another topic's schema and skip this topic's rules.
 - **When it changed:** the record's Kafka timestamp, in place of the commit
   time Postgres gives; the status, metrics and docs say "written" for these
-  tables.
+  tables. The metrics' `table` label is the topic's name.
+- **A tombstone before any value schema** changes nothing: the topic has no
+  columns to read its row by yet.
 - **Types:** plain Avro logical types join the mapping, for both decoders:
   `date`, `time-millis`/`-micros`, `timestamp-millis`/`-micros`,
   `local-timestamp-*`, `decimal` on bytes and fixed with Avro's own
@@ -542,10 +553,10 @@ produces the same `Change` values the folding and merging already take:
   as `VARIANT`. A union of several types still stops the table, with its
   name. [snowflake.md](snowflake.md) gains an Avro-type table beside the
   Postgres one.
-- **Rights:** the sink's user reads each landed topic, rendered from the
-  destinations. The sink renders with destinations alone; it needs the
-  registry, not Connect (`Spec.Sink()` requires `CDC()` today,
-  `internal/provisioning/spec.go:366`).
+- **Rights:** the sink's user reads each landed topic while its source
+  writes it, rendered from the destinations. The sink renders with the
+  registry and destinations, without Connect (`Spec.Sink()`,
+  `internal/provisioning/spec.go`).
 
 **Partitions:** custom topics have any number of partitions (the console
 proposes 3), so the sink reads every partition of a table's topic, for
@@ -580,6 +591,11 @@ the table as today. The console says first that the table will hold what the
 topic still holds, its retention, and that rows written earlier and not
 since are lost. A table's first load reads from the same place.
 
+A topic's join offsets carry no topic ID (`status.topics[].joinedAt`), so a
+topic deleted and made again under its name after joining starts from the
+old topic's offsets. That is left as a follow-up: the sink already stops a
+table whose topic's ID changed, asking for a resync.
+
 **A message that breaks the rules:** the brokers can't check what a source
 writes, so a message may not be Avro, may have no key or a key that isn't a
 record, or may carry a schema that isn't its topic's. Nothing is skipped
@@ -588,9 +604,20 @@ silently:
 - The table stops at the message: the changes before it land first, as
   today, and its status names the partition and offset and what is wrong.
 - An admin may skip it from the console ("Skip this message"). The skip is
-  recorded on the destination, per table, partition and offset, audited,
-  and honoured by every later read, a resync's included, so the same
-  message never stops the table again.
+  recorded on the destination (`spec.skips`: the topic, its ID, the
+  partition and the offset, at most 1,000), audited, and honoured by every
+  later read, a resync's included, so the same message never stops the
+  table again. The console skips only the message the table stops at now,
+  or its resync's copy waits at (a copy waits rather than fails, as its
+  next attempt would stop there again), and drops the skips of topics
+  neither the destination delivers nor its source writes: a topic that
+  left its source and was written meanwhile lands only what was written
+  after it joined again, past them. A
+  topic made again under its name has a new ID, so the old skips don't
+  apply to it.
+- The topic's latest schemas that make no table, such as a value version
+  that dropped a key field, are no message's fault: the table stops with
+  nothing to skip, and goes on once a later value version can land.
 - The source's page shows the stopped table too, since the source's own
   program most likely wrote it.
 
@@ -618,7 +645,12 @@ subjects and rules, and the warehouse tables stay.
 
 A destination's table whose topic leaves its source, by a change of topics
 or by a delete, stops, refused, with its rows kept, as a Postgres table the
-source no longer syncs does ([snowflake.md](snowflake.md)). Two destinations,
+source no longer syncs does ([snowflake.md](snowflake.md)). Once the topic
+joins again, at new offsets, the table goes on, unless something wrote to
+it while it was out: that is not the source's, and `admin` may have written
+it or added partitions meanwhile, so the sink stops the table, whose
+position is behind where the topic joined, and asks for a resync, which
+lands what was written since. Two destinations,
 of two sources that share a topic, may each land it, in different schemas;
 the existing checks refuse a second table of one name in one schema.
 (Decided in review.)

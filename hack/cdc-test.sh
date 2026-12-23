@@ -452,7 +452,7 @@ left=$(grep -E "(^|[.])(${source_name}|${source_name//-/_})[.-]" <<<"$subjects")
 kubectl -n "$namespace" delete --as "$console" postgressource "$source_name" --wait=false >/dev/null
 kubectl -n "$namespace" wait --for=delete "postgressource/$source_name" --timeout=3m >/dev/null
 [[ -z $(slot_active) ]] || die "the slot $slot is left after the source was deleted"
-if kubectl -n "$namespace" get secret changeport-connect-sources -o jsonpath='{.data}' | grep -q "\"$source_name\""; then
+if kubectl -n "$namespace" get secret changeport-connect-sources -o jsonpath='{.data}' | grep "\"$source_name\"" >/dev/null; then
   die "source $source_name's password is left in the Connect worker's Secret"
 fi
 log "CDC test passed: source $source_name copied its tables and streamed their changes, paused and resumed, added and removed a table, and dropped its slot"

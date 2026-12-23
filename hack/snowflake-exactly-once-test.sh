@@ -75,7 +75,6 @@ snowflake() { go run ./cmd/snowflakesql -step run; }
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }
 table_state() { destination_field "$namespace" "$destination" ".status.tables[?(@.name==\"$1\")].$2"; }
 warehouse_table() { echo "CHANGEPORT_TEST.\"$schema\".\"$(table_state "$1" warehouseTable)\""; }
-sink_pod() { kubectl -n "$namespace" get pods -l app.kubernetes.io/name=changeport-sink -o jsonpath='{.items[0].metadata.name}'; }
 # Tells the writer to stop, and waits up to a minute for it; a writer that
 # does not stop is ended in Postgres, which fails this.
 stop_writer() {
@@ -216,72 +215,8 @@ done
   die "the tables are $(table_state "$accounts" state) and $(table_state "$events" state), not Merging, after 5 minutes: $(table_state "$accounts" message) $(table_state "$events" message)"
 kill -0 "$writer" 2>/dev/null || die "the writer stopped: $(pg -c "SELECT steps FROM $control") steps"
 
-# Waits, up to about 3 minutes, until the destination's user runs a query
-# of a type, such as COPY, and prints its ID, or nothing. It polls in
-# Snowflake, so that the sink is killed within a second of it starting: a
-# batch's COPY takes about a second, and its transaction, sent as one
-# MULTI_STATEMENT request, about three.
-running_query() {
-  echo "EXECUTE IMMEDIATE \$\$ DECLARE q STRING DEFAULT ''; BEGIN FOR i IN 1 TO 600 DO SELECT COALESCE(MAX(QUERY_ID), '') INTO :q FROM TABLE(CHANGEPORT_TEST.INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(USER_NAME => '$user', RESULT_LIMIT => 100)) WHERE EXECUTION_STATUS = 'RUNNING' AND QUERY_TYPE = '$1'; IF (q <> '') THEN RETURN q; END IF; CALL SYSTEM\$WAIT(200, 'MILLISECONDS'); END FOR; RETURN ''; END; \$\$;" |
-    snowflake
-}
-# Finds the sink's pod, its container and its process on its node, which
-# kill_sink kills.
-find_sink() {
-  sink=$(sink_pod)
-  sink_node=$(kubectl -n "$namespace" get pod "$sink" -o jsonpath='{.spec.nodeName}')
-  sink_container=$(kubectl -n "$namespace" get pod "$sink" -o jsonpath='{.status.containerStatuses[0].containerID}')
-  sink_container=${sink_container#containerd://}
-  sink_restarts=$(kubectl -n "$namespace" get pod "$sink" -o jsonpath='{.status.containerStatuses[0].restartCount}')
-  sink_pid=$(docker exec "$sink_node" crictl inspect --output go-template --template '{{.info.pid}}' "$sink_container")
-  [[ $sink_pid =~ ^[0-9]+$ ]] || die "found no process of the sink's container $sink_container on $sink_node: '$sink_pid'"
-}
-# Seconds since the epoch by this machine's clock, which keeps to
-# Snowflake's within milliseconds, unlike a Docker VM's.
-now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
-# Kills the sink's process outright, as a crash or the OOM killer would,
-# rather than deleting its pod, which would let it stop in order; it kills
-# the process only while it is still the one find_sink found, in the sink's
-# container, and sets killed_at to a time after the kill.
-kill_sink() {
-  docker exec "$sink_node" sh -c "grep -q '$sink_container' /proc/$sink_pid/cgroup && kill -KILL $sink_pid" ||
-    die "the sink's process $sink_pid on $sink_node was gone before it could be killed"
-  killed_at=$(now)
-}
-# Waits until Kubernetes has started the killed sink again.
-wait_sink_back() {
-  for _ in $(seq 60); do
-    [[ $(kubectl -n "$namespace" get pod "$sink" -o jsonpath='{.status.containerStatuses[0].restartCount}') -gt $sink_restarts &&
-      $(kubectl -n "$namespace" get pod "$sink" -o jsonpath='{.status.containerStatuses[0].ready}') == true ]] && return
-    sleep 3
-  done
-  die "the sink did not come back within 3 minutes of being killed"
-}
-# Asks the writer for a bulk change, waits until the sink runs a query of
-# a type while landing it, and kills the sink then; tries again, up to
-# five times, until Snowflake's query history says the query was still
-# running when the sink was killed: running still, or ended after the
-# kill, by Snowflake's clock and this machine's.
-kill_sink_during() {
-  local type=$1 what=$2 query result status ended
-  for attempt in 1 2 3 4 5; do
-    find_sink
-    pg -c "UPDATE $control SET bulk = bulk + $attempt" >/dev/null
-    query=$(running_query "$type")
-    [[ -n $query ]] || die "the sink ran no $type within 3 minutes of a change of every account"
-    kill_sink
-    result=$(echo "SELECT EXECUTION_STATUS, COALESCE(DATE_PART(EPOCH_NANOSECOND, END_TIME) / 1e9, 0) FROM TABLE(CHANGEPORT_TEST.INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(USER_NAME => '$user', RESULT_LIMIT => 1000)) WHERE QUERY_ID = '$query';" | snowflake)
-    read -r status ended <<<"$result"
-    [[ -n $status && $ended =~ ^[0-9.]+$ ]] || die "Snowflake's query history has no $type $query: '$result'"
-    wait_sink_back
-    if [[ $status == RUNNING ]] || awk -v ended="$ended" -v killed="$killed_at" 'BEGIN { exit !(ended + 0 == 0 || ended + 0 > killed + 0) }'; then
-      log "The sink was killed while its $type $query ran ($what); Snowflake ended that query as $status"
-      return
-    fi
-    log "The sink's $type $query ended before the sink was killed; again"
-  done
-  die "could not kill the sink while it ran a $type in five tries"
-}
+# A bulk change for kill_sink_during: every account, in one transaction.
+bulk_change() { pg -c "UPDATE $control SET bulk = bulk + $1" >/dev/null; }
 
 log "The sink is killed while a batch loads, and comes back"
 kill_sink_during COPY "loading a batch, outside its transaction"

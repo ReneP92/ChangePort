@@ -29,7 +29,7 @@ function DestinationList({ admin }: { admin: boolean }) {
     <Page
       crumbs={crumbs}
       title="Snowflake destinations"
-      description="Each destination keeps tables of a Postgres source in your Snowflake account: a warehouse table for each, which every insert, update and delete is merged into."
+      description="Each destination keeps the tables of a Postgres source, or the topics of a custom source, in your Snowflake account: a warehouse table for each, which every insert, update and delete is merged into."
       actions={
         admin &&
         destinations.data &&
@@ -150,17 +150,16 @@ function TableCount({ destination }: { destination: Destination }) {
 function Empty({ admin }: { admin: boolean }) {
   const envPath = useEnvironmentPath();
   const sources = useSources();
-  const noSources =
-    sources.data !== undefined && !sources.data.some((source) => source.kind === "postgres");
+  const noSources = sources.data?.length === 0;
   return (
     <div className="flex flex-col items-start gap-4 py-2">
       <div className="flex max-w-prose flex-col gap-2">
         <p className="font-medium">There are no destinations yet.</p>
         <p className="leading-relaxed text-muted-foreground">
-          A destination copies the tables of a Postgres source into your Snowflake account and keeps
-          them up to date, every few minutes or once a day, for analytics without querying
-          production. Each table lands as a warehouse table of its own, with deleted rows marked
-          rather than removed.
+          A destination copies the tables of a Postgres source, or the topics of a custom source,
+          into your Snowflake account and keeps them up to date, every few minutes or once a day,
+          for analytics without querying production. Each lands as a warehouse table of its own,
+          with deleted rows marked rather than removed.
         </p>
       </div>
       {!admin ? (
@@ -168,7 +167,7 @@ function Empty({ admin }: { admin: boolean }) {
       ) : noSources ? (
         <div className="flex flex-col items-start gap-3">
           <p className="text-muted-foreground">
-            A destination delivers a source&apos;s tables, so add a Postgres source first.
+            A destination delivers a source&apos;s tables or topics, so add a source first.
           </p>
           <Button asChild size="sm" variant="outline">
             <Link to={envPath("/sources/new")}>Add source</Link>

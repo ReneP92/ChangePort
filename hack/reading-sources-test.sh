@@ -167,7 +167,7 @@ read_topic() {
   for _ in $(seq 120); do
     missing=""
     for text in "$@"; do
-      messages "$output" | grep -qE -- "$text" || missing=$text
+      messages "$output" | grep -E -- "$text" >/dev/null || missing=$text
     done
     [[ -z $missing ]] && break
     kill -0 "$running" 2>/dev/null || break

@@ -1,6 +1,7 @@
-// Package sink merges the changes of a customer's Postgres sources' tables
-// into their Snowflake accounts, each table into a warehouse table of its
-// own, exactly once (docs/snowflake.md, The sink).
+// Package sink merges the changes of a customer's Postgres sources' tables,
+// and their custom sources' topics, into their Snowflake accounts, each
+// table or topic into a warehouse table of its own, exactly once
+// (docs/snowflake.md, The sink).
 package sink
 
 import (
@@ -45,7 +46,8 @@ type Change struct {
 	// delete those of the row's key before it; nil for a truncate.
 	Row map[string]any
 	// CommittedAt is when the change committed in Postgres, or when the
-	// snapshot read the row.
+	// snapshot read the row; for a custom source's topic, when it was
+	// written, as its Kafka timestamp says.
 	CommittedAt time.Time
 	// Table is the table's columns as the change's schemas have them; nil
 	// for a truncate, which has no row.
@@ -84,6 +86,9 @@ type Table struct {
 	Fields []string
 	// Key are the indexes of the primary key's columns, in the key's order.
 	Key []int
+	// Placeholders says a change may hold Debezium's placeholder for a value
+	// Postgres did not log, which keeps the warehouse table's value.
+	Placeholders bool
 }
 
 // SameColumns reports whether two versions of a table land alike, as a new
@@ -96,13 +101,22 @@ func (t *Table) SameColumns(other *Table) bool {
 
 // Decoder decodes the changes of a customer's tables, Avro in Confluent's
 // wire format with the schemas of the customer's registry, as Debezium
-// writes them.
+// writes them (Decode), or as a custom source's program does (DecodeRecord).
 type Decoder struct {
 	Schemas tail.Schemas
+	// Subjects lists custom sources' topics' subjects' versions.
+	Subjects Subjects
 
 	mu sync.Mutex
 	// tables are the tables of key and value schemas decoded before.
 	tables map[[2]uint32]*Table
+	// subjects are custom sources' topics' subjects' versions, by subject;
+	// records the tables of their key and latest value schemas, and
+	// resolutions the schemas that read a value's version as the latest, by
+	// the two schemas' IDs.
+	subjects    map[string]*subjectIDs
+	records     map[[2]uint32]*Table
+	resolutions map[[2]uint32]avro.Schema
 }
 
 // ErrUndecodable is a message that is not a change Changeport can land.
@@ -251,7 +265,7 @@ func tableOf(keySchema, valueSchema avro.Schema) (*Table, error) {
 	if row == nil || !ok {
 		return nil, fmt.Errorf("%w: the schemas are not Debezium's row and key", ErrUndecodable)
 	}
-	table := &Table{}
+	table := &Table{Placeholders: true}
 	postgres := make([]string, len(row.Fields()))
 	for i, field := range row.Fields() {
 		postgres[i] = field.Name()

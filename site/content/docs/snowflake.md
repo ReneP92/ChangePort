@@ -1,17 +1,20 @@
 # Snowflake destinations
 
-A Snowflake destination keeps tables of a [Postgres source](postgres.md) in
-your Snowflake account: each table lands as a warehouse table of its own,
-first with the rows already there, then with every insert, update and
-delete merged into it at the pace you choose. You query them like any other
-Snowflake table, without touching your production database.
+A Snowflake destination keeps tables of a [Postgres source](postgres.md), or
+topics of a [custom source](custom-sources.md), in your Snowflake account:
+each lands as a warehouse table of its own, first with the rows already
+there, then with every insert, update and delete merged into it at the pace
+you choose. You query them like any other Snowflake table, without touching
+your production database. A custom source's topics land as
+[A custom source's topics](#a-custom-sources-topics) says.
 
 ## What you need
 
-- **A Postgres source** that syncs the tables you want in Snowflake. A
-  destination delivers one source's tables; add one destination per source.
-  It starts each table from the copy of its rows the source made when it
-  began syncing it, which the source's topics keep for their retention, 7
+- **A source:** a Postgres source that syncs the tables you want in
+  Snowflake, or a custom source that writes the topics. A destination
+  delivers one source's tables or topics; add one destination per source.
+  A Postgres source's destination starts each table from the copy of its
+  rows the source made when it began syncing it, which the source's topics keep for their retention, 7
   days unless you chose another. For a table synced for longer than that,
   the source copies the table again first, as a
   [resync](#resyncing-a-table) does.
@@ -26,15 +29,17 @@ Snowflake table, without touching your production database.
 
 ## Adding a destination
 
-Admins add a destination from **Destinations** in the console. The wizard
-takes five steps:
+Admins add a destination from **Destinations** in the console, or with
+**Add a Snowflake destination** on a custom source's page. The wizard takes
+five steps:
 
 1. **Connect:** a name for the destination, its source, your account
    identifier (`ORGANIZATION-ACCOUNT`, as Snowsight shows it under your
    account's details, or the account's URL), and the database, schema and
    warehouse to use.
-2. **Choose tables:** the source's tables to deliver, each with the
-   warehouse table it lands in, and how often they catch up.
+2. **Choose tables:** the source's tables to deliver, or a custom source's
+   topics, each with the warehouse table it lands in, and how often they
+   catch up.
 3. **Run the setup SQL:** the SQL that lets Changeport in, which you run
    yourself (see [The setup SQL](#the-setup-sql)).
 4. **Verify:** Changeport signs in as its user and checks the account, the
@@ -126,7 +131,7 @@ Changeport adds five columns to every warehouse table, each starting with
 | ------------------------ | ----------------------------------------------------------------------- |
 | `_CHANGEPORT_DELETED`    | `TRUE` once the row was deleted in Postgres                             |
 | `_CHANGEPORT_OFFSET`     | where the row's latest change is in its partition, which orders changes |
-| `_CHANGEPORT_CHANGED_AT` | when the row's latest change committed in Postgres                      |
+| `_CHANGEPORT_CHANGED_AT` | when the row's latest change committed in Postgres, or was written      |
 | `_CHANGEPORT_SYNCED_AT`  | when that change landed in Snowflake                                    |
 | `_CHANGEPORT_PARTITION`  | the partition of its topic the row's latest change is in                |
 
@@ -217,13 +222,25 @@ keeps the rows it has.
   chose another), stops too, and needs a resync.
 - **A table the source stopped syncing** stops, and keeps its rows. Should
   the source sync it again, it missed the deletes made meanwhile, so it
-  waits for a resync.
+  waits for a resync. A topic removed from its custom source stops the same
+  way, and goes on once it joins the source again, unless something wrote
+  to it while it was out: that is not the source's, so the table stops and
+  waits for a resync, which lands only what was written since it joined
+  again.
+- **A message that breaks a custom source's rules** stops its topic's table
+  at it. See [A message that breaks the rules](#a-message-that-breaks-the-rules).
+- **A custom source's topic whose latest schemas cannot land,** such as a
+  value schema that dropped a field of the key, stops its table, with
+  nothing to skip. Register a version of the topic's value schema that can
+  land, and the table goes on at its next catch-up.
 
 ## Resyncing a table
 
 A resync makes a warehouse table equal to its source table's rows again.
 Admins start one from a table's menu on the destination's page, or from
-the message of a table that needs one. It:
+the message of a table that needs one. A custom source's topic resyncs as
+[A custom source's topics](#a-custom-sources-topics) says. A Postgres
+table's resync:
 
 1. Has the source copy the table again, reading it in chunks without
    locking it or writing to your database, as it did the first time.
@@ -251,6 +268,67 @@ source has copied while it copies, and when the resync was done.
   or projection policy is set on it, or a masking policy on a column whose
   values it keeps from the warehouse table, such as one you added or whose
   type changed. Unset the policy, resync, and set it again.
+
+## A custom source's topics
+
+A destination of a custom source lands each topic you pick in a warehouse
+table named after it, dots and dashes as underscores: `orders.v2` lands as
+`ORDERS_V2`. Its programs write keyed Avro messages, as
+[Custom sources](custom-sources.md) shows:
+
+- **The key** is an Avro record, whose fields are fields of the value too:
+  rows merge by them, as by a primary key.
+- **A value** is the whole row as it is now, and lands as an insert or an
+  update. Each value is read by the topic's latest value schema, so a field
+  that an older program's schema lacks holds its default, as any Avro
+  consumer of the topic reads it.
+- **A tombstone,** a message with a key and no value, deletes the row its
+  key names, marked as [deleted](#deletes-and-changeports-columns). A
+  tombstone before the topic has a value schema changes nothing.
+- **When a row changed,** in `_CHANGEPORT_CHANGED_AT` and on the
+  destination's page, is when its latest message was written.
+
+A topic's table starts where the topic joined its custom source, in each
+partition, or at the topic's oldest message if that is later: what was
+written before the topic joined is not the source's, and does not land.
+The wizard says so when you pick topics.
+
+While a destination lands a topic, it keeps its partitions: the console
+refuses to add any, and so does Kafka for your own user, as more partitions
+would send a key's messages to another partition and out of order.
+
+### A message that breaks the rules
+
+Kafka cannot check what a program writes, so a topic may get a message
+Changeport cannot land: one that is not Avro, has no key, has a key that is
+not a record of the value's fields, or carries a schema that is not the
+topic's own, such as another topic's. Nothing is skipped without you
+knowing:
+
+- **The table stops at the message,** after every message before it has
+  landed. The destination's page names its partition and offset and says
+  what is wrong, and so does the custom source's page.
+- **Fix what wrote it,** usually the source's own program, so that the
+  next message lands.
+- **Skip the message:** an admin can choose **Skip this message** on the
+  destination's page. The table resumes from the next message, and every
+  later read of the topic skips it, a resync's included. Each skip is
+  recorded in your organization's audit log. A destination keeps up to
+  1,000 skips.
+
+A resync's copy reads the topic too, so it may come to such a message:
+it waits there, and the destination's page offers the same skip, after
+which the copy goes on.
+
+### Resyncing a topic
+
+A custom source cannot copy its topics again, so a topic's resync reads the
+topic again, beside the warehouse table, from where the topic joined its
+source, or from its oldest message if that is later, and then replaces the
+warehouse table's rows with what it read, in one step, as a Postgres
+table's does. The topic keeps messages for its retention, which the resync
+dialog shows: a row whose last message is older than that is gone after
+the resync, deleted rows among them.
 
 ## Pausing and deleting
 

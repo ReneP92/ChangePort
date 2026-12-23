@@ -17,9 +17,9 @@ import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePic
 import { wideDialog } from "@/pages/sources/AddTablesDialog";
 
 /**
- * A button that opens the dialog to change the tables a destination
- * delivers: of its source's, those added land from the start, and those
- * removed keep their warehouse tables.
+ * A button that opens the dialog to change the tables, or a custom source's
+ * topics, a destination delivers: of its source's, those added land from
+ * the start, and those removed keep their warehouse tables.
  */
 export function ChangeTablesDialog({
   destination,
@@ -33,7 +33,7 @@ export function ChangeTablesDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
-          Change tables
+          {destination.sourceKind === "custom" ? "Change topics" : "Change tables"}
         </Button>
       </DialogTrigger>
       <DialogContent className={wideDialog}>
@@ -60,11 +60,14 @@ function ChangeTables({
   max: number;
   onChanged: () => void;
 }) {
+  const custom = destination.sourceKind === "custom";
+  const noun = custom ? "topic" : "table";
   const tables = useDestinationTables(destination.source);
   const change = useChangeDestination(destination.name);
   const current = destination.tables.map((t) => ({ schema: t.schema, name: t.name }));
   const [picked, setPicked] = useState<TableRef[]>(current);
-  // Tables the source no longer syncs are not to be had, so saving drops them.
+  // Tables the source no longer syncs, or topics it no longer lists, are
+  // not to be had, so saving drops them.
   const listed = tables.data && new Set(tables.data.map(tableKey));
   const chosen = listed ? picked.filter((t) => listed.has(tableKey(t))) : picked;
   const gone = listed ? current.filter((t) => !listed.has(tableKey(t))) : [];
@@ -77,19 +80,24 @@ function ChangeTables({
       className="flex flex-col gap-5"
       onSubmit={(event) => {
         event.preventDefault();
-        change.mutate({ tables: chosen }, { onSuccess: onChanged });
+        change.mutate(custom ? { topics: chosen.map((t) => t.name) } : { tables: chosen }, {
+          onSuccess: onChanged,
+        });
       }}
     >
       <DialogHeader>
-        <DialogTitle>Tables of {destination.name}</DialogTitle>
+        <DialogTitle>
+          {custom ? "Topics" : "Tables"} of {destination.name}
+        </DialogTitle>
         <DialogDescription>
-          A table you add lands from the start: its rows first, then its changes. One you remove
-          stops catching up, and its warehouse table stays, with its rows.
+          {custom
+            ? "A topic you add lands from when it joined the source: the messages it holds since first, then each one written. One you remove stops catching up, and its warehouse table stays, with its rows."
+            : "A table you add lands from the start: its rows first, then its changes. One you remove stops catching up, and its warehouse table stays, with its rows."}
         </DialogDescription>
       </DialogHeader>
       {tables.isPending && (
         <p role="status" className="text-sm text-muted-foreground">
-          Listing the source&apos;s tables
+          Listing the source&apos;s {noun}s
         </p>
       )}
       {tables.error && (
@@ -103,12 +111,13 @@ function ChangeTables({
           selected={chosen}
           onChange={setPicked}
           max={max}
+          noun={noun}
         />
       )}
       {gone.length > 0 && (
         <p className="text-sm text-muted-foreground">
-          The source no longer syncs {gone.map(tableName).join(", ")}, so saving removes{" "}
-          {gone.length === 1 ? "it" : "them"} too.
+          The source no longer {custom ? "writes" : "syncs"} {gone.map(tableName).join(", ")}, so
+          saving removes {gone.length === 1 ? "it" : "them"} too.
         </p>
       )}
       {change.error && (
@@ -131,16 +140,16 @@ function ChangeTables({
             change.isPending
           }
         >
-          {change.isPending ? "Saving" : changeLabel(added, removed)}
+          {change.isPending ? "Saving" : changeLabel(added, removed, noun)}
         </Button>
       </DialogFooter>
     </form>
   );
 }
 
-/** What saving does: add 2 tables, remove 1 table. */
-function changeLabel(added: number, removed: number): string {
-  const tables = (n: number) => `${String(n)} table${n === 1 ? "" : "s"}`;
+/** What saving does: add 2 tables, remove 1 topic. */
+function changeLabel(added: number, removed: number, noun: "table" | "topic"): string {
+  const tables = (n: number) => `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
   if (added > 0 && removed > 0) {
     return `Add ${tables(added)}, remove ${tables(removed)}`;
   }

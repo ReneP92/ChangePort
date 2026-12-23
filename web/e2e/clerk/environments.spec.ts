@@ -1,5 +1,5 @@
 import { clerk } from "@clerk/testing/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import {
   clerkClient,
   kubectl,
@@ -25,9 +25,14 @@ test("an operator adds an environment, and its topics are its own", async ({ pag
   test.setTimeout(8 * 60_000);
   const a = fixtures.customers.a;
   let staging = "";
+  // Closed whatever happens, as a page left open keeps polling the console
+  // for the rest of the worker's tests.
+  const contexts: BrowserContext[] = [];
   try {
     // The operator adds staging on customer A's page.
-    const operator = await (await browser.newContext()).newPage();
+    const operatorContext = await browser.newContext();
+    contexts.push(operatorContext);
+    const operator = await operatorContext.newPage();
     await operator.goto("/");
     await clerk.signIn({ page: operator, emailAddress: fixtures.users.staff.email });
     await operator.goto(`/operator/customers/${a.id}`);
@@ -112,6 +117,7 @@ test("an operator adds an environment, and its topics are its own", async ({ pag
     await expect(nav.getByRole("list", { name: "staging", exact: true })).toBeVisible();
     await expect(nav.getByRole("list", { name: "production", exact: true })).toBeHidden();
   } finally {
+    await Promise.all(contexts.map((context) => context.close()));
     // The cluster goes again, to spare the kind cluster's memory.
     if (staging !== "") {
       kubectl(["delete", "customer", staging, "--wait=false"]);
@@ -150,6 +156,9 @@ test("an admin adds, renames, protects and removes environments, and picks the d
   const run = fixtures.run;
   const organization = await clerkAPI.organizations.createOrganization({ name: `E2E ${run} E` });
   const users: string[] = [];
+  // Closed before its users are deleted, as a page left open keeps polling
+  // the console, refused, for the rest of the worker's tests.
+  const contexts: BrowserContext[] = [];
   try {
     const user = async (role: string, membership: "org:admin" | "org:member") => {
       const email = testEmail(run, role);
@@ -217,7 +226,9 @@ test("an admin adds, renames, protects and removes environments, and picks the d
     await expect(row("qa")).toContainText("Default");
     await expect(list.getByRole("listitem").first()).toHaveAccessibleName("qa");
     await expect(row("production")).not.toContainText("Default");
-    const memberPage = await (await browser.newContext()).newPage();
+    const memberContext = await browser.newContext();
+    contexts.push(memberContext);
+    const memberPage = await memberContext.newPage();
     await openEnvironments(memberPage, member);
     await memberPage.goto("/");
     await expect(memberPage).toHaveURL(/\/e\/qa(\/welcome)?$/, { timeout: 20_000 });
@@ -256,6 +267,7 @@ test("an admin adds, renames, protects and removes environments, and picks the d
       "keeps at least one environment",
     );
   } finally {
+    await Promise.all(contexts.map((context) => context.close()));
     // The clusters go again, to spare the kind cluster's memory, protected
     // or not.
     const selector = `changeport.io/clerk-organization=${organization.id}`;

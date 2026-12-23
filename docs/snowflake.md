@@ -1,7 +1,9 @@
 # Snowflake destination
 
 A customer connects their Snowflake account in the console and picks tables
-of one of their Postgres sources ([cdc.md](cdc.md)). Each table then lands in
+of one of their Postgres sources ([cdc.md](cdc.md)), or topics of one of
+their custom sources ([custom-sources.md](custom-sources.md); see
+[Custom sources' topics](#custom-sources-topics)). Each table then lands in
 a Snowflake table of its own, merged by primary key, so that the warehouse
 table holds what the source table holds: every insert, update and delete,
 exactly once. This is the destination half of change data capture; the
@@ -307,9 +309,12 @@ each destination (`api/v1alpha1`), and the destination controller in the
 provisioner readies it for the sink (`internal/controller`):
 
 - **Spec:** an ID, which with the name makes the destination's Snowflake
-  names its own (`CHANGEPORT_<NAME>_<ID>`); the source it reads; the
-  account identifier, database, schema and warehouse, in the forms
-  `internal/snowflake` writes them; the tables, each a table of the source;
+  names its own (`CHANGEPORT_<NAME>_<ID>`); the source it reads, a
+  Postgres source's in `source` or a custom source's in `customSource`,
+  exactly one of the two; the account identifier, database, schema and
+  warehouse, in the forms `internal/snowflake` writes them; the tables,
+  each a table of the source, or a custom source's `topics`; the messages
+  every read skips, `skips`, which an admin chose in the console;
   `deletes`, `Mark` only for now, which keeps deleted rows marked; the pace,
   `intervalSeconds`, from a minute to a day, every 15 minutes by default;
   and `state`, `Running` or `Stopped`, as a source's. The source, the
@@ -320,8 +325,9 @@ provisioner readies it for the sink (`internal/controller`):
 - **Status:** the key's public half; the last checks, each with its
   message; per table, its warehouse table, its state (`Pending`, `Refused`,
   `Creating`, `Loading`, `Merging` or `Stopped`), the rows merged and when
-  the latest change merged committed in Postgres, with why it is refused or
-  stopped; the phase (`Pending`, `Loading`, `Merging`, `Stopped` or
+  the latest change merged committed in Postgres, or was written to a
+  custom source's topic, with why it is refused or stopped, and the message
+  a topic's table stopped at (`stoppedAt`); the phase (`Pending`, `Loading`, `Merging`, `Stopped` or
   `Failed`); and the conditions `Checked` and `Ready`. The controller
   writes `Pending` and `Refused`, and the sink the rest of each table's
   progress, with why it waits or stopped, but never a table the controller
@@ -350,6 +356,54 @@ provisioner readies it for the sink (`internal/controller`):
   policy and the offsets table, which the console's cleanup SQL drops
   (`snowflake.CleanupSQL`); dropping the warehouse tables too is the
   customer's choice, with `DROP TABLE`.
+
+### Custom sources' topics
+
+A destination of a custom source lands each of its topics in a table named
+after the topic, dots and dashes as underscores. The design is in
+[custom-sources.md](custom-sources.md#landing-in-snowflake); in short:
+
+- **Messages:** a key and a value in Avro, in Confluent's wire format, of
+  the topic's own subjects, `<topic>-key` and `<topic>-value`. A value is
+  an upsert of its row, read by the topic's latest value schema, so that a
+  field an older writer lacks takes its default; a tombstone deletes the
+  row its key names, and changes nothing before the topic has a value
+  schema. When a row changed is when its message was written, the Kafka
+  timestamp.
+- **Where reading starts:** a table's first load, and its resync, read each
+  partition from where the topic joined its source, or from its oldest
+  message if that is later. What the customer wrote before the topic
+  joined is not the source's, and never lands.
+- **A message that breaks the rules** (not Avro, no key, a key that is no
+  record of value fields, or another topic's schema) stops the table at
+  it, the changes before it landed, with its partition, offset and what is
+  wrong in the table's status (`stoppedAt`, set for a custom source's
+  topics alone, as only they skip messages). An admin may skip it in the
+  console, which adds it to `spec.skips`, audited; every later read skips
+  it, a resync's included. A resync's copy that comes to such a message
+  waits at it rather than failing, as its next attempt would stop there
+  again (`resync.stoppedAt`), and is skipped alike. The custom source's
+  page lists the destination's stopped tables and waiting copies.
+- **Latest schemas that cannot land,** such as a value schema without the
+  key's fields, are no message's fault: the table stops without a
+  `stoppedAt`, and each catch-up tries again, so that it goes on once the
+  customer registers a value version that can land (`ErrSchemasUnlandable`).
+  A message whose key is of an earlier key version that cannot land is
+  one to skip.
+- **A topic that leaves its source** refuses its table, its rows kept, as
+  a table a Postgres source no longer syncs does, and goes on once it joins
+  again, at new offsets. What was written while it was out is not the
+  source's, and the source's user no longer guarded it (`admin` may write
+  it and add partitions): a table's position starts where its topic joined
+  at the earliest and only moves on, so the sink stops a table whose
+  position is behind where its topic joined, asking for a resync, which
+  lands what was written since it joined again. The sink checks this
+  itself, as the controller may never see the topic out of its source,
+  such as when it is removed from the destination too, or leaves and joins
+  again between two reconciles.
+- **Partitions:** while a destination lands a topic, the console refuses
+  to add partitions to it and the customer's `admin` user may not alter it,
+  as more partitions would move its keys.
 
 ### Changing tables
 
@@ -930,7 +984,11 @@ Against the Snowflake test account (CHA-90), with the tests in
   off; two sinks at once; tables whose changes are gone; changes that
   cannot land; and a warehouse missing and then back. Each ends with the
   warehouse table equal to the source's rows. Debezium's own messages, of
-  a table with a column of every type, land through the engine too.
+  a table with a column of every type, land through the engine too. A
+  custom source's topic of 3 partitions lands only what came after it
+  joined, stops at a message that breaks the rules until it is skipped,
+  and stops at another topic's schema; a resync rebuilds it from the same
+  place, past the skips.
 - **On kind** (`hack/snowflake-sink-test.sh`, in the destinations suite):
   the sink reaches Snowflake over the internet, as on EKS. A destination of a
   source of the demo customer, set up with the setup SQL in a schema of
@@ -956,7 +1014,23 @@ Against the Snowflake test account (CHA-90), with the tests in
   refusal slows the catch-ups without failing them. Once the writer stops, each warehouse table must equal its
   source table row by row, hold no row twice, and mark deleted every row
   deleted while the source streamed and no row Postgres kept.
-- **The destinations suite** (`just e2e destinations`) runs both on a kind
+- **A custom source's topics** (`hack/snowflake-custom-sink-test.sh`, in
+  the destinations suite): the customer writes a topic of 3 partitions
+  before it joins a custom source, then the source's program
+  (`cmd/customwriter`) writes keyed Avro messages through the registry
+  gateway, of two versions of the value schema on the same keys, and
+  deletes. Its table lands only what came after it joined, the older
+  version's rows holding the newer field's default, exactly once from the
+  3 partitions through a sink killed while a batch loads and again while
+  one commits. A message whose key is not Avro, and one of another topic's
+  schema, each stop the table at it until skipped as the console does; a
+  resync stops at neither. The customer's user cannot add partitions to
+  the landed topic, and a topic removed from the source refuses its table,
+  its rows kept. Written meanwhile by the customer's own user and added
+  back, the topic joins again and its table stops, asking for a resync,
+  whose copy waits at a message that breaks the rules until skipped, and
+  then holds only what was written since.
+- **The destinations suite** (`just e2e destinations`) runs all three on a kind
   cluster of its own in CI, for the changes that can change their results
   (`hack/ci-changes.sh`), on pull requests and pushes to main alike, and in
   CI's weekly run of every job, as it uses the test account's capped

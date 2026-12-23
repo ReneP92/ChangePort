@@ -43,9 +43,7 @@ test("the help menu leads to the guide, the docs, support and the shortcuts", as
 
 test("G then a key goes to a page, except while typing", async ({ page }) => {
   await openOverview(page, fixtures.users.adminA);
-  await page.keyboard.press("g");
-  await page.keyboard.press("t");
-  await expect(page).toHaveURL(/\/team$/);
+  await goTo(page, "t", /\/team$/);
   await expect(page.getByRole("heading", { name: "Team", level: 1 })).toBeVisible();
 
   // Typed into a field, the keys are the field's.
@@ -55,13 +53,24 @@ test("G then a key goes to a page, except while typing", async ({ page }) => {
   await expect(page).toHaveURL(/\/team$/);
   await email.blur();
 
-  await page.keyboard.press("g");
-  await page.keyboard.press("o");
-  await expect(page).toHaveURL(/\/e\/production$/);
+  await goTo(page, "o", /\/e\/production$/);
 
   await page.keyboard.press("ControlOrMeta+/");
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });
+
+/**
+ * Presses G, then key, until the page is at url: on a busy machine a press
+ * can take seconds to reach the page, past the 1.5 seconds G waits for its
+ * second key.
+ */
+async function goTo(page: Page, key: string, url: RegExp) {
+  await expect(async () => {
+    await page.keyboard.press("g");
+    await page.keyboard.press(key);
+    await expect(page).toHaveURL(url, { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+}
 
 test("operators get the operator console's shortcuts, and no guide", async ({ page }) => {
   await page.goto("/");
@@ -73,7 +82,5 @@ test("operators get the operator console's shortcuts, and no guide", async ({ pa
   const menu = await openHelp(page);
   await expect(menu.getByRole("menuitem")).toHaveText([/^Keyboard shortcuts/]);
   await page.keyboard.press("Escape");
-  await page.keyboard.press("g");
-  await page.keyboard.press("r");
-  await expect(page).toHaveURL(/\/operator\/trials$/);
+  await goTo(page, "r", /\/operator\/trials$/);
 });

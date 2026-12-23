@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { Topic } from "@/api/client";
+import type { DestinationTableStatus, Topic } from "@/api/client";
 import customSourceExamples from "@/lib/custom-source-examples.json";
 import {
   activitySentence,
   activitySummary,
+  messageStop,
   someTopics,
   sourceEnvironment,
   unpickableTopic,
@@ -103,5 +104,43 @@ describe("activity", () => {
     const waiting = { state: "waiting", bytesPerSecond: 0 } as const;
     expect(activitySummary(waiting, now)).toBeNull();
     expect(activitySentence(waiting, user, now)).toStartWith("Waiting for its first write");
+  });
+});
+
+describe("messageStop", () => {
+  const table = (extra: Partial<DestinationTableStatus>): DestinationTableStatus => ({
+    schema: "",
+    name: "orders",
+    state: "Merging",
+    rowsMerged: 0,
+    resyncable: true,
+    skippable: false,
+    ...extra,
+  });
+  const message = "The message at partition 1, offset 7 has a key that is not Avro.";
+
+  test("is where the table stopped, or where its resync's copy waits", () => {
+    expect(
+      messageStop(table({ state: "Stopped", message, stoppedAt: { partition: 1, offset: 7 } })),
+    ).toEqual({ copy: false, message });
+    expect(
+      messageStop(
+        table({
+          resync: {
+            state: "Copying",
+            automatic: false,
+            message,
+            stoppedAt: { partition: 1, offset: 7 },
+          },
+        }),
+      ),
+    ).toEqual({ copy: true, message });
+  });
+
+  test("is nothing for a stop no skip puts right, or a copy that does not wait", () => {
+    expect(messageStop(table({ state: "Stopped", message }))).toBeUndefined();
+    expect(
+      messageStop(table({ resync: { state: "Copying", automatic: false, message } })),
+    ).toBeUndefined();
   });
 });

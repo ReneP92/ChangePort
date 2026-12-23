@@ -201,6 +201,31 @@ export function kafka(
 }
 
 /**
+ * Writes a custom source's topic as its program would, with its
+ * client.properties (hack/custom-writer.sh), from commands a line each,
+ * and returns what it printed: the partition and offset of each message.
+ */
+export function customWriter(
+  customerID: string,
+  properties: string,
+  topic: string,
+  commands: string,
+): string {
+  const root = path.join(import.meta.dirname, "..", "..", "..");
+  return execFileSync(
+    path.join(root, "hack", "custom-writer.sh"),
+    [customerID, properties, topic],
+    {
+      cwd: root,
+      env: { ...process.env, KUBE_CONTEXT: env("KUBE_CONTEXT") },
+      input: commands,
+      encoding: "utf8",
+      timeout: 180_000,
+    },
+  );
+}
+
+/**
  * Stops the Kafka tools running in the background (kafkaInBackground) whose
  * command line contains text, such as a consumer group's name.
  */

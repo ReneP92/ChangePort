@@ -5,9 +5,12 @@ export function tableKey(table: TableRef): string {
   return JSON.stringify([table.schema, table.name]);
 }
 
-/** A table as people read it: public.orders. */
+/**
+ * A table as people read it: public.orders, or a custom source's topic,
+ * which a destination delivers as a table of no schema, as its name: orders.
+ */
 export function tableName(table: TableRef): string {
-  return `${table.schema}.${table.name}`;
+  return table.schema === "" ? table.name : `${table.schema}.${table.name}`;
 }
 
 /** Why a table cannot be picked, or null. */
