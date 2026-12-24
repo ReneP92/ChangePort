@@ -73,7 +73,7 @@ SOURCE
 kubectl -n "$namespace" wait --for=condition=Ready "customsource/$source" --timeout=3m >/dev/null ||
   die "source $source is not ready: $(kubectl -n "$namespace" get customsource "$source" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')"
 kubectl -n "$namespace" rollout status deploy/changeport-registry --timeout=5m >/dev/null
-kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+wait_registry_gateway_rolled "$customer"
 prepare_registry_client "$customer" "$work"
 password=$(kubectl -n "$namespace" get secret "source-$source" -o jsonpath='{.data.password}' | base64 -d)
 [[ -n $password ]] || die "source $source's user has no password"

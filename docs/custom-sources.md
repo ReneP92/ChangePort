@@ -362,15 +362,19 @@ rolls every customer's brokers once.
   spike (CHA-105) found that a roll drops connections today: of 438
   registrations sent every 0.2 seconds while the one replica rolled, 2 got
   no answer, as the gateway stops accepting connections the moment it is
-  asked to stop, while the load balancer still sends it new ones. So the
-  gateway keeps serving for a few seconds after SIGTERM, failing its
-  readiness first, and runs two replicas with a disruption budget, so that
-  registrations keep answering through a roll. Postgres sources roll it
-  today too, as its sources argument changes. On kind, a source's program
-  registering its key and value every 0.2 seconds got an answer to every
-  registration, 145 and 190 in two runs, while a new source rolled the
-  gateway and a `kubectl rollout restart` rolled it again; without the
-  delay after SIGTERM, 2 of 120 got none (`hack/custom-source-test.sh`).
+  asked to stop, while the load balancer still sends it new ones. So it
+  runs two replicas with a disruption budget, and a stopping one keeps
+  serving. Postgres sources roll it today too, as its sources argument
+  changes.
+
+  That alone still lost 1 of 124 registrations in CI, and repeating
+  `hack/custom-source-test.sh`'s rolls on kind under load showed three ways
+  to lose one: a stopping replica that failed its readiness at once had its
+  node drop connections, one that never failed it was sent connections once
+  it had closed, and replicas replaced faster than the load balancer checks
+  their nodes left it none. [cdc.md](cdc.md) has the times that close all
+  three. With them, none of 455,243 registrations failed over 126 rolls on
+  kind, most of them close together, with every CPU busy.
 - **Its messages** name the source and the topic, in the console's plain
   words, as today's do.
 

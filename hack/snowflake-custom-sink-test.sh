@@ -231,7 +231,7 @@ done
   die "source $source_name's joined topics are \"$(source_field '.status.topics[*].name')\": $(source_field '.status.conditions[?(@.type=="Ready")].message')"
 joined=$(source_field ".status.topics[?(@.name==\"$orders\")].joinedAt[*].offset")
 [[ $(tr ' ' '+' <<<"$joined" | bc) == 30 ]] || die "topic $orders joined at offsets $joined, want the customer's 30 messages behind"
-kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+wait_registry_gateway_rolled "$customer"
 prepare_registry_client "$customer" "$work"
 source_password=$(kubectl -n "$namespace" get secret "source-$source_name" -o jsonpath='{.data.password}' | base64 -d)
 [[ -n $source_password ]] || die "source $source_name's user has no password"

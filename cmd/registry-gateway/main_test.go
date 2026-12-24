@@ -1,10 +1,22 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ReneP92/changeport/internal/registrygateway"
 )
@@ -29,64 +41,130 @@ func TestParseCustomSource(t *testing.T) {
 	}
 }
 
-// Once asked to stop, the gateway says it is not ready, so that the load
-// balancer stops sending it connections, while it still serves them.
-func TestHealthAfterStopping(t *testing.T) {
-	stopping := make(chan struct{})
-	handler := healthHandler(stopping)
-	for _, c := range []struct {
-		path    string
-		stopped bool
-		status  int
-	}{
-		{"/healthz", false, http.StatusOK},
-		{"/readyz", false, http.StatusOK},
-		{"/other", false, http.StatusNotFound},
-		{"/healthz", true, http.StatusOK},
-		{"/readyz", true, http.StatusServiceUnavailable},
-	} {
-		if c.stopped {
+// Once asked to stop, the gateway serves for a while, as the load balancer
+// still sends it connections, and closes each after its answer, so that
+// clients open their next one where the load balancer sends it. It stays
+// ready at first, without which Kubernetes would drop them, and serves on
+// once it is not, until Kubernetes sends it none.
+func TestServesWhileStopping(t *testing.T) {
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	defer upstream.Close()
+	dir := t.TempDir()
+	certFile, keyFile := writeCertificate(t, dir)
+	listen, health := freeAddress(t), freeAddress(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- run(ctx, []string{
+			"-listen=" + listen, "-health-listen=" + health, "-upstream=" + upstream.URL, "-shutdown-delay=5s",
+			"-cert-file=" + certFile, "-key-file=" + keyFile, "-password-file=" + filepath.Join(dir, "password"),
+		}, slog.New(slog.DiscardHandler))
+	}()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	reused := false
+	trace := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+		GotConn: func(connection httptrace.GotConnInfo) { reused = connection.Reused },
+	})
+	get := func(url string) (status int, closes bool, err error) {
+		request, err := http.NewRequestWithContext(trace, http.MethodGet, url, http.NoBody)
+		if err != nil {
+			return 0, false, err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return 0, false, err
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		return response.StatusCode, response.Close, errors.Join(err, response.Body.Close())
+	}
+	for _, url := range []string{"https://" + listen, "http://" + health + "/readyz"} {
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			_, closes, err := get(url)
+			if err == nil {
+				if closes {
+					t.Errorf("%s closes connections before the gateway stops", url)
+				}
+				break
+			}
 			select {
-			case <-stopping:
+			case err := <-stopped:
+				t.Fatalf("the gateway does not start: %v", err)
 			default:
-				close(stopping)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s does not answer: %v", url, err)
 			}
 		}
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, c.path, http.NoBody))
-		if recorder.Code != c.status {
-			t.Errorf("GET %s, stopping %t = %d, want %d", c.path, c.stopped, recorder.Code, c.status)
+	}
+
+	stop()
+	for {
+		_, closes, err := get("https://" + listen)
+		if err != nil {
+			t.Fatalf("a request while the gateway stops: %v", err)
 		}
+		if !reused {
+			t.Fatal("the gateway closes an idle connection as it starts to stop, with any request on its way there")
+		}
+		if closes {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if status, _, err := get("http://" + health + "/readyz"); err != nil || status != http.StatusOK {
+		t.Errorf("GET /readyz as the gateway starts to stop = %d, %v; want 200", status, err)
+	}
+	for status := http.StatusOK; status != http.StatusServiceUnavailable; time.Sleep(10 * time.Millisecond) {
+		var err error
+		if status, _, err = get("http://" + health + "/readyz"); err != nil {
+			t.Fatalf("the gateway stops without failing its readiness first: %v", err)
+		}
+	}
+	if _, _, err := get("https://" + listen); err != nil {
+		t.Errorf("a request once the gateway is not ready: %v", err)
+	}
+	if status, _, err := get("http://" + health + "/healthz"); err != nil || status != http.StatusOK {
+		t.Errorf("GET /healthz while the gateway stops = %d, %v; want 200", status, err)
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Errorf("run() = %v once stopped", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the gateway does not stop")
 	}
 }
 
-// Once stopping, the gateway answers with Connection: close, so that clients
-// open their next connection where the load balancer sends it, not on one
-// the gateway is about to close.
-func TestStopServingClosesConnections(t *testing.T) {
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	server.Start()
+// writeCertificate writes a self-signed certificate and its key into dir.
+func writeCertificate(t *testing.T, dir string) (certFile, keyFile string) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()
-	stopping := make(chan struct{})
-	closes := func() bool {
-		t.Helper()
-		response, err := server.Client().Get(server.URL)
-		if err != nil {
+	certificate := server.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile = filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	for file, block := range map[string]*pem.Block{
+		certFile: {Type: "CERTIFICATE", Bytes: certificate.Certificate[0]},
+		keyFile:  {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(block), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_ = response.Body.Close()
-		return response.Close
 	}
-	if closes() {
-		t.Fatal("the server closes connections before stopping")
+	return certFile, keyFile
+}
+
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	stopServing(stopping, server.Config)
-	if !closes() {
-		t.Error("the server keeps connections open once stopping")
-	}
-	select {
-	case <-stopping:
-	default:
-		t.Error("stopping is not closed")
-	}
+	defer func() { _ = listener.Close() }()
+	return listener.Addr().String()
 }

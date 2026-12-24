@@ -915,8 +915,7 @@ spec:
 # sources' programs with their sources' (docs/custom-sources.md). It refuses
 # changes to the sources' schemas. A new custom source rolls it, as its pod
 # mounts the source's Secret: two replicas, rolled a new one at a time, keep
-# registrations answered, while a stopping one stays not ready but serving
-# for a while.
+# registrations answered, while a stopping one serves for 20 seconds more.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -929,6 +928,9 @@ metadata:
     changeport.io/tenant: "acme"
 spec:
   replicas: 2
+  # A load balancer sends connections to a new pod's node only once it has
+  # checked it, every few seconds: the pods on other nodes stay until then.
+  minReadySeconds: 10
   strategy:
     rollingUpdate:
       maxUnavailable: 0
@@ -943,6 +945,8 @@ spec:
         changeport.io/tenant: "acme"
     spec:
       automountServiceAccountToken: false
+      # 20 seconds of serving on, and up to 10 for the last answers.
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -979,8 +983,8 @@ spec:
             httpGet:
               path: /readyz
               port: health
-            # Out within 4 seconds of stopping, well inside its 10 seconds of
-            # serving, while one slow answer keeps it in.
+            # Out within 4 seconds of failing it, well inside the 10 it then
+            # serves on, while one slow answer keeps it in.
             periodSeconds: 2
             failureThreshold: 2
           livenessProbe:

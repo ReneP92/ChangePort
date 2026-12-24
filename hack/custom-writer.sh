@@ -27,6 +27,7 @@ kafka_client_container "$customer" "$work"
 prepare_registry_client "$customer" "$work" >&2
 # A source's user reaches the registry gateway a little after its password
 # is made, and its customer's first source brings up the registry itself.
+wait_registry_gateway_rolled "$customer"
 wait_registry_sign_in "$user" "$password"
 docker run -i "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint /config/customwriter "$KAFKA_IMAGE" \
   -bootstrap "$bootstrap" -ca /config/ca.crt -user "$user" -password "$password" \

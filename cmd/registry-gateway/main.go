@@ -43,7 +43,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	certFile := fs.String("cert-file", "/etc/changeport/tls/tls.crt", "the TLS certificate")
 	keyFile := fs.String("key-file", "/etc/changeport/tls/tls.key", "the TLS certificate's key")
 	sources := fs.String("sources", "", "comma-separated names of the customer's Postgres sources, whose schemas customers may not change")
-	shutdownDelay := fs.Duration("shutdown-delay", 10*time.Second, "how long to keep serving, not ready, once asked to stop, while the load balancer stops sending connections")
+	shutdownDelay := fs.Duration("shutdown-delay", 10*time.Second, "how long to keep serving once asked to stop: first ready, while the load balancer leaves the node, then as long again not ready, while the node leaves the gateway")
 	var customSources []registrygateway.CustomSource
 	fs.Func("custom-source", "a custom source, as name:user:password-file:topic,topic (repeated)", func(value string) error {
 		source, err := parseCustomSource(value)
@@ -72,7 +72,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	}
 	server := &http.Server{
 		Addr:              *listen,
-		Handler:           gateway,
+		Handler:           closingOnceDone(ctx, gateway),
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.Get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -80,10 +80,10 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
-	stopping := make(chan struct{})
+	unready := make(chan struct{})
 	health := &http.Server{
 		Addr:              *healthListen,
-		Handler:           healthHandler(stopping),
+		Handler:           healthHandler(unready),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	errs := make(chan error, 2)
@@ -101,13 +101,20 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	}
 	// A roll, as a new custom source's user brings, stops each pod while the
 	// load balancer may still send it connections: it keeps serving them for
-	// a while, not ready, before it stops.
-	stopServing(stopping, server)
-	logger.Info("stopping", "after", shutdownDelay.String())
+	// a while before it stops, closing each after its answer, so that clients
+	// open their next one where the load balancer sends it.
+	//
+	// Kubernetes sends a stopping pod connections only while its node has no
+	// other, and only while it is ready. So it stays ready until the load
+	// balancer has left the node, whose connections would be dropped
+	// otherwise, and is not ready well before it stops, or it would be sent
+	// those of the next pod to stop there.
+	logger.Info("stopping", "unready after", shutdownDelay.String(), "after", (2 * *shutdownDelay).String())
+	time.AfterFunc(*shutdownDelay, func() { close(unready) })
 	select {
 	case err := <-errs:
 		return err
-	case <-time.After(*shutdownDelay):
+	case <-time.After(2 * *shutdownDelay):
 	}
 	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -115,35 +122,32 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	return err
 }
 
-// stopServing closes stopping, which fails the readiness, and has the
-// servers close each connection after its answer, so that clients open
-// their next one where the load balancer sends it.
-func stopServing(stopping chan struct{}, servers ...*http.Server) {
-	close(stopping)
-	for _, server := range servers {
-		server.SetKeepAlivesEnabled(false)
-	}
+// closingOnceDone has next's answers close their connections once ctx is done.
+// The server's SetKeepAlivesEnabled would also close idle connections at
+// once, along with any request a client is sending on one.
+func closingOnceDone(ctx context.Context, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx.Err() != nil {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // healthHandler serves /healthz, the gateway's liveness, and /readyz, which
-// fails once stopping is closed.
-func healthHandler(stopping <-chan struct{}) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/healthz":
-		case "/readyz":
-			select {
-			case <-stopping:
-				http.Error(w, "stopping", http.StatusServiceUnavailable)
-				return
-			default:
-			}
+// fails once unready is closed.
+func healthHandler(unready <-chan struct{}) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-unready:
+			http.Error(w, "stopping", http.StatusServiceUnavailable)
 		default:
-			http.NotFound(w, r)
-			return
+			_, _ = w.Write([]byte("ok\n"))
 		}
-		_, _ = w.Write([]byte("ok\n"))
 	})
+	return mux
 }
 
 // parseCustomSource parses a custom source from name:user:password-file:topics,
