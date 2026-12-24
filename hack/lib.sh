@@ -785,17 +785,33 @@ prepare_registry_client() {
   die "the registry gateway at $address does not answer: $status"
 }
 
+# Waits until a customer's registry gateway has rolled and its old pods,
+# which serve for a while once asked to stop, are gone.
+# Usage: wait_registry_gateway_rolled <customer>
+wait_registry_gateway_rolled() {
+  local stopping
+  kubectl -n "customer-$1" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+  for _ in $(seq 60); do
+    stopping=$(kubectl -n "customer-$1" get pods -l app.kubernetes.io/name=changeport-registry-gateway -o jsonpath='{.items[*].metadata.deletionTimestamp}')
+    [[ -z $stopping ]] && return
+    sleep 1
+  done
+  die "the registry gateway's old pods are still there a minute after it rolled"
+}
+
 # Waits until a user signs in to the registry gateway of
 # prepare_registry_client, for up to three minutes: the gateway's pods may
 # start before Strimzi writes a new user's Secret, which the kubelet then
-# mounts within its sync period.
+# mounts within its sync period. Each pod learns of the user on its own, so
+# ten connections in a row have to sign in.
 # Usage: wait_registry_sign_in <user> <password>
 wait_registry_sign_in() {
-  local status=""
+  local status="" requests=()
+  for _ in $(seq 10); do requests+=(-o /dev/null "https://$REGISTRY_HOST/subjects"); done
   for _ in $(seq 36); do
     status=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" --entrypoint curl "$KAFKA_IMAGE" -s -m 10 --cacert /config/ca.crt \
-      -u "$1:$2" -o /dev/null -w '%{http_code}' "https://$REGISTRY_HOST/subjects" || true)
-    [[ $status == 200 ]] && return
+      --http1.1 -H 'Connection: close' -u "$1:$2" -w '%{http_code} ' "${requests[@]}" || true)
+    [[ $status == "$(printf '200 %.0s' {1..10})" ]] && return
     sleep 5
   done
   die "user $1 cannot sign in to the registry gateway after 3 minutes: $status"

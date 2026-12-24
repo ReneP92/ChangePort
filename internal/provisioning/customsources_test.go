@@ -94,8 +94,8 @@ func TestRenderRegistryGatewayKnowsCustomSources(t *testing.T) {
 
 // A new custom source rolls the gateway, as its pod mounts the source's
 // Secret: registrations keep an answer through the roll from the other
-// replica, while the stopping one, no longer ready, still serves what the
-// load balancer sends it.
+// replica, while the stopping one still serves what the load balancer sends
+// it.
 func TestRenderRegistryGatewayRollsWithoutDroppingRegistrations(t *testing.T) {
 	spec := acme
 	spec.CustomSources = customSources
@@ -106,13 +106,22 @@ func TestRenderRegistryGatewayRollsWithoutDroppingRegistrations(t *testing.T) {
 	if replicas != 2 || unavailable != float64(0) {
 		t.Errorf("replicas = %v, maxUnavailable = %v; want 2 rolled one new pod at a time", replicas, unavailable)
 	}
+	// Without it, the last pod on one node goes before the load balancer has
+	// found the new pods' node, which leaves it no node at all.
+	if ready, _, _ := unstructured.NestedFloat64(deployment.Object, "spec", "minReadySeconds"); ready < 10 {
+		t.Errorf("an old pod goes %v seconds after a new one is ready, want 10 or more", ready)
+	}
 	containers, _, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "containers")
 	if path, _, _ := unstructured.NestedString(containers[0].(map[string]any), "readinessProbe", "httpGet", "path"); path != "/readyz" {
-		t.Errorf("readiness path = %q, want /readyz, which fails once the gateway stops", path)
+		t.Errorf("readiness path = %q, want /readyz, which fails before the gateway stops", path)
 	}
 	// One slow answer, as from a busy node, does not take a pod out.
 	if failures, _, _ := unstructured.NestedFloat64(containers[0].(map[string]any), "readinessProbe", "failureThreshold"); failures < 2 {
 		t.Errorf("readiness fails after %v failed probes, want 2 or more", failures)
+	}
+	// Twice the shutdown delay, and as long for the last answers.
+	if grace, _, _ := unstructured.NestedFloat64(deployment.Object, "spec", "template", "spec", "terminationGracePeriodSeconds"); grace <= 30 {
+		t.Errorf("the gateway is killed %v seconds after it is asked to stop, want more than 30", grace)
 	}
 	// The replicas run on different nodes where they can, so that losing a
 	// node leaves one.

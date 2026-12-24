@@ -445,13 +445,19 @@ transaction open there, as `kafka-transactions.sh find-hanging` does.
     - Nobody registers a new version of a custom source topic's key
       ([custom-sources.md](custom-sources.md#the-registry)): 409.
   - It runs two replicas, rolled a new one at a time, with a disruption
-    budget of one, on different nodes where the cluster has them. Asked to
-    stop, it fails its readiness (`/readyz`, out after two failed probes 2
-    seconds apart) and keeps serving for 10 seconds while the load balancer
-    stops sending it connections, closing each connection after its
-    answer, so that a roll, which every new source brings, drops no
-    registration. Only kind has shown 10 seconds is enough; an NLB's
-    deregistration on EKS may need longer.
+    budget of one, on different nodes where the cluster has them, so that
+    a roll, which every new source brings, drops no registration:
+    - An old replica goes 10 seconds after a new one is ready
+      (`minReadySeconds`), so that the load balancer has found the new
+      one's node before it loses the old one's.
+    - Asked to stop, it serves for 20 seconds more, closing each connection
+      after its answer. A node whose last replica stops still sends
+      connections to those stopping there that are ready, and drops them
+      when none is. So it stays ready for the first 10 seconds, while the
+      load balancer leaves the node, and fails its readiness (`/readyz`) for
+      the last 10, so that the node has left it by the time it is gone.
+    - Only kind has shown these times are enough; an NLB on EKS may need
+      longer to register and to deregister a replica.
   - It passes on no `X-Registry-*` header, with which Apicurio would file a
     subject in a group of the client's choosing, outside the rules.
   - It hides the platform's own subjects (`changeport.*`). It asks the

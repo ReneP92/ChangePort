@@ -112,7 +112,8 @@ start_producer() {
 producer_failed() { docker logs "$1" 2>&1 | grep -E "SaslAuthenticationException|Authentication failed" >/dev/null; }
 # Starts registering a source's key and value schemas of payments through
 # the gateway in the background, five times a second, as a source's program
-# that starts often would, printing each answer's status.
+# that starts often would, printing each answer's status and when it was
+# asked for, and why there was none.
 start_registering() {
   local args=() arg
   for arg in "${KAFKA_CLIENT[@]}"; do [[ $arg == --rm ]] || args+=("$arg"); done
@@ -121,7 +122,7 @@ start_registering() {
       while :; do
         for part in key value; do
           curl -s -m 10 --cacert /config/ca.crt -u "$AUTH" -H "Content-Type: application/vnd.schemaregistry.v1+json" \
-            -o /dev/null -w "%{http_code}\n" -X POST --data-binary "@/config/payments-$part.json" "$URL-$part/versions"
+            -o /dev/null -w "%{http_code} at $(date -u +%T), in %{time_total}s %{errormsg}\n" -X POST --data-binary "@/config/payments-$part.json" "$URL-$part/versions"
         done
         sleep 0.2
       done' >/dev/null
@@ -175,7 +176,7 @@ spec: {id: $(random_string a-z0-9 6), topics: [$orders]}
 SOURCE
 wait_reason "$pos" Ready
 kubectl -n "$namespace" rollout status deploy/changeport-registry --timeout=5m >/dev/null
-kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+wait_registry_gateway_rolled "$customer"
 if [[ $postgres_sources == 0 ]]; then
   if kubectl -n "$namespace" get kafkaconnect changeport-connect >/dev/null 2>&1; then
     die "Kafka Connect runs for custom sources alone"
@@ -411,24 +412,18 @@ spec: {id: $(random_string a-z0-9 6), topics: [$other]}
 SOURCE
 wait_reason "$late" Ready
 added=$(date +%s)
-kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
-# The gateway's pods may start before Strimzi writes the source's Secret,
-# which the kubelet then mounts within its sync period.
-until [[ $(gateway_as "source-$late" "$(source_password "$late")" /subjects) == *" 200" ]]; do
-  (($(date +%s) < added + 180)) || die "source $late's user cannot sign in to the gateway 3 minutes after the source was ready"
-  sleep 5
-done
+wait_registry_gateway_rolled "$customer"
+wait_registry_sign_in "source-$late" "$(source_password "$late")"
 log "Source $late's user signed in to the gateway $(($(date +%s) - added)) seconds after the source was ready"
 [[ $(gateway_as "source-$late" "$(source_password "$late")" "/subjects/$other-key/versions" -X POST -d "$(schema "$key2")") == *" 200" ]] ||
   die "source $late could not register a key of $other, whose old key was deleted"
 kubectl -n "$namespace" rollout restart deploy/changeport-registry-gateway >/dev/null
-kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
-sleep 5
+wait_registry_gateway_rolled "$customer"
 statuses=$(docker logs "$shop-registering" 2>&1)
 docker rm -f "$shop-registering" >/dev/null
-registered=$(grep -c '^200$' <<<"$statuses" || true)
-failures=$(grep -v '^200$' <<<"$statuses" | sort | uniq -c | tr '\n' ' ' || true)
-[[ -z $failures ]] || die "registrations failed while the gateway rolled, of $(wc -l <<<"$statuses" | tr -d ' '): $failures"
+registered=$(grep -c '^200 ' <<<"$statuses" || true)
+failures=$(grep -v '^200 ' <<<"$statuses" || true)
+[[ -z $failures ]] || die "$(wc -l <<<"$failures" | tr -d ' ') of $(wc -l <<<"$statuses" | tr -d ' ') registrations failed while the gateway rolled:"$'\n'"$failures"
 ((registered >= 100)) || die "only $registered registrations went through while the gateway rolled"
 log "$registered registrations went through while the gateway rolled twice"
 kubectl -n "$namespace" delete customsource "$late" --timeout=3m >/dev/null

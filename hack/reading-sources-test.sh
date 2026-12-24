@@ -92,7 +92,7 @@ SOURCE
 wait_source_streaming "$namespace" "$postgres_source"
 kubectl -n "$namespace" wait --for=condition=Ready "customsource/$custom_source" --timeout=3m >/dev/null ||
   die "source $custom_source is not ready: $(kubectl -n "$namespace" get customsource "$custom_source" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')"
-kubectl -n "$namespace" rollout status deploy/changeport-registry-gateway --timeout=5m >/dev/null
+wait_registry_gateway_rolled "$customer"
 prepare_registry_client "$customer" "$work"
 
 log "Changing a row of $table, and writing an order as $custom_source"
