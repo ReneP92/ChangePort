@@ -1,0 +1,84 @@
+// Package delivery decides whether a destination's table has every change of
+// its source, from the sink's schedule, the agent's lag and the source's
+// slot (docs/snowflake.md).
+package delivery
+
+import "time"
+
+// State is whether a table has every change of its source.
+type State string
+
+const (
+	// Late is a table overdue: it has not caught up for longer than its
+	// destination's pace and the customer's threshold, and is not known to
+	// have nothing waiting.
+	Late State = "Late"
+	// Starting is a table that has not caught up once yet.
+	Starting State = "Starting"
+	// SourceBehind is a table whose source has not read all of its
+	// database, so that changes may be missing that nothing counts.
+	SourceBehind State = "SourceBehind"
+	// Unknown is a table whose lag or source was not measured lately.
+	Unknown State = "Unknown"
+	// Waiting is a table with changes in Kafka for its next catch-up.
+	Waiting State = "Waiting"
+	// UpToDate is a table with everything.
+	UpToDate State = "UpToDate"
+)
+
+// Fresh is how old a measurement may be to be believed.
+const Fresh = 45 * time.Second
+
+// Lag is what waits in Kafka for a table, and when that was measured.
+type Lag struct {
+	Messages   int64
+	MeasuredAt time.Time
+}
+
+// Source is a Postgres source's slot, as last read; both are zero when it
+// never was.
+type Source struct{ CheckedAt, BehindSince time.Time }
+
+// Table is what is known of a destination's table.
+type Table struct {
+	Now             time.Time
+	Pace, Threshold time.Duration
+	// CaughtUpAt is when the table last caught up, and LandingSince when the
+	// sink began landing it; zero when unknown.
+	CaughtUpAt, LandingSince time.Time
+	// Lag is nil when not measured.
+	Lag *Lag
+	// Source is nil for a custom source, whose programs write to Kafka
+	// themselves.
+	Source *Source
+}
+
+// Judge decides a table's state: the first of Late, Starting, SourceBehind,
+// Unknown and Waiting that holds, or else UpToDate. The alert
+// SnowflakeTableBehind follows the same rule for Late
+// (deploy/base/alerting/rules/snowflake-destinations.yaml).
+func Judge(t Table) State {
+	measured := t.Lag != nil && t.fresh(t.Lag.MeasuredAt)
+	since := t.CaughtUpAt
+	if since.IsZero() {
+		since = t.LandingSince
+	}
+	nothingWaits := measured && t.Lag.Messages == 0
+	overdue := !since.IsZero() && t.Now.Sub(since) > t.Pace+t.Threshold
+	switch {
+	case overdue && !nothingWaits:
+		return Late
+	case t.CaughtUpAt.IsZero():
+		return Starting
+	case t.Source != nil && !t.Source.BehindSince.IsZero():
+		return SourceBehind
+	case !measured, t.Source != nil && !t.fresh(t.Source.CheckedAt):
+		return Unknown
+	case t.Lag.Messages > 0:
+		return Waiting
+	default:
+		return UpToDate
+	}
+}
+
+func (t Table) fresh(measuredAt time.Time) bool { return t.Now.Sub(measuredAt) <= Fresh }
