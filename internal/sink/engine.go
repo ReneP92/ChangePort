@@ -249,7 +249,7 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		timer.Stop()
 		d, interval := latest()
 		name = d.Name
-		e.Metrics.keep(d.Name, d.Tables)
+		e.Metrics.keep(d)
 		e.Metrics.pace(d.Name, interval)
 		if db == nil || !sameAccount(account, d.Account) {
 			if db != nil {
@@ -270,6 +270,7 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		}
 		if full {
 			next = started.Add(interval)
+			e.Metrics.due(d.Name, next)
 		}
 	}
 }
@@ -1146,7 +1147,7 @@ func (r *tableRun) recordMerge(ctx context.Context, merged int64, committedAt ti
 
 // copyPosition commits a table's position in each partition to the
 // destination's consumer group, as a copy for the lag and the alerts; a
-// failure only delays it. A resync's copy's position is no table's.
+// failure only delays it until the next catch-up. A resync's copy's position is no table's.
 func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destination, topic string, next []int64, copy bool) {
 	if copy {
 		return
@@ -1155,12 +1156,33 @@ func (e *Engine) copyPosition(ctx context.Context, admin *kadm.Client, d Destina
 	for p, at := range next {
 		offsets.Add(kadm.Offset{Topic: topic, Partition: int32(p), At: at, LeaderEpoch: -1})
 	}
-	responses, err := admin.CommitOffsets(ctx, Group(d.Name), offsets)
-	if err == nil {
-		err = responses.Error()
-	}
+	err := commitPosition(ctx, func(ctx context.Context) error {
+		responses, err := admin.CommitOffsets(ctx, Group(d.Name), offsets)
+		if err != nil {
+			return err
+		}
+		return responses.Error()
+	}, time.Second)
 	if err != nil {
 		e.logger().Info("could not copy a table's position to its consumer group", "destination", d.Name, "topic", topic, "error", err.Error())
+	}
+}
+
+// commitPosition tries a commit up to three times, wait apart: until the
+// next one, up to a day later, the console would show what the table has
+// caught up with as waiting.
+func commitPosition(ctx context.Context, commit func(context.Context) error, wait time.Duration) error {
+	const tries = 3
+	for try := 1; ; try++ {
+		err := commit(ctx)
+		if err == nil || try == tries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
 	}
 }
 

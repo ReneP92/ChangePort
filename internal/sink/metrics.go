@@ -24,8 +24,10 @@ type Metrics struct {
 	failures      *prometheus.CounterVec
 	failingSince  *prometheus.GaugeVec
 	landingSince  *prometheus.GaugeVec
-	// interval is each destination's pace.
-	interval *prometheus.GaugeVec
+	tableTopic    *prometheus.GaugeVec
+	// interval is each destination's pace, and nextCatchUp when its tables
+	// next catch up.
+	interval, nextCatchUp *prometheus.GaugeVec
 
 	mu sync.Mutex
 	// tables are the tables with series, by destination.
@@ -88,11 +90,19 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 			Name: "changeport_sink_interval_seconds",
 			Help: "How often the destination's tables catch up, its pace.",
 		}, []string{"destination"}),
+		tableTopic: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "changeport_sink_table_topic",
+			Help: "1 for each table the destination lands, with the topic its changes come from.",
+		}, []string{"destination", "table", "topic"}),
+		nextCatchUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "changeport_sink_next_catch_up_timestamp_seconds",
+			Help: "When the destination's tables next catch up, as set after the last time; in the past while they do.",
+		}, []string{"destination"}),
 		tables:  map[string]map[string]bool{},
 		failing: map[[2]string]bool{},
 	}
 	registry.MustRegister(m.merged, m.batches, m.bytes, m.batchDuration, m.latestChange, m.caughtUp, m.stopped, m.failures,
-		m.failingSince, m.landingSince, m.interval)
+		m.failingSince, m.landingSince, m.tableTopic, m.interval, m.nextCatchUp)
 	return m
 }
 
@@ -168,6 +178,14 @@ func (m *Metrics) pace(destination string, interval time.Duration) {
 	m.interval.WithLabelValues(destination).Set(interval.Seconds())
 }
 
+// due records when a destination's tables next catch up.
+func (m *Metrics) due(destination string, next time.Time) {
+	if m == nil {
+		return
+	}
+	m.nextCatchUp.WithLabelValues(destination).Set(float64(next.Unix()))
+}
+
 func (m *Metrics) track(destination, table string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -180,19 +198,25 @@ func (m *Metrics) track(destination, table string) {
 // keep drops the series of a destination's tables it no longer lands, as
 // those refused that only resync, and gives those it lands a stopped series
 // from the start, as their status has them, which tells the alerts which
-// tables the destination lands, and when it began landing them.
-func (m *Metrics) keep(destination string, tables []DestinationTable) {
+// tables the destination lands, from which topics, and when it began
+// landing them.
+func (m *Metrics) keep(d Destination) {
 	if m == nil {
 		return
 	}
+	destination := d.Name
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.tables[destination] == nil {
 		m.tables[destination] = map[string]bool{}
 	}
-	for _, t := range tables {
+	for _, t := range d.Tables {
+		if t.CopyOnly {
+			continue
+		}
 		table := t.Table.String()
-		if t.CopyOnly || m.tables[destination][table] {
+		m.tableTopic.WithLabelValues(destination, table, d.topic(t)).Set(1)
+		if m.tables[destination][table] {
 			continue
 		}
 		// As its status says, until a catch-up says otherwise.
@@ -205,7 +229,7 @@ func (m *Metrics) keep(destination string, tables []DestinationTable) {
 		m.tables[destination][table] = true
 	}
 	for table := range m.tables[destination] {
-		if !slices.ContainsFunc(tables, func(t DestinationTable) bool { return t.Table.String() == table && !t.CopyOnly }) {
+		if !slices.ContainsFunc(d.Tables, func(t DestinationTable) bool { return t.Table.String() == table && !t.CopyOnly }) {
 			m.delete(prometheus.Labels{"destination": destination, "table": table})
 			delete(m.tables[destination], table)
 		}
@@ -216,7 +240,7 @@ func (m *Metrics) delete(labels prometheus.Labels) {
 	for _, vec := range []*prometheus.MetricVec{
 		m.merged.MetricVec, m.batches.MetricVec, m.bytes.MetricVec, m.batchDuration.MetricVec,
 		m.latestChange.MetricVec, m.caughtUp.MetricVec, m.stopped.MetricVec, m.failures.MetricVec,
-		m.failingSince.MetricVec, m.landingSince.MetricVec,
+		m.failingSince.MetricVec, m.landingSince.MetricVec, m.tableTopic.MetricVec,
 	} {
 		vec.DeletePartialMatch(labels)
 	}
@@ -236,5 +260,6 @@ func (m *Metrics) forget(destination string) {
 	defer m.mu.Unlock()
 	m.delete(prometheus.Labels{"destination": destination})
 	m.interval.DeleteLabelValues(destination)
+	m.nextCatchUp.DeleteLabelValues(destination)
 	delete(m.tables, destination)
 }

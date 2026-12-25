@@ -513,3 +513,33 @@ func TestATableWhoseTopicEndsInMarkersKeepsUp(t *testing.T) {
 		t.Errorf("%+v", last)
 	}
 }
+
+// A table's position is copied to Kafka for its lag, which would be off
+// until the next catch-up, up to a day, without another try.
+func TestCommitPositionTriesAgain(t *testing.T) {
+	refused := errors.New("not the coordinator")
+	commits := func(failures int) (func(context.Context) error, *int) {
+		calls := 0
+		return func(context.Context) error {
+			calls++
+			if calls <= failures {
+				return refused
+			}
+			return nil
+		}, &calls
+	}
+	commit, calls := commits(2)
+	if err := commitPosition(t.Context(), commit, time.Millisecond); err != nil || *calls != 3 {
+		t.Errorf("a commit refused twice: %v after %d tries, want none after 3", err, *calls)
+	}
+	commit, calls = commits(10)
+	if err := commitPosition(t.Context(), commit, time.Millisecond); !errors.Is(err, refused) || *calls != 3 {
+		t.Errorf("a commit always refused: %v after %d tries, want its error after 3", err, *calls)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	commit, calls = commits(10)
+	if err := commitPosition(ctx, commit, time.Hour); err == nil || *calls != 1 {
+		t.Errorf("a commit refused as the sink stops: %v after %d tries, want an error after 1", err, *calls)
+	}
+}
