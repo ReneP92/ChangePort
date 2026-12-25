@@ -29,6 +29,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/delivery"
 	"github.com/ReneP92/changeport/internal/events"
 	"github.com/ReneP92/changeport/internal/provisioning"
 )
@@ -709,6 +710,7 @@ func (r *PostgresSourceReconciler) readSlot(ctx context.Context, source *v1alpha
 		status.Slot = nil
 		return
 	}
+	previous := status.Slot
 	status.Slot = &v1alpha1.SlotStatus{
 		Name: names.Slot, Active: state.Active, RetainedWALBytes: state.RetainedBytes,
 		WALStatus: state.WALStatus, SafeWALSizeBytes: state.SafeWALSize, CheckedAt: metav1.NewTime(at),
@@ -716,7 +718,13 @@ func (r *PostgresSourceReconciler) readSlot(ctx context.Context, source *v1alpha
 	}
 	if !behindSince.IsZero() {
 		status.Slot.BehindSince = &metav1.Time{Time: behindSince}
+		return
 	}
+	if previous != nil && previous.BehindSince == nil && at.Sub(previous.CheckedAt.Time) <= delivery.Fresh {
+		status.Slot.RecoveredAt = previous.RecoveredAt
+		return
+	}
+	status.Slot.RecoveredAt = &metav1.Time{Time: r.now()}
 }
 
 // catalogLifetime is how long a source's catalog stays in its status, which

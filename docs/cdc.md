@@ -638,6 +638,9 @@ So:
     `status.slot.behindSince` is when the WAL ended at the last position it
     confirmed. Every change until then is in Kafka, and changes since may
     not be.
+  - `status.slot.recoveredAt` is when it was first seen reading again, after
+    it was behind or its slot went unread for over 45 seconds. What was
+    counted in Kafka before then says nothing of what it read since.
   - A position that is unconfirmed at the next reading is looked at again 5
     seconds later, so that it shows within 35 seconds of the change.
   - Unlike the source's phase and Debezium's metrics, this also tells of a

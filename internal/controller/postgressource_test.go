@@ -368,6 +368,48 @@ func TestASourceThatStopsReadingSaysSinceWhen(t *testing.T) {
 	}
 }
 
+// What waited in Kafka before a source caught up again lacks what it read
+// since, so its status says when that was: after it was behind, and after its
+// slot went unread for so long that nobody knew.
+func TestASourceThatReadsAgainSaysSinceWhen(t *testing.T) {
+	slots := &fakeSlots{state: cdc.SlotState{Exists: true, Active: true, WALEnd: 100, Confirmed: 100}}
+	r, c := newSourceReconciler(t, slots, handedOver(), sourcesSecret(), connectorWith("RUNNING", map[string]any{"id": int64(0), "state": "RUNNING"}))
+	r.SlotInterval = 15 * time.Second
+	now := testNow
+	r.Now = func() time.Time { return now }
+	for _, step := range []struct {
+		name           string
+		after          time.Duration
+		end, confirmed int64
+		want           time.Duration
+	}{
+		{"first read", 0, 100, 100, 0},
+		{"reading on", 15 * time.Second, 200, 200, 0},
+		{"nothing confirmed for 15 seconds", 30 * time.Second, 300, 200, 0},
+		{"behind", 60 * time.Second, 400, 200, -1},
+		{"still behind", 75 * time.Second, 400, 200, -1},
+		{"caught up", 90 * time.Second, 500, 500, 90 * time.Second},
+		{"reading on since", 105 * time.Second, 600, 600, 90 * time.Second},
+		{"read again after 45 seconds", 150 * time.Second, 700, 700, 90 * time.Second},
+		{"read again after 46 seconds", 196 * time.Second, 800, 800, 196 * time.Second},
+	} {
+		now = testNow.Add(step.after)
+		slots.state.WALEnd, slots.state.Confirmed = step.end, step.confirmed
+		reconcileSource(t, r)
+		slot := getSource(t, c).Status.Slot
+		switch {
+		case slot == nil:
+			t.Fatalf("%s: no slot in the status", step.name)
+		case step.want < 0:
+			if slot.RecoveredAt != nil {
+				t.Errorf("%s: recovered at %v, want no time", step.name, slot.RecoveredAt)
+			}
+		case slot.RecoveredAt == nil || !slot.RecoveredAt.Time.Equal(testNow.Add(step.want)):
+			t.Errorf("%s: recovered at %v, want %v", step.name, slot.RecoveredAt, testNow.Add(step.want))
+		}
+	}
+}
+
 func TestSourceReadsItsSlot(t *testing.T) {
 	safe := int64(900_000_000)
 	slots := &fakeSlots{state: cdc.SlotState{Exists: true, Active: true, RetainedBytes: 123_456, WALStatus: "reserved", SafeWALSize: &safe}}

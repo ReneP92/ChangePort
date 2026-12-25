@@ -30,6 +30,7 @@ payments    Can't confirm: the source hasn't read its database since 10:42
 | SourceBehind | The source has not confirmed what its database held 20 seconds ago |
 | Unknown | The lag or the slot was last measured over 45 seconds ago, or never |
 | Waiting | Changes wait in Kafka |
+| Unknown, again | Nothing waited, but that was measured before the source last recovered |
 | UpToDate | None of these |
 
 - A missing measurement never shows as "Up to date", and never silences the

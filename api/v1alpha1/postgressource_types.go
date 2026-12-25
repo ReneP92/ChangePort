@@ -267,6 +267,12 @@ type SlotStatus struct {
 	// changes since may not be.
 	// +optional
 	BehindSince *metav1.Time `json:"behindSince,omitempty"`
+
+	// RecoveredAt is when the source was first seen reading its database
+	// after it was behind, or after its slot went unread: what waited in
+	// Kafka before then lacks what the source has read since.
+	// +optional
+	RecoveredAt *metav1.Time `json:"recoveredAt,omitempty"`
 }
 
 // TableStatus is how far one of a source's tables is.

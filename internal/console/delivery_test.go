@@ -71,6 +71,14 @@ func TestATablesDelivery(t *testing.T) {
 			t.Errorf("the delivery %+v, want it behind its source for 7 minutes", got)
 		}
 	})
+	t.Run("the source reads again since the lag was measured", func(t *testing.T) {
+		in, destination, source := base()
+		in.values[metrics.LagMessages] = []metrics.Series{series(0, "consumer_group", group, "topic", topic)}
+		source.Status.Slot.RecoveredAt = &metav1.Time{Time: now.Add(-5 * time.Second)}
+		if got := in.table(destination, source, orders); got.State != api.TableDeliveryStateUnknown {
+			t.Errorf("with nothing counted since its source read again, a table is %s, want Unknown", got.State)
+		}
+	})
 	t.Run("nothing measured", func(t *testing.T) {
 		in, destination, source := base()
 		in.values = nil

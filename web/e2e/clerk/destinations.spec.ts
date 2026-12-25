@@ -411,6 +411,21 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await pace.click();
   await page.getByRole("option", { name: "Every 15 minutes" }).click();
   await expect(pace).toContainText("Every 15 minutes");
+  // The sink may still finish a catch-up of the old pace, which would land
+  // the change below at once.
+  await page.waitForResponse(
+    async (response) => {
+      if (!response.ok() || !response.url().endsWith("/api/customer/destinations")) {
+        return false;
+      }
+      const { destinations } = (await response.json()) as {
+        destinations: { tables: { delivery?: { nextCatchUpAt?: string } }[] }[];
+      };
+      const next = destinations[0]?.tables[0]?.delivery?.nextCatchUpAt;
+      return next !== undefined && Date.parse(next) - Date.now() > 10 * 60_000;
+    },
+    { timeout: 3 * 60_000 },
+  );
   const ordersRow = main.getByRole("listitem", { name: "public.orders" });
   const customersRow = main.getByRole("listitem", { name: "public.customers" });
   await expect(ordersRow).toContainText("StatusUp to date", { timeout: 2 * 60_000 });
@@ -439,7 +454,9 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await timed("A source that reads again shows after", 90_000, (timeout) =>
     expect(customersRow).toContainText("StatusUp to date", { timeout }),
   );
-  await expect(ordersRow).toContainText(/StatusAbout \d+ changes waiting/, { timeout: 60_000 });
+  // One measurement tells of both tables, so the one with changes that the
+  // source has just read never passes for up to date.
+  await expect(ordersRow).toContainText(/StatusAbout \d+ changes waiting/, { timeout: 1_000 });
   await pace.click();
   await page.getByRole("option", { name: "About every minute" }).click();
   await expect(ordersRow).toContainText("StatusUp to date", { timeout: 5 * 60_000 });

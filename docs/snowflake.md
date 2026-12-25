@@ -820,6 +820,7 @@ what is measured on the way:
 | SourceBehind | Its Postgres source has not confirmed what its database held 20 seconds before, so changes may be missing that nothing counts | The source's `status.slot.behindSince` ([cdc.md](cdc.md#keeping-the-customers-database-safe)) |
 | Unknown | Its lag or its source's slot was last measured over 45 seconds ago, or never | When each was measured |
 | Waiting | Changes wait in Kafka for its next catch-up | The agent's lag of the group `changeport.sink.<destination>` |
+| Unknown, again | Nothing waited, but that was measured before the source read its database again, after it was behind or its slot went unread for over 45 seconds: what it read since is not counted yet | The source's `status.slot.recoveredAt` |
 | UpToDate | None of these | |
 
 - **A missing measurement** never shows as up to date, nor hides a late

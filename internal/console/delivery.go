@@ -95,6 +95,9 @@ func (in deliveryInputs) table(destination *v1alpha1.SnowflakeDestination, sourc
 			if since := source.Status.Slot.BehindSince; since != nil {
 				judged.Source.BehindSince = since.Time
 			}
+			if at := source.Status.Slot.RecoveredAt; at != nil {
+				judged.Source.RecoveredAt = at.Time
+			}
 		}
 	}
 

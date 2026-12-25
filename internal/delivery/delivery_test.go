@@ -16,6 +16,7 @@ func TestJudge(t *testing.T) {
 	noLag := func(t *Table) { t.Lag = nil }
 	oldLag := func(t *Table) { t.Lag = lag(0, 46*time.Second) }
 	sourceBehind := func(t *Table) { t.Source.BehindSince = ago(10 * time.Minute) }
+	recovered := func(age time.Duration) func(*Table) { return func(t *Table) { t.Source.RecoveredAt = ago(age) } }
 	landing := func(age time.Duration) func(*Table) {
 		return func(t *Table) { t.CaughtUpAt, t.LandingSince = time.Time{}, ago(age) }
 	}
@@ -42,6 +43,11 @@ func TestJudge(t *testing.T) {
 		"never caught up, nothing else known":          {[]func(*Table){noLag, func(t *Table) { t.CaughtUpAt = time.Time{} }}, Starting},
 		"nothing waits, existing rows to come":         {[]func(*Table){func(t *Table) { t.Loading = true }}, Starting},
 		"overdue, existing rows to come":               {[]func(*Table){func(t *Table) { t.Loading = true }, waiting, caughtUp(46 * time.Minute)}, Late},
+		"nothing waited before the source recovered":   {[]func(*Table){recovered(5 * time.Second)}, Unknown},
+		"nothing waited as the source recovered":       {[]func(*Table){recovered(10 * time.Second)}, Unknown},
+		"nothing waits since the source recovered":     {[]func(*Table){recovered(11 * time.Second)}, UpToDate},
+		"changes waited before the source recovered":   {[]func(*Table){recovered(5 * time.Second), waiting}, Waiting},
+		"overdue, quiet, the source just recovered":    {[]func(*Table){recovered(5 * time.Second), caughtUp(72 * time.Hour)}, Unknown},
 		"a custom source, nothing waits":               {[]func(*Table){func(t *Table) { t.Source = nil }}, UpToDate},
 	} {
 		t.Run(name, func(t *testing.T) {

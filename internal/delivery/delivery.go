@@ -36,9 +36,14 @@ type Lag struct {
 	MeasuredAt time.Time
 }
 
-// Source is a Postgres source's slot, as last read; both are zero when it
+// Source is a Postgres source's slot, as last read; all are zero when it
 // never was.
-type Source struct{ CheckedAt, BehindSince time.Time }
+type Source struct {
+	CheckedAt, BehindSince time.Time
+	// RecoveredAt is when the source was first seen reading its database
+	// after it was behind or its slot went unread.
+	RecoveredAt time.Time
+}
 
 // Table is what is known of a destination's table.
 type Table struct {
@@ -58,7 +63,8 @@ type Table struct {
 }
 
 // Judge decides a table's state: the first of Late, Starting, SourceBehind,
-// Unknown and Waiting that holds, or else UpToDate. The alert
+// Unknown and Waiting that holds, or else UpToDate, if the lag was measured
+// since the source last recovered, and Unknown until then. The alert
 // SnowflakeTableBehind follows the same rule for Late
 // (deploy/base/alerting/rules/snowflake-destinations.yaml).
 func Judge(t Table) State {
@@ -79,6 +85,8 @@ func Judge(t Table) State {
 		return Unknown
 	case t.Lag.Messages > 0:
 		return Waiting
+	case !t.countedSinceRecovery():
+		return Unknown
 	default:
 		return UpToDate
 	}
@@ -89,6 +97,13 @@ func Judge(t Table) State {
 // group's position may be one an earlier destination of the name left.
 func (t Table) LagKnown() bool {
 	return t.Lag != nil && t.fresh(t.Lag.MeasuredAt) && !t.CaughtUpAt.IsZero()
+}
+
+// countedSinceRecovery reports whether the lag was measured after the source
+// recovered. The times are of whole seconds, so that an equal one may be of
+// before.
+func (t Table) countedSinceRecovery() bool {
+	return t.Source == nil || t.Lag.MeasuredAt.After(t.Source.RecoveredAt)
 }
 
 func (t Table) fresh(measuredAt time.Time) bool { return t.Now.Sub(measuredAt) <= Fresh }

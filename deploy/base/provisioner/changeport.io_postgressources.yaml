@@ -403,6 +403,13 @@ spec:
                   name:
                     description: Name is the slot's name.
                     type: string
+                  recoveredAt:
+                    description: |-
+                      RecoveredAt is when the source was first seen reading its database
+                      after it was behind, or after its slot went unread: what waited in
+                      Kafka before then lacks what the source has read since.
+                    format: date-time
+                    type: string
                   retainedWALBytes:
                     description: RetainedWALBytes is the WAL the database keeps for
                       the slot.
