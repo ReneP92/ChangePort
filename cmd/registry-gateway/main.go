@@ -36,7 +36,7 @@ func main() {
 func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("registry-gateway", flag.ContinueOnError)
 	listen := fs.String("listen", ":8443", "address of the TLS listener customers reach")
-	healthListen := fs.String("health-listen", ":8080", "address of /healthz, for the kubelet")
+	healthListen := fs.String("health-listen", ":8080", "address of /healthz and /readyz, for the kubelet, and /custom-sources, for the custom source controller")
 	upstream := fs.String("upstream", "", "the registry's Confluent-compatible API, such as http://changeport-registry:8080/apis/ccompat/v7 (required)")
 	username := fs.String("username", "admin", "the customer's Kafka user")
 	passwordFile := fs.String("password-file", "/etc/changeport/kafka-user/password", "the file holding the Kafka user's password")
@@ -83,7 +83,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	unready := make(chan struct{})
 	health := &http.Server{
 		Addr:              *healthListen,
-		Handler:           healthHandler(unready),
+		Handler:           healthHandler(unready, gateway),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	errs := make(chan error, 2)
@@ -134,10 +134,12 @@ func closingOnceDone(ctx context.Context, next http.Handler) http.Handler {
 	})
 }
 
-// healthHandler serves /healthz, the gateway's liveness, and /readyz, which
-// fails once unready is closed.
-func healthHandler(unready <-chan struct{}) http.Handler {
+// healthHandler serves /healthz, the gateway's liveness, /readyz, which
+// fails once unready is closed, and /custom-sources, what the gateway knows of
+// them.
+func healthHandler(unready <-chan struct{}, gateway *registrygateway.Gateway) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+registrygateway.KnownSourcesPath, gateway.ServeKnownSources)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		select {

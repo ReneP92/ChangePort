@@ -93,6 +93,8 @@ export function CustomStatusBadge({ source }: { source: CustomSource }) {
       return <Badge variant="outline">Retrying</Badge>;
     case "RotatingPassword":
       return <Badge variant="secondary">New password</Badge>;
+    case "WaitingForRegistry":
+      return <Badge variant="secondary">Almost ready</Badge>;
     default:
       return <Badge variant="secondary">Starting</Badge>;
   }

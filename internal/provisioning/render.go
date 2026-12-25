@@ -129,8 +129,18 @@ type templateValues struct {
 // custom source controller refuses it to join, but a Postgres source made
 // meanwhile may still take its prefix.
 func (s Spec) customSourceWrites(source CustomSource) []string {
-	return slices.DeleteFunc(slices.Clone(source.Topics), func(topic string) bool {
-		return slices.ContainsFunc(s.Sources, func(postgres Source) bool { return strings.HasPrefix(topic, postgres.Name+".") })
+	postgres := make([]string, len(s.Sources))
+	for i, other := range s.Sources {
+		postgres[i] = other.Name
+	}
+	return CustomSourceWrites(source.Topics, postgres)
+}
+
+// CustomSourceWrites are those of a custom source's topics under none of the
+// named Postgres sources' prefixes.
+func CustomSourceWrites(topics, postgres []string) []string {
+	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+		return slices.ContainsFunc(postgres, func(name string) bool { return strings.HasPrefix(topic, name+".") })
 	})
 }
 

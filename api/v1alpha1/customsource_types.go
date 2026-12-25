@@ -31,6 +31,10 @@ const (
 	// CustomSourceReasonRotatingPassword: the old password is gone, and the
 	// new one not written yet.
 	CustomSourceReasonRotatingPassword = "RotatingPassword"
+	// CustomSourceReasonWaitingForRegistry: a registry gateway that takes
+	// connections does not know the source's user, its password or a topic
+	// yet, and would refuse its programs.
+	CustomSourceReasonWaitingForRegistry = "WaitingForRegistry"
 	// CustomSourceReasonTopicRefused: a topic cannot join, as the message
 	// says.
 	CustomSourceReasonTopicRefused = "TopicRefused"

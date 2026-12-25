@@ -267,6 +267,7 @@ describe("CustomStatusBadge", () => {
       [{ ready: false, reason: "Starting", phase: "Pending" }, "Starting"],
       [{ ready: false, reason: "TopicRefused", phase: "Pending" }, "Topic refused"],
       [{ ready: false, reason: "RotatingPassword", phase: "Pending" }, "New password"],
+      [{ ready: false, reason: "WaitingForRegistry", phase: "Pending" }, "Almost ready"],
       [{ ready: false, reason: "Unreachable", phase: "Pending" }, "Retrying"],
       [{ deleting: true, phase: "Deleting" }, "Being deleted"],
       // Whether its programs write, once they may.

@@ -28,6 +28,12 @@ The source's page then shows how your program connects:
 - **The schema registry's address,** which takes the same user name and
   password.
 
+Wait while the page says **Almost ready** before you start your program: after
+you add a source, give it another topic or rotate its password, the schema
+registry takes a minute or two to learn what is new, and may refuse it until
+then. After a new topic, programs that already run keep writing the ones they
+had.
+
 From then on only sources write those topics. Your `admin` user still reads
 them and changes their settings, but Kafka refuses its messages. Move a
 program that writes a topic as `admin` to the source's user before you add
@@ -541,4 +547,7 @@ main().catch((err) => {
   with the source's name and a dot.
 - **"invalid credentials", or 401 from the registry:** the password was
   rotated, or the `client.properties` is another user's, such as `admin`'s.
-  Download it again from the source's page.
+  Download it again from the source's page. A source that still says **Almost
+  ready** is one the registry doesn't fully know yet: wait until it is ready.
+- **429 from the registry:** too many sign-ins failed from your program's
+  address. Fix its credentials, and try again after 5 minutes.

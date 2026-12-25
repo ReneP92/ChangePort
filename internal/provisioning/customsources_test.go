@@ -1,11 +1,14 @@
 package provisioning
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/ReneP92/changeport/internal/registrygateway"
 )
 
 // customSources are the custom sources of the golden files: shop writes two
@@ -351,5 +354,28 @@ func TestSinkRunsWithTheRegistry(t *testing.T) {
 	spec.Destinations = []Destination{{Name: "lake", CustomSource: "shop", Topics: []string{"orders"}}}
 	if !spec.Sink() {
 		t.Error("Sink() = false with custom sources and a destination")
+	}
+}
+
+// Customers reach the gateway's public port alone: the port that says which
+// custom sources it knows is the provisioner's, whose custom source
+// controller asks.
+func TestRenderRegistryGatewayAnswersTheProvisionerOnItsHealthPort(t *testing.T) {
+	spec := acme
+	spec.CustomSources = customSources
+	policy := objectNamed(t, renderSpec(t, spec), "NetworkPolicy", RegistryGateway)
+	ingress, _, _ := unstructured.NestedSlice(policy.Object, "spec", "ingress")
+	want := []any{
+		map[string]any{"ports": []any{map[string]any{"protocol": "TCP", "port": float64(8443)}}},
+		map[string]any{
+			"from": []any{map[string]any{
+				"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": ConsoleNamespace}},
+				"podSelector":       map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "changeport-provisioner"}},
+			}},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": float64(registrygateway.HealthPort)}},
+		},
+	}
+	if !reflect.DeepEqual(ingress, want) {
+		t.Errorf("the gateway's ingress = %v, want %v", ingress, want)
 	}
 }

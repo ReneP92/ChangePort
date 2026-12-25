@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,6 +35,14 @@ import (
 // platformPrefix starts the subjects of the platform's own topics, such as
 // the sources' heartbeats and notifications.
 const platformPrefix = "changeport."
+
+// HealthPort is the port a gateway answers the kubelet and the custom source
+// controller on, inside the Kubernetes cluster.
+const HealthPort = 8080
+
+// KnownSourcesPath is where a gateway lists the custom sources it knows, on
+// HealthPort.
+const KnownSourcesPath = "/custom-sources"
 
 // maxBody caps a request's body: a schema, or a schema to check.
 const maxBody = 8 << 20
@@ -406,6 +415,36 @@ func (g *Gateway) authenticated(r *http.Request) (*CustomSource, bool) {
 		}
 	}
 	return caller, ok
+}
+
+// KnownSource is a custom source as a gateway knows it.
+type KnownSource struct {
+	Name   string   `json:"name"`
+	Topics []string `json:"topics"`
+	// Digest is the PasswordDigest of the password its user signs in with,
+	// empty while the gateway has none.
+	Digest string `json:"digest,omitempty"`
+}
+
+// PasswordDigest tells a custom source's password from an earlier one
+// without giving it away: Strimzi's are too long to guess.
+func PasswordDigest(password []byte) string {
+	digest := sha256.Sum256(bytes.TrimRight(password, "\n"))
+	return hex.EncodeToString(digest[:])
+}
+
+// ServeKnownSources lists the custom sources the gateway knows now, for the
+// custom source controller.
+func (g *Gateway) ServeKnownSources(w http.ResponseWriter, _ *http.Request) {
+	known := make([]KnownSource, len(g.config.CustomSources))
+	for i, source := range g.config.CustomSources {
+		known[i] = KnownSource{Name: source.Name, Topics: source.Topics}
+		if password, err := g.readFile(source.PasswordFile); err == nil && len(bytes.TrimRight(password, "\n")) > 0 {
+			known[i].Digest = PasswordDigest(password)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(known)
 }
 
 // userName names who signed in, for the log.
