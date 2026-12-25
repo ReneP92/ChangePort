@@ -94,11 +94,16 @@ groups:
           summary: "The connector task of Postgres source {{ $labels.source }} of {{ $labels.tenant }} failed"
           description: "Kafka Connect reports the source's task as failed, and Strimzi's restarts have not brought it back."
           runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-postgres-source-fails
-      # The source runs, but the changes it writes happened longer ago than
-      # the customer allows.
+      # The source runs, but has not read everything its database wrote for
+      # longer than the customer allows: it reads too slowly, or not at all.
+      # The source controller tells from the slot, so that a source whose
+      # connector hangs, and exports nothing, counts too.
       - alert: PostgresSourceBehind
         expr: >-
-          debezium_streaming_millisecondsbehindsource / 1000
+          (
+            changeport_source_behind_seconds
+            and on (tenant, source) (changeport_source_phase{phase=~"Snapshotting|Streaming"} == 1)
+          )
           > on (tenant) group_left ()
           max by (tenant) (changeport_alert_threshold{alert="PostgresSourceBehind"})
         for: 5m
@@ -107,7 +112,7 @@ groups:
           audience: customer
         annotations:
           summary: "Postgres source {{ $labels.source }} is {{ $value | humanizeDuration }} behind its database"
-          description: "The changes the source writes to Kafka happened longer ago in the database than your threshold."
+          description: "The source has not read everything its database wrote for longer than your threshold. The changes since wait in the database."
           docs: alerts.html#a-source-is-behind-its-database
       # A source an hour behind, whatever the customer allows: its connector
       # cannot keep up, before its slot nears the limit.

@@ -10,10 +10,11 @@
 # the active brokers while one is cut off from the others, which must be
 # the active controller's count; the operators' fleet queries, which
 # must give each cluster what its own queries give it; and the rows and
-# bytes delivered to each Snowflake destination. Last, the Snowflake
-# destinations' alert rules (internal/alerts) run on such series, for what
-# needs days of a sink's metrics: a table behind or stopped, a sink that is
-# down, restarts or keeps failing.
+# bytes delivered to each Snowflake destination. Last, alert rules
+# (internal/alerts) run on such series, for what needs days of a sink's
+# metrics or a change of a source: a table behind or stopped, a sink that is
+# down, restarts or keeps failing, a source behind its database, and schema
+# changes.
 # Usage: hack/usage-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -77,8 +78,8 @@ metrics_port_forward
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
   -run 'AgainstVictoriaMetrics$' ./internal/metrics/ ||
   die "the console's queries got the imported series wrong"
-log "The Snowflake destinations' and the schema change alerting rules on series imported into the metrics store"
+log "The destinations' and the sources' alerting rules on series imported into the metrics store"
 CHANGEPORT_VICTORIA_METRICS_URL="http://127.0.0.1:$METRICS_PORT" go -C "$ROOT" test -count=1 \
-  -run 'TestSnowflakeRulesAgainstVictoriaMetrics|TestSourceSchemaChangeRuleAgainstVictoriaMetrics' ./internal/alerts/ ||
-  die "the Snowflake destinations' or the schema change rules got the imported series wrong"
+  -run 'AgainstVictoriaMetrics$' ./internal/alerts/ ||
+  die "the destinations' or the sources' rules got the imported series wrong"
 log "Usage test passed for customer $customer: each byte counted once, of $replicas copies"

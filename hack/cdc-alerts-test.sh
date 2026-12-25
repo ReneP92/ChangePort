@@ -6,10 +6,11 @@
 # the metrics store within two minutes, and one turned off has none. The source's role
 # then loses REPLICATION, which keeps its connector from reading the WAL
 # while it retries without end, Connect calls it running and its phase stays
-# Streaming: as the database is written to, its stall alerts fire, and so
-# does its slot's share of max_slot_wal_keep_size, until the customer turns
-# that one off. Given REPLICATION back, it reads again, and its alerts are
-# quiet.
+# Streaming: within 45 seconds of a changed row its status says since when it
+# is behind. As the database is written to, its alerts of being behind and
+# stalled fire, and so does its slot's share of max_slot_wal_keep_size, until
+# the customer turns that one off. Given REPLICATION back, it reads again,
+# its status says so within a minute, and its alerts are quiet.
 # Usage: hack/cdc-alerts-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -65,6 +66,19 @@ expect_threshold() {
 }
 # Writes WAL the source's slot keeps, as the customer's applications would.
 write_wal() { pg -c "SELECT pg_logical_emit_message(true, 'changeport-test', repeat('x', $1))" >/dev/null; }
+# Waits up to seconds until the source's status says since when it is behind,
+# or, with wanted no, that it is not.
+expect_behind() {
+  local wanted=$1 seconds=$2 start=$SECONDS since
+  while true; do
+    since=$(source_field .status.slot.behindSince)
+    [[ $wanted == yes && -n $since || $wanted == no && -z $since ]] && break
+    ((SECONDS - start < seconds)) ||
+      die "after $seconds seconds the source is behind since \"$since\", want behind: $wanted"
+    sleep 1
+  done
+  log "Its status says behind: $wanted, $((SECONDS - start)) seconds later"
+}
 cleanup() {
   # shellcheck disable=SC2181 # the exit status of the script, on EXIT
   (($? == 0)) || keep_source_diagnostics "$namespace" "$source_name"
@@ -117,6 +131,8 @@ for _ in $(seq 30); do
   sleep 2
 done
 [[ $(slot_column active) == f ]] || die "the slot $slot is still active without REPLICATION"
+pg -c "UPDATE customers SET name = name WHERE id = (SELECT min(id) FROM customers)" >/dev/null
+expect_behind yes 45
 # The database is written to meanwhile, as a customer's would be, a write
 # that fails being no reason to stop.
 (while true; do
@@ -129,19 +145,20 @@ WRITER=$!
 # passes the customer's 10% of it.
 pg -c "ALTER SYSTEM SET max_slot_wal_keep_size = '64MB'" -c "SELECT pg_reload_conf()" >/dev/null
 for _ in $(seq 12); do write_wal 1000000; done
-check_alerts "$customer" "$source_name" PostgresSourceStalled,PostgresSourceConnectorStalled,PostgresSourceSlotFilling 48
+check_alerts "$customer" "$source_name" PostgresSourceBehind,PostgresSourceStalled,PostgresSourceConnectorStalled,PostgresSourceSlotFilling 48
 [[ $(source_field .status.phase) == Streaming ]] ||
   die "the stalled source is in phase $(source_field .status.phase), where nothing else would have told"
 
 log "The customer turns the slot's alert off, and it stops within two minutes"
 set_alerts '{"sourceSlotFilling":{"enabled":false}}'
 expect_threshold PostgresSourceSlotFilling
-check_alerts "$customer" "$source_name" PostgresSourceStalled,PostgresSourceConnectorStalled 6
+check_alerts "$customer" "$source_name" PostgresSourceBehind,PostgresSourceStalled,PostgresSourceConnectorStalled 6
 
 log "With REPLICATION back, the source reads again, and its alerts are quiet"
 kill "$WRITER" 2>/dev/null
 WRITER=""
 pg -c "ALTER ROLE \"$role\" REPLICATION" >/dev/null
+expect_behind no 60
 for _ in $(seq 60); do
   [[ $(slot_column active) == t ]] && break
   sleep 2

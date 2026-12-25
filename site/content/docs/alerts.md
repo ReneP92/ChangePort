@@ -48,7 +48,7 @@ and can turn each one off. Changes take effect within two minutes.
 | A consumer group is stuck            | It has not committed on a topic for longer than the threshold, while messages wait for it and keep arriving                                                    | 15 minutes |
 | A client is throttled                | The brokers delay its requests for longer than the threshold at a time, for 5 minutes                                                                          | 100 ms     |
 | Requests fail                        | More than the threshold of a topic's requests, or of a producer's messages, fail, for 5 minutes                                                                | 5%         |
-| A source is behind its database      | The changes a source writes happened longer ago in the database than the threshold, for 5 minutes                                                              | 15 minutes |
+| A source is behind its database      | A source has not read everything its database wrote for longer than the threshold, for 5 minutes                                                               | 15 minutes |
 | A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                                              | 20 GB      |
 | A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes                           | 50%        |
 | A schema change can break consumers  | A Postgres source's table, or a topic custom sources write, changed in a way that breaks consumers, until an admin acknowledges it; this one is only on or off | On         |
@@ -143,16 +143,22 @@ slot, and the source has to copy its tables again.
 
 ### A source is behind its database
 
-The changes the source writes to Kafka happened in the database longer ago
-than your threshold, 15 minutes unless you changed it, for 5 minutes
-(`PostgresSourceBehind`). The database changes faster than the source can
-stream, often during a large batch update. It usually catches up once the
-batch is done; if it keeps falling further behind, contact us.
+The source has not read everything your database wrote for longer than your
+threshold, 15 minutes unless you changed it, for 5 minutes
+(`PostgresSourceBehind`). The changes since wait in your database, and the
+source's page says since when.
+
+- The database may change faster than the source can stream, often during a
+  large batch update. The source usually catches up once the batch is done.
+- The source may not be able to read at all: check that its role still has
+  the `REPLICATION` attribute, and can still connect from Changeport's
+  addresses, which the source's page lists.
+- If neither explains it, or it keeps falling further behind, contact us.
 
 ### A source has stopped reading its database
 
 For about 35 minutes, the source has written nothing to Kafka, not even the
-heartbeat it writes every minute, while the history its slot keeps grows
+heartbeat it writes every 10 seconds, while the history its slot keeps grows
 (`PostgresSourceStalled`). It has not failed: something keeps it from
 reading, most often its connection to the database, and it keeps trying
 again, while changes wait in your database. We are told too.
@@ -251,7 +257,9 @@ than the destination's pace plus your threshold (`SnowflakeTableBehind`).
 A table catches up [once each pace](snowflake.md#how-often-tables-catch-up),
 so a table of a destination that catches up every hour is up to an hour
 behind by design; the threshold is on top of that. Its warehouse table keeps
-what it had, and the changes since wait in Kafka.
+what it had, and the changes since wait in Kafka. A table with no changes
+waiting has everything, and never alerts, however long ago its last change
+was.
 
 - A large first copy or resync, or a burst of changes, takes longer to
   land, and the table catches up once it is done.
