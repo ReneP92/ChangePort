@@ -97,7 +97,8 @@ check_named_queries "$customer" lag_seconds,lag_messages,lag_capped
 # A topic written in transactions, as a Postgres source's is, ends with a
 # transaction's marker: a group that read every message and committed the
 # offset after the last one, as librdkafka-based clients and franz-go do,
-# stops at the marker, and has no lag.
+# stops at the marker, and has no lag. This near a partition's end the agent
+# counts messages, not offsets.
 log "A group that stops at a transaction's marker has no lag, and one a message short does"
 transactional="lag-txn-$run_id" at_marker="lag-at-marker-$run_id" short="lag-short-$run_id"
 kafka kafka-topics.sh --bootstrap-server "$bootstrap" --command-config /config/client.properties \
@@ -116,13 +117,13 @@ transactional_lag() {
   echo "$(metrics_query "changeport_consumergroup_lag_seconds{$selector}") $(metrics_query "changeport_consumergroup_lag_messages{$selector}")"
 }
 for _ in $(seq 36); do
-  [[ $(transactional_lag "$at_marker") == "0 0" && $(transactional_lag "$short" | cut -d' ' -f2) == 2 ]] && break
+  [[ $(transactional_lag "$at_marker") == "0 0" && $(transactional_lag "$short" | cut -d' ' -f2) == 1 ]] && break
   sleep 5
 done
 [[ $(transactional_lag "$at_marker") == "0 0" ]] ||
   die "group $at_marker, at the last transaction's marker, reports lag as seconds and messages: $(transactional_lag "$at_marker")"
-[[ $(transactional_lag "$short" | cut -d' ' -f2) == 2 ]] ||
-  die "group $short, before the last message, reports $(transactional_lag "$short" | cut -d' ' -f2) offsets of lag, want 2: the message and its marker"
+[[ $(transactional_lag "$short" | cut -d' ' -f2) == 1 ]] ||
+  die "group $short, before the last message, reports $(transactional_lag "$short" | cut -d' ' -f2) messages of lag, want 1: the message without its marker"
 
 kafka kafka-topics.sh --bootstrap-server "$bootstrap" --command-config /config/client.properties --delete --topic "$topic"
 kafka kafka-topics.sh --bootstrap-server "$bootstrap" --command-config /config/client.properties --delete --topic "$transactional"
