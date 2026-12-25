@@ -373,7 +373,8 @@ wrote=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${clients[@]}" 
   die "source $shop's Python program failed:"$'\n'"$wrote"
 grep -q "^PYTHON WROTE" <<<"$wrote" || die "source $shop's Python program wrote nothing:"$'\n'"$wrote"
 grep -q "^RECORD NAME REFUSED: .*TopicNameStrategy" <<<"$wrote" || die "a record name subject was not refused for the topic name strategy:"$'\n'"$wrote"
-wrote=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${clients[@]}" "$MAVEN_IMAGE" bash -c 'set -eo pipefail
+prepare_maven_client
+wrote=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${MAVEN_CLIENT[@]}" "${clients[@]}" "$MAVEN_IMAGE" bash -c 'set -eo pipefail
   cp -R /config/writer /tmp/writer && cd /tmp/writer
   '"$MAVEN_BUILD"'
   java -cp "target/classes:$(cat classpath)" Writer' 2>&1) || die "source $shop's Java program failed:"$'\n'"$wrote"
