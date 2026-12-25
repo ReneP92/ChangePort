@@ -304,6 +304,15 @@ jobs:
             ~/.cache/ms-playwright
             deploy/base/*/upstream/
           key: tools-${{ runner.os }}-${{ hashFiles('hack/lib.sh', 'tools/go.sum', 'web/bun.lock', 'deploy/upstream-files.txt') }}
+      # What Maven downloaded for the tests' Java clients (MAVEN_BUILD in
+      # hack/lib.sh), so that they build without Maven Central. A key of its
+      # own per suite, as their clients' dependencies differ.
+      - if: matrix.suite == 'cdc' || matrix.suite == 'sources' || matrix.suite == 'alerts'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/changeport/maven
+          key: maven-${{ matrix.suite }}-${{ hashFiles('hack/lib.sh', 'hack/custom-source-test.sh', 'hack/custom-source-examples-test.sh', 'hack/reading-sources-test.sh', 'hack/cdc-schema-test.sh') }}
+          restore-keys: maven-${{ matrix.suite }}-
       # The failover and chaos suites bring their own customers.
       - run: just dev-up
         env:

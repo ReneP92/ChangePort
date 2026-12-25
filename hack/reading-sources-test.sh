@@ -194,6 +194,7 @@ read_topic() {
     die "the doc's $language example did not commit $topic past its messages, or is still in its group:"$'\n'"$(cat "$output.group")"
 }
 
+prepare_maven_client
 # Builds a language's example in a container of its own, which trusts the
 # local CA from then on, as TRUST_LOCAL_CA and NODE_EXTRA_CA_CERTS say,
 # then reads the Postgres source's topic and the custom source's with it.
@@ -205,7 +206,7 @@ read_topic() {
 run() {
   local language=$1 container="reading-$1-$run" output
   log "Running the doc's ${heading[$language]} example"
-  docker run -d --name "$container" "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=$username" \
+  docker run -d --name "$container" "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${MAVEN_CLIENT[@]}" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=$username" \
     -e "KAFKA_PASSWORD=$password" -e KAFKA_CLIENT_RACK=zone-a -e "SCHEMA_REGISTRY_URL=https://$REGISTRY_HOST" -e PYTHONUNBUFFERED=1 \
     -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt -e NODE_EXTRA_CA_CERTS=/config/ca.crt \
     -v "$work/$language:/example:ro" --entrypoint sleep "$2" infinity >/dev/null

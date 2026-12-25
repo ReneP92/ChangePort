@@ -117,13 +117,21 @@ TWMB_AVRO=v1.11.0
 CONFLUENT_SCHEMAREGISTRY_JAVASCRIPT=1.11.0
 # shellcheck disable=SC2034
 AVSC=5.7.9
+# Maven's plugin that resolves a Java client's classpath.
+MAVEN_DEPENDENCY_PLUGIN=3.7.0
 # Builds a Java client in the Maven image's current folder, writing its
-# classpath to ./classpath, up to three times: Maven Central drops the
-# runners' connections now and then, which Maven reports as no plugin found.
+# classpath to ./classpath: offline from what earlier runs downloaded
+# (prepare_maven_client), or else online, up to three times, as Maven Central
+# can be out of a runner's reach for longer than any retry lasts, which Maven
+# reports as no plugin found. The offline build's errors are left out: the
+# online build repeats those that are not about missing downloads.
 # A script in the container runs it, spliced in as "$MAVEN_BUILD".
 # shellcheck disable=SC2034,SC2016 # it expands in the container
-MAVEN_BUILD='for attempt in 1 2 3; do
-    mvn -q -B dependency:build-classpath -Dmdep.outputFile=classpath compile && break
+MAVEN_BUILD='maven_build() {
+    mvn -q -B "$@" org.apache.maven.plugins:maven-dependency-plugin:'"$MAVEN_DEPENDENCY_PLUGIN"':build-classpath -Dmdep.outputFile=classpath compile
+  }
+  maven_build -o >/dev/null 2>&1 || for attempt in 1 2 3; do
+    maven_build && break
     [ "$attempt" = 3 ] && exit 1
     echo "Maven failed; trying again in $((attempt * 20))s" >&2
     sleep $((attempt * 20))
@@ -783,6 +791,16 @@ prepare_registry_client() {
     sleep 4
   done
   die "the registry gateway at $address does not answer: $status"
+}
+
+# Sets MAVEN_CLIENT, the docker run arguments that keep what MAVEN_BUILD
+# downloads in ~/.cache/changeport/maven, which CI caches (ci.yml).
+# Usage: prepare_maven_client
+prepare_maven_client() {
+  local repository="$HOME/.cache/changeport/maven"
+  mkdir -p "$repository"
+  # shellcheck disable=SC2034 # the tests with Java clients use it
+  MAVEN_CLIENT=(-v "$repository:/root/.m2/repository")
 }
 
 # Waits until a customer's registry gateway has rolled and its old pods,

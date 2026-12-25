@@ -297,7 +297,8 @@ public class Reader {
 }
 JAVA
 done
-read=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" \
+prepare_maven_client
+read=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${MAVEN_CLIENT[@]}" \
   -e "REGISTRY=https://$REGISTRY_HOST" -e "KAFKA_USERNAME=$username" -e "KAFKA_PASSWORD=$kafka_password" -e "TOPIC=$topic" \
   "$MAVEN_IMAGE" bash -c 'set -eo pipefail
     for version in 3 4; do

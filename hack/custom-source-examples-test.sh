@@ -123,6 +123,7 @@ cat >"$work/java/pom.xml" <<POM
 </project>
 POM
 
+prepare_maven_client
 # Runs a language's example once as the doc has it against one topic, then
 # its copy once per order against the other, in one container that installs
 # its client as the doc says.
@@ -131,7 +132,7 @@ run_example() {
   local language=$1 output
   log "Running the doc's ${heading[$language]} example"
   # shellcheck disable=SC2016 # it expands in the container
-  if ! output=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=source-$source" \
+  if ! output=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" "${MAVEN_CLIENT[@]}" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=source-$source" \
     -e "KAFKA_PASSWORD=$password" -e "SCHEMA_REGISTRY_URL=https://$REGISTRY_HOST" -e "SHOWN=$shown" -e "SHARED=$shared" -e "ORDERS=$orders" \
     -v "$work/$language:/example:ro" "$2" bash -c "set -eo pipefail
       cp -R /example /app && cd /app
