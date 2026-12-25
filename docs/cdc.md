@@ -256,6 +256,11 @@ include, so `Ready` keeps meaning that clients can connect.
         for a failed task, and the restarted task resumes it.
       - Otherwise the signal is lost, unanswered, and the controller asks
         again five minutes after it first asked.
+      - A heartbeat every 10 seconds rather than 60 gives the race more
+        chances. Measured on kind, adding three tables of 3,000 rows at a
+        time, 45 of 45 copies finished at either interval, without an
+        exception, in 95 to 135 seconds a round at 60 seconds and 83 to 135
+        at 10. That few copies rules out frequent losses, not rare ones.
     - It follows the progress in the notification topic, decoding the
       notifications' Avro with their schemas from the registry.
     - Each table's status shows its snapshot, Pending, Running, Done or
