@@ -369,6 +369,31 @@ func (e *engines) woken(t *testing.T) bool {
 	}
 }
 
+// TestAChangedPaceWakesTheEngine: the engine sets its next catch-up by the new
+// pace, so that one set from once a day to every minute does not wait out its
+// day first.
+func TestAChangedPaceWakesTheEngine(t *testing.T) {
+	source := &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace}}
+	destination := landingDestination()
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+	syncOnce(t, s)
+	if e.woken(t) {
+		t.Error("the engine was woken with nothing changed")
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	destination.Spec.IntervalSeconds = 300
+	if err := c.Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if !e.woken(t) {
+		t.Error("the changed pace did not wake the engine")
+	}
+}
+
 func TestResyncRequestsAndScansWakeTheEngine(t *testing.T) {
 	source := &v1alpha1.PostgresSource{
 		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace},

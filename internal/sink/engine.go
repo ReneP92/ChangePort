@@ -220,7 +220,8 @@ func (e *Engine) acquire(ctx context.Context) (func(), error) {
 // each time as latest has the destination then, so that the tables it has
 // and their snapshots' progress take effect without a restart. Woken, it
 // does only its tables' resyncs' work, between its catch-ups, so that a
-// resync does not wait for a destination's pace, which can be a day.
+// resync does not wait for a destination's pace, which can be a day, and
+// sets the next catch-up by the pace as it is then.
 // Whenever it signs in anew, it first aborts the open transactions a killed
 // sink of the destination left.
 func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
@@ -235,6 +236,7 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 	}()
 	aborted := false
 	next := time.Now()
+	var caughtUp time.Time
 	for {
 		timer := time.NewTimer(time.Until(next))
 		full := true
@@ -269,7 +271,11 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 			e.logger().Warn("catching up failed", "destination", d.Name, "resyncs only", !full, "error", err.Error())
 		}
 		if full {
-			next = started.Add(interval)
+			caughtUp = started
+		}
+		// Woken, too, as the pace may be another than at the last catch-up.
+		if !caughtUp.IsZero() {
+			next = caughtUp.Add(interval)
 			e.Metrics.due(d.Name, next)
 		}
 	}
