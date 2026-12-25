@@ -153,7 +153,7 @@ func TestCustomSourcesSayWhetherTheyWrite(t *testing.T) {
 
 	// One source's page asks for its user alone.
 	status, body = send(t, f.handler, http.MethodGet, "/api/customer/sources/stopped", member, "")
-	if a := customSource(t, body).Activity; status != 200 || a == nil || a.State != api.Idle || !a.LastWriteAt.Equal(stopped) {
+	if a := customSource(t, body).Activity; status != 200 || a == nil || a.State != api.CustomSourceActivityStateIdle || !a.LastWriteAt.Equal(stopped) {
 		t.Errorf("the stopped source's page = %d %s", status, body)
 	}
 }

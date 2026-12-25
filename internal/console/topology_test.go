@@ -184,16 +184,31 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
 	shop := v1alpha1.PostgresSource{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop"},
 		Spec:       v1alpha1.PostgresSourceSpec{Tables: tables},
-		Status: v1alpha1.PostgresSourceStatus{Phase: v1alpha1.PhaseStreaming, Tables: []v1alpha1.TableStatus{
-			{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone},
-			{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotRunning},
-		}},
+		Status: v1alpha1.PostgresSourceStatus{
+			Phase: v1alpha1.PhaseStreaming,
+			Tables: []v1alpha1.TableStatus{
+				{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone},
+				{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotRunning},
+			},
+			// It stopped reading its database, though it runs.
+			Slot: &v1alpha1.SlotStatus{CheckedAt: metav1.NewTime(now.Add(-10 * time.Second)), BehindSince: &metav1.Time{Time: now.Add(-4 * time.Minute)}},
+		},
 	}
-	// A paused source's last report is stale.
+	// Reads its database, 5 seconds after its changes.
+	hr := v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "hr"},
+		Spec:       v1alpha1.PostgresSourceSpec{Tables: tables[:1]},
+		Status: v1alpha1.PostgresSourceStatus{
+			Phase: v1alpha1.PhaseStreaming, Slot: &v1alpha1.SlotStatus{CheckedAt: metav1.NewTime(now.Add(-10 * time.Second))},
+		},
+	}
+	// A paused source's last report is stale, and it reads nothing.
 	paused := v1alpha1.PostgresSource{
 		ObjectMeta: metav1.ObjectMeta{Name: "crm"},
 		Spec:       v1alpha1.PostgresSourceSpec{Tables: tables[:1]},
-		Status:     v1alpha1.PostgresSourceStatus{Phase: v1alpha1.PhaseStopped},
+		Status: v1alpha1.PostgresSourceStatus{
+			Phase: v1alpha1.PhaseStopped, Slot: &v1alpha1.SlotStatus{CheckedAt: metav1.NewTime(now), BehindSince: &metav1.Time{Time: now.Add(-time.Hour)}},
+		},
 	}
 	// A source that has read no change yet, which Debezium reports as -1.
 	fresh := v1alpha1.PostgresSource{
@@ -222,33 +237,33 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
 	late.Spec.Tables = tables[:1]
 
 	thresholds := v1alpha1.DefaultAlertSettings
-	thresholds.SourceBehind.Seconds = 600
 	thresholds.DestinationBehind.Seconds = 1800
 	ago := func(d time.Duration) float64 { return float64(now.Add(-d).Unix()) }
 	got := buildPipelines(pipelineInputs{
-		sources:      []v1alpha1.PostgresSource{shop, paused, fresh, gone},
+		sources:      []v1alpha1.PostgresSource{shop, paused, fresh, gone, hr},
 		destinations: []v1alpha1.SnowflakeDestination{lake, archive, reports, late},
-		thresholds:   thresholds,
-		values: map[metrics.Query][]metrics.Series{
-			metrics.MessagesIn:   {series(12, "topic", "shop.public.orders"), series(3, "topic", "crm.public.orders")},
-			metrics.BytesIn:      {series(4800, "topic", "shop.public.orders")},
-			metrics.SourceBehind: {series(700, "source", "shop"), series(5, "source", "crm"), series(-0.001, "source", "fresh")},
+		delivery: deliveryInputs{thresholds: thresholds, now: now, values: map[metrics.Query][]metrics.Series{
+			metrics.LagMessages: {
+				series(0, "consumer_group", "changeport.sink.lake", "topic", "shop.public.orders"),
+				series(40, "consumer_group", "changeport.sink.reports", "topic", "shop.public.orders"),
+			},
+			metrics.LagMeasured: {
+				series(ago(5*time.Second), "consumer_group", "changeport.sink.lake", "topic", "shop.public.orders"),
+				series(ago(5*time.Second), "consumer_group", "changeport.sink.reports", "topic", "shop.public.orders"),
+			},
 			metrics.SinkCaughtUp: {
 				series(ago(4*time.Second), "destination", "lake", "table", "public.orders"),
 				series(ago(3*time.Hour), "destination", "lake", "table", "public.customers"),
 				series(ago(3*time.Hour), "destination", "archive", "table", "public.orders"),
 				// Past its pace of an hour and 30 minutes more.
 				series(ago(91*time.Minute), "destination", "reports", "table", "public.orders"),
-				// Of an earlier destination of the name.
-				series(ago(48*time.Hour), "destination", "archive", "table", "public.customers"),
 			},
-			metrics.SinkLandingSince: {
-				series(ago(2*time.Hour), "destination", "late", "table", "public.orders"),
-				// It has caught up since.
-				series(ago(5*time.Hour), "destination", "lake", "table", "public.orders"),
-				// Of an earlier destination of the name.
-				series(ago(48*time.Hour), "destination", "archive", "table", "public.customers"),
-			},
+			metrics.SinkLandingSince: {series(ago(2*time.Hour), "destination", "late", "table", "public.orders")},
+		}},
+		values: map[metrics.Query][]metrics.Series{
+			metrics.MessagesIn:   {series(12, "topic", "shop.public.orders"), series(3, "topic", "crm.public.orders")},
+			metrics.BytesIn:      {series(4800, "topic", "shop.public.orders")},
+			metrics.SourceBehind: {series(700, "source", "shop"), series(5, "source", "crm"), series(5, "source", "hr"), series(-0.001, "source", "fresh")},
 		},
 		merged: map[string]mergedRate{"lake/public.orders": {rows: 10, bytes: 4000}},
 		now:    now,
@@ -286,17 +301,28 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
     "bytesPerSecond": 0,
     "changesPerSecond": 0,
     "schema": "public",
+    "snapshot": "Pending",
+    "source": "hr",
+    "sourceBehind": false,
+    "sourceBehindSeconds": 5,
+    "sourceState": "Streaming",
+    "table": "orders",
+    "topic": "hr.public.orders",
+    "warehouseTables": []
+  },
+  {
+    "bytesPerSecond": 0,
+    "changesPerSecond": 0,
+    "schema": "public",
     "snapshot": "Running",
     "source": "shop",
     "sourceBehind": true,
-    "sourceBehindSeconds": 700,
+    "sourceBehindSeconds": 240,
     "sourceState": "Streaming",
     "table": "customers",
     "topic": "shop.public.customers",
     "warehouseTables": [
       {
-        "behind": false,
-        "behindSeconds": 10800,
         "bytesPerSecond": 0,
         "destination": "lake",
         "intervalSeconds": 60,
@@ -307,7 +333,6 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
         "state": "Stopped"
       },
       {
-        "behind": false,
         "bytesPerSecond": 0,
         "destination": "archive",
         "intervalSeconds": 900,
@@ -325,15 +350,19 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
     "snapshot": "Done",
     "source": "shop",
     "sourceBehind": true,
-    "sourceBehindSeconds": 700,
+    "sourceBehindSeconds": 240,
     "sourceState": "Streaming",
     "table": "orders",
     "topic": "shop.public.orders",
     "warehouseTables": [
       {
-        "behind": false,
-        "behindSeconds": 4,
         "bytesPerSecond": 4000,
+        "delivery": {
+          "caughtUpAt": "2026-12-05T11:59:56Z",
+          "sourceBehindSince": "2026-12-05T11:56:00Z",
+          "state": "SourceBehind",
+          "waiting": 0
+        },
         "destination": "lake",
         "intervalSeconds": 60,
         "name": "ORDERS",
@@ -342,8 +371,6 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
         "state": "Merging"
       },
       {
-        "behind": false,
-        "behindSeconds": 10800,
         "bytesPerSecond": 0,
         "destination": "archive",
         "intervalSeconds": 900,
@@ -353,9 +380,13 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
         "state": "Pending"
       },
       {
-        "behind": true,
-        "behindSeconds": 5460,
         "bytesPerSecond": 0,
+        "delivery": {
+          "caughtUpAt": "2026-12-05T10:29:00Z",
+          "sourceBehindSince": "2026-12-05T11:56:00Z",
+          "state": "Late",
+          "waiting": 40
+        },
         "destination": "reports",
         "intervalSeconds": 3600,
         "name": "ORDERS",
@@ -364,8 +395,12 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
         "state": "Merging"
       },
       {
-        "behind": true,
         "bytesPerSecond": 0,
+        "delivery": {
+          "landingSince": "2026-12-05T10:00:00Z",
+          "sourceBehindSince": "2026-12-05T11:56:00Z",
+          "state": "Late"
+        },
         "destination": "late",
         "intervalSeconds": 60,
         "name": "ORDERS",
@@ -383,14 +418,12 @@ func TestPipelinesFollowTablesIntoTheWarehouse(t *testing.T) {
 
 // TestTheTopologyFollowsPipelines: the topology's pipelines come from the
 // customer's sources and destinations, with each destination's rates over
-// two of its paces and what is behind by the customer's thresholds.
+// two of its paces, and whether its tables have everything.
 func TestTheTopologyFollowsPipelines(t *testing.T) {
 	f := newFixture(t)
-	f.sources.addApp("public.orders", "public.customers")
+	app := f.sources.addApp("public.orders", "public.customers")
+	app.Status.Slot = &v1alpha1.SlotStatus{CheckedAt: metav1.Now()}
 	f.destinations.addWarehouse("public.orders")
-	// orders caught up at 09:40 (fakeCaughtUp), long past its pace of 15
-	// minutes and the customer's 30 more.
-	f.alertSettings.settings["acme"] = &v1alpha1.AlertSettings{Spec: v1alpha1.DefaultAlertSettings}
 	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
 	status, body, _ := get(t, f.handler, "/api/customer/topology", member)
 	if status != 200 {
@@ -402,7 +435,7 @@ func TestTheTopologyFollowsPipelines(t *testing.T) {
 	}
 	orders := got[1].WarehouseTables[0]
 	if orders.Destination != "warehouse" || orders.Name != "ORDERS" || orders.IntervalSeconds != 900 ||
-		orders.RowsPerSecond != 2 || orders.BytesPerSecond != 800 || orders.BehindSeconds == nil || !orders.Behind {
+		orders.RowsPerSecond != 2 || orders.BytesPerSecond != 800 || orders.Delivery == nil || orders.Delivery.State != api.TableDeliveryStateWaiting {
 		t.Errorf("the warehouse table of orders %+v", orders)
 	}
 }

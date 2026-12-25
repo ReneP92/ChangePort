@@ -30,6 +30,16 @@ func TestExpr(t *testing.T) {
 			`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{tenant="acme"}[30d]))`,
 		},
 		{
+			"when every destination catches up next", SinkNextCatchUp,
+			Filter{},
+			`max by (destination) (changeport_sink_next_catch_up_timestamp_seconds{tenant="acme"})`,
+		},
+		{
+			"when a group's lag was measured", LagMeasured,
+			Filter{ConsumerGroup: "billing"},
+			`max by (consumer_group, topic) (changeport_consumergroup_lag_measured_timestamp_seconds{tenant="acme", consumer_group="billing"})`,
+		},
+		{
 			"rows merged over an hour", MergedRows,
 			Filter{Window: time.Hour},
 			`sum by (destination, table) (increase(changeport_sink_rows_merged_total{tenant="acme"}[3600s])) / 3600`,

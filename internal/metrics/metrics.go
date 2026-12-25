@@ -46,6 +46,9 @@ const (
 	// looks up (23 hours), so LagSeconds is a lower bound, per group and
 	// topic.
 	LagCapped Query = "lag_capped"
+	// LagMeasured is when each consumer group's lag was last measured, per
+	// group and topic.
+	LagMeasured Query = "lag_measured"
 
 	// UnderReplicated is the partitions with fewer in-sync replicas than
 	// replicas, over all brokers.
@@ -154,6 +157,12 @@ const (
 	// table since. A table that has not caught up since is behind from
 	// then, as its alert has it.
 	SinkLandingSince Query = "sink_landing_since"
+	// SinkFailingSince is when the catch-ups of each table of each Snowflake
+	// destination began failing on errors the sink tries again, while they do.
+	SinkFailingSince Query = "sink_failing_since"
+	// SinkNextCatchUp is when each Snowflake destination's tables next catch
+	// up, per destination; in the past while they do.
+	SinkNextCatchUp Query = "sink_next_catch_up"
 	// MergedRows and MergedBytes are the rows of warehouse tables each
 	// table's changes inserted, updated or marked deleted, and the bytes
 	// of those changes' messages, per second over the window, per
@@ -236,6 +245,7 @@ var definitions = map[Query]definition{
 	LagSeconds:  {`max by (consumer_group, topic) (changeport_consumergroup_lag_seconds{%s})`, perGroup},
 	LagMessages: {`sum by (consumer_group, topic) (changeport_consumergroup_lag_messages{%s})`, perGroup},
 	LagCapped:   {`max by (consumer_group, topic) (changeport_consumergroup_lag_capped{%s})`, perGroup},
+	LagMeasured: {`max by (consumer_group, topic) (changeport_consumergroup_lag_measured_timestamp_seconds{%s})`, perGroup},
 	// Every broker reports its own partitions; every controller reports the
 	// controller's counts, but only the active one knows them.
 	UnderReplicated:   {`sum(kafka_server_replicamanager_underreplicatedpartitions{%s})`, perCluster},
@@ -281,6 +291,8 @@ var definitions = map[Query]definition{
 
 	SinkCaughtUp:     {`max by (destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds{%s}[{retention}]))`, perSinkTable},
 	SinkLandingSince: {`max by (destination, table) (changeport_sink_landing_since_timestamp_seconds{%s})`, perSinkTable},
+	SinkFailingSince: {`max by (destination, table) (changeport_sink_failing_since_timestamp_seconds{%s})`, perSinkTable},
+	SinkNextCatchUp:  {`max by (destination) (changeport_sink_next_catch_up_timestamp_seconds{%s})`, perSinkTable},
 	MergedRows:       {`sum by (destination, table) (increase(changeport_sink_rows_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
 	MergedBytes:      {`sum by (destination, table) (increase(changeport_sink_bytes_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
 
@@ -311,13 +323,13 @@ func usageIncrease(counter, by string) string {
 // Queries lists every named query.
 func Queries() []Query {
 	return []Query{
-		BytesIn, BytesOut, MessagesIn, LocalSize, RemoteSize, LagSeconds, LagMessages, LagCapped,
+		BytesIn, BytesOut, MessagesIn, LocalSize, RemoteSize, LagSeconds, LagMessages, LagCapped, LagMeasured,
 		UnderReplicated, UnderMinISR, OfflinePartitions, ActiveControllers, ActiveBrokers, FencedBrokers,
 		ProducerBytes, ConsumerBytes,
 		MessagesInRecent, ConsumedMessages, LagSecondsEarlier, LostPartitions, OffsetResets, PartitionSize,
 		ProducerSends, ProducerErrors, ProducerRetries, ProducerTopicErrors, ProducerAborts, BytesRejected,
 		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp, DeliveredRows, DeliveredBytes,
-		SinkLandingSince, MergedRows, MergedBytes, SourceBehind,
+		SinkLandingSince, SinkFailingSince, SinkNextCatchUp, MergedRows, MergedBytes, SourceBehind,
 		UserBytesIn, UserLastWrite, ProducerRecords, ProducerInstances,
 	}
 }

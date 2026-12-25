@@ -717,6 +717,7 @@ func TestCreatingASourceNeedsAReadyDatabaseAndRoom(t *testing.T) {
 
 func TestReadingASourcesStatus(t *testing.T) {
 	f := newFixture(t)
+	behindSince := metav1.NewTime(time.Date(2026, 12, 25, 10, 42, 0, 0, time.UTC))
 	source := f.sources.addApp("public.orders", "public.customers")
 	source.Status = v1alpha1.PostgresSourceStatus{
 		Phase: v1alpha1.PhaseSnapshotting,
@@ -725,12 +726,13 @@ func TestReadingASourcesStatus(t *testing.T) {
 			Message: "Copying the tables' rows.", ObservedGeneration: 1,
 		}},
 		Tables: []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, RowsCopied: 400, RowsEstimated: 1200}},
-		Slot:   &v1alpha1.SlotStatus{Name: "changeport_app_k3x9q2", Active: true, RetainedWALBytes: 4096, WALStatus: "reserved", CheckedAt: metav1.Now()},
+		Slot:   &v1alpha1.SlotStatus{Name: "changeport_app_k3x9q2", Active: true, RetainedWALBytes: 4096, WALStatus: "reserved", CheckedAt: metav1.Now(), BehindSince: &behindSince},
 	}
 	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
 	_, body, _ := get(t, f.handler, "/api/customer/sources/app", member)
 	got := postgresSource(t, body)
 	if !got.Ready || got.Phase != v1alpha1.PhaseSnapshotting || got.Reason != "Snapshotting" || got.Slot == nil || got.Slot.RetainedWALBytes != 4096 ||
+		got.Slot.BehindSince == nil || !got.Slot.BehindSince.Equal(behindSince.Time) ||
 		got.Slot.WalStatus == nil || got.DropSlotSQL != nil {
 		t.Errorf("source %s", body)
 	}

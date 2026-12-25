@@ -395,7 +395,8 @@ func TestCreatingADestinationSaysWhatIsWrong(t *testing.T) {
 // A destination's status, as the controller and the sink write it.
 func TestADestinationSaysHowFarEachTableIs(t *testing.T) {
 	f := newFixture(t)
-	f.sources.addApp("public.orders", "public.customers")
+	app := f.sources.addApp("public.orders", "public.customers")
+	app.Status.Slot = &v1alpha1.SlotStatus{CheckedAt: metav1.Now()}
 	destination := f.destinations.addWarehouse("public.orders", "public.customers")
 	merged := metav1.NewTime(time.Date(2026, 11, 29, 9, 30, 0, 0, time.UTC))
 	destination.Status.Tables = []v1alpha1.DestinationTableStatus{
@@ -417,20 +418,29 @@ func TestADestinationSaysHowFarEachTableIs(t *testing.T) {
 	}
 	orders, customers := got.Tables[0], got.Tables[1]
 	if orders.State != api.DestinationTableStatusStateMerging || orders.RowsMerged != 1200 || !orders.LatestChangeAt.Equal(merged.Time) || orders.Message != nil ||
-		orders.CaughtUpAt == nil || !orders.CaughtUpAt.Equal(fakeCaughtUp) {
+		orders.Delivery == nil || orders.Delivery.State != api.TableDeliveryStateWaiting || orders.Delivery.Waiting == nil || *orders.Delivery.Waiting != 240 ||
+		orders.Delivery.CaughtUpAt == nil || !orders.Delivery.CaughtUpAt.Equal(fakeCaughtUp) {
 		t.Errorf("orders %+v", orders)
 	}
-	// The sink has not caught customers up since it started.
+	// Its state says that it stopped, so nothing says how far it is.
 	if customers.State != api.DestinationTableStatusStateStopped || customers.Message == nil || !strings.HasSuffix(*customers.Message, "resync the table.") ||
-		customers.CaughtUpAt != nil {
+		customers.Delivery != nil {
 		t.Errorf("customers %+v", customers)
 	}
 	if status, body, _ := get(t, f.handler, "/api/customer/destinations", member); status != 200 || len(decode[api.DestinationList](t, body).Destinations) != 1 {
 		t.Errorf("the list = %d %s", status, body)
 	}
+	// Past its pace and the customer's own threshold, orders is late.
+	destination.Spec.IntervalSeconds = 60
+	thresholds := v1alpha1.DefaultAlertSettings
+	thresholds.DestinationBehind.Seconds = 60
+	f.alertSettings.settings["acme"] = &v1alpha1.AlertSettings{Spec: thresholds}
+	if _, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", member); decode[api.Destination](t, body).Tables[0].Delivery.State != api.TableDeliveryStateLate {
+		t.Errorf("5 minutes after orders caught up, at a pace of a minute and a threshold of another, it is not late: %s", body)
+	}
 	// A destination of the name made after orders caught up is another's.
 	destination.CreationTimestamp = metav1.NewTime(fakeCaughtUp.Add(time.Minute))
-	if _, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", member); decode[api.Destination](t, body).Tables[0].CaughtUpAt != nil {
+	if _, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", member); decode[api.Destination](t, body).Tables[0].Delivery.CaughtUpAt != nil {
 		t.Errorf("a new destination of the name has its tables caught up at an earlier one's time: %s", body)
 	}
 	if status, body, _ := get(t, f.handler, "/api/customer/destinations/lake", member); status != 404 || !strings.Contains(body, "There is no Snowflake destination lake.") {

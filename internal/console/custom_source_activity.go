@@ -72,14 +72,14 @@ func (s *Server) customSourcesActivity(ctx context.Context, customerID string, s
 func sourceActivity(created time.Time, rate float64, lastWrite, now time.Time) api.CustomSourceActivity {
 	switch {
 	case rate > 0:
-		return api.CustomSourceActivity{State: api.Writing, BytesPerSecond: float32(rate)}
+		return api.CustomSourceActivity{State: api.CustomSourceActivityStateWriting, BytesPerSecond: float32(rate)}
 	// What an earlier source of the name wrote is not this one's.
 	case !lastWrite.IsZero() && !lastWrite.Before(created):
-		return api.CustomSourceActivity{State: api.Idle, LastWriteAt: ptr.To(lastWrite)}
+		return api.CustomSourceActivity{State: api.CustomSourceActivityStateIdle, LastWriteAt: ptr.To(lastWrite)}
 	case now.Sub(created) > metrics.Retention:
-		return api.CustomSourceActivity{State: api.Idle}
+		return api.CustomSourceActivity{State: api.CustomSourceActivityStateIdle}
 	}
-	return api.CustomSourceActivity{State: api.Waiting}
+	return api.CustomSourceActivity{State: api.CustomSourceActivityStateWaiting}
 }
 
 // GetSourceActivity implements api.StrictServerInterface: what a custom

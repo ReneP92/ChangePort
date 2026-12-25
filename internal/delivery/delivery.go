@@ -58,12 +58,11 @@ type Table struct {
 // SnowflakeTableBehind follows the same rule for Late
 // (deploy/base/alerting/rules/snowflake-destinations.yaml).
 func Judge(t Table) State {
-	measured := t.Lag != nil && t.fresh(t.Lag.MeasuredAt)
 	since := t.CaughtUpAt
 	if since.IsZero() {
 		since = t.LandingSince
 	}
-	nothingWaits := measured && t.Lag.Messages == 0
+	nothingWaits := t.LagKnown() && t.Lag.Messages == 0
 	overdue := !since.IsZero() && t.Now.Sub(since) > t.Pace+t.Threshold
 	switch {
 	case overdue && !nothingWaits:
@@ -72,13 +71,20 @@ func Judge(t Table) State {
 		return Starting
 	case t.Source != nil && !t.Source.BehindSince.IsZero():
 		return SourceBehind
-	case !measured, t.Source != nil && !t.fresh(t.Source.CheckedAt):
+	case !t.LagKnown(), t.Source != nil && !t.fresh(t.Source.CheckedAt):
 		return Unknown
 	case t.Lag.Messages > 0:
 		return Waiting
 	default:
 		return UpToDate
 	}
+}
+
+// LagKnown reports whether the table's lag tells what waits for it: it was
+// measured lately, and the table caught up once. Until then its consumer
+// group's position may be one an earlier destination of the name left.
+func (t Table) LagKnown() bool {
+	return t.Lag != nil && t.fresh(t.Lag.MeasuredAt) && !t.CaughtUpAt.IsZero()
 }
 
 func (t Table) fresh(measuredAt time.Time) bool { return t.Now.Sub(measuredAt) <= Fresh }
