@@ -1332,7 +1332,7 @@ type CustomSource struct {
 	Phase string `json:"phase"`
 	Ready bool   `json:"ready"`
 
-	// Reason Pending, Starting, Ready, WaitingForUser, RotatingPassword, TopicRefused, Unreachable or Deleting
+	// Reason Pending, Starting, Ready, WaitingForUser, RotatingPassword, WaitingForRegistry, TopicRefused, Unreachable or Deleting
 	Reason string              `json:"reason"`
 	Topics []CustomSourceTopic `json:"topics"`
 

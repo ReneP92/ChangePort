@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/customsource"
+	"github.com/ReneP92/changeport/internal/registrygateway"
 	"github.com/ReneP92/changeport/internal/schemaregistry"
 )
 
@@ -453,5 +455,94 @@ func TestDeletedCustomSourceWaitsForItsUser(t *testing.T) {
 	// Its topics' rules stay.
 	if len(subjects.held) != 0 {
 		t.Errorf("the registry was changed: %v", subjects.held)
+	}
+}
+
+type fakeGateways struct {
+	accept bool
+	err    error
+	asked  []registrygateway.KnownSource
+}
+
+func (f *fakeGateways) Accept(_ context.Context, _ string, source registrygateway.KnownSource) (bool, error) {
+	f.asked = append(f.asked, source)
+	return f.accept, f.err
+}
+
+// A source is ready once the registry gateways accept it, and stays so
+// while they roll for another; a new topic or a new password has them asked
+// again.
+func TestCustomSourceWaitsForTheRegistryGateways(t *testing.T) {
+	source := newCustomSource()
+	gateways := &fakeGateways{}
+	r, c := newCustomSourceReconciler(t, &fakeTopics{topics: freshTopics}, &fakeSubjects{}, source, userSecret(testNow.Add(-time.Hour)))
+	r.Gateways = gateways
+	waits := func(when string) {
+		t.Helper()
+		gateways.accept = false
+		if result := reconcileCustomSource(t, r); result.RequeueAfter != pollInterval {
+			t.Errorf("%s: requeue after %v while the gateways don't accept the source", when, result.RequeueAfter)
+		}
+		got := getCustomSource(t, c)
+		if ready := customSourceReady(t, got); ready.Reason != v1alpha1.CustomSourceReasonWaitingForRegistry || got.Status.Phase != v1alpha1.CustomSourcePending ||
+			!strings.Contains(ready.Message, "user source-shop") {
+			t.Fatalf("%s: phase %q, Ready = %s %q", when, got.Status.Phase, ready.Reason, ready.Message)
+		}
+	}
+	becomesReady := func(when string) {
+		t.Helper()
+		gateways.accept = true
+		reconcileCustomSource(t, r)
+		if ready := customSourceReady(t, getCustomSource(t, c)); ready.Status != metav1.ConditionTrue {
+			t.Fatalf("%s: Ready = %s %q", when, ready.Reason, ready.Message)
+		}
+	}
+
+	waits("a new source")
+	becomesReady("a new source")
+	want := registrygateway.KnownSource{Name: "shop", Topics: []string{"orders", "payments"}, Digest: registrygateway.PasswordDigest([]byte("secret"))}
+	if asked := gateways.asked[0]; !reflect.DeepEqual(asked, want) {
+		t.Errorf("asked the gateways for %+v, want %+v", asked, want)
+	}
+
+	gateways.accept, gateways.asked = false, nil
+	reconcileCustomSource(t, r)
+	if ready := customSourceReady(t, getCustomSource(t, c)); ready.Status != metav1.ConditionTrue || len(gateways.asked) != 0 {
+		t.Errorf("a ready source asks the gateways again: Ready = %s %q", ready.Reason, ready.Message)
+	}
+
+	changed := getCustomSource(t, c)
+	changed.Spec.Topics = []string{"orders"}
+	changed.Generation++
+	if err := c.Update(t.Context(), changed); err != nil {
+		t.Fatal(err)
+	}
+	waits("changed topics")
+	becomesReady("changed topics")
+
+	// Strimzi may have made the password asked for before the controller
+	// sees the request.
+	rotated := getCustomSource(t, c)
+	rotated.Annotations = map[string]string{v1alpha1.RotatePasswordAnnotation: testNow.Add(-2 * time.Hour).Format(time.RFC3339)}
+	if err := c.Update(t.Context(), rotated); err != nil {
+		t.Fatal(err)
+	}
+	waits("a new password")
+	becomesReady("a new password")
+}
+
+// A topic a Postgres source's prefix has since covered is not the custom
+// source's at the gateways either, which must not hold it up.
+func TestCustomSourceDoesNotWaitForATopicThatIsAPostgresSources(t *testing.T) {
+	source := newCustomSource()
+	source.Spec.Topics = []string{"orders", "db.orders"}
+	source.Status.Topics = []v1alpha1.CustomSourceTopic{{Name: "orders"}, {Name: "db.orders"}}
+	postgres := &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Namespace: sourcesNamespaceName, Name: "db"}}
+	gateways := &fakeGateways{accept: true}
+	r, _ := newCustomSourceReconciler(t, &fakeTopics{}, &fakeSubjects{}, source, postgres, userSecret(testNow.Add(-time.Hour)))
+	r.Gateways = gateways
+	reconcileCustomSource(t, r)
+	if len(gateways.asked) != 1 || !slices.Equal(gateways.asked[0].Topics, []string{"orders"}) {
+		t.Errorf("asked the gateways for %+v, want topic orders alone", gateways.asked)
 	}
 }

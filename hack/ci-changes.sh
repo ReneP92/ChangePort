@@ -119,7 +119,7 @@ while IFS= read -r file; do
   # the destinations suite runs as the customer and write its custom
   # source's topics.
   cmd/sink/* | images/sink/* | internal/cdc/* | internal/tail/* | api/v1alpha1/snowflakedestination* | api/v1alpha1/postgressource* | \
-    api/v1alpha1/customsource* | cmd/registry-gateway/* | images/registry-gateway/* | internal/provisioning/templates/* | \
+    api/v1alpha1/customsource* | cmd/registry-gateway/* | internal/registrygateway/* | internal/controller/registrygateways* | images/registry-gateway/* | internal/provisioning/templates/* | \
     internal/controller/snowflakedestination* | internal/controller/destination* | internal/controller/postgressource* | \
     internal/controller/customsource* | internal/controller/resyncs* | internal/controller/snapshot* | deploy/base/source-postgres/* | \
     cmd/cdcsql/* | cmd/snowflakesql/* | cmd/customwriter/*)

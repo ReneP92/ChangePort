@@ -1700,8 +1700,9 @@ spec:
       port: {{ $.Runtime.RegistryGatewayPort }}
       targetPort: https
 ---
-# The gateway takes customers' connections from anywhere, and reaches only
-# DNS and the registry.
+# The gateway takes customers' connections from anywhere, tells the custom
+# source controller which sources it knows, and reaches only DNS and the
+# registry.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1715,6 +1716,11 @@ spec:
   ingress:
     - ports:
         - {protocol: TCP, port: 8443}
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.ConsoleNamespace }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: changeport-provisioner}}
+      ports:
+        - {protocol: TCP, port: 8080}
   egress:
     - ports:
         - {protocol: UDP, port: 53}

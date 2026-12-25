@@ -28,6 +28,7 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/customsource"
 	"github.com/ReneP92/changeport/internal/provisioning"
+	"github.com/ReneP92/changeport/internal/registrygateway"
 )
 
 // SubjectRules reads a customer's schema registry's subjects, and sets their
@@ -50,12 +51,17 @@ type SubjectRules interface {
 //     what changes in its schemas still do to consumers;
 //   - makes a new password when an admin asks, by deleting the user's
 //     Secret, which Strimzi writes anew;
+//   - has the source ready only once the registry gateways accept what is
+//     new of it, its user, its password or a topic;
 //   - once the source is deleted, lets it go when its user is gone; its
 //     topics, their schemas and their rules stay.
 type CustomSourceReconciler struct {
 	Client   client.Client
 	Topics   customsource.Topics
 	Registry SubjectRules
+	// Gateways are the customers' registry gateways; nil where the platform
+	// runs none.
+	Gateways Gateways
 	// PollInterval is how soon a source that is not ready is looked at
 	// again: neither Strimzi's Secret nor a topic's coming reconciles it.
 	PollInterval time.Duration
@@ -128,6 +134,15 @@ func (r *CustomSourceReconciler) reconcile(ctx context.Context, req ctrl.Request
 		ready = notReady(v1alpha1.CustomSourceReasonRotatingPassword, fmt.Sprintf("Making a new password for user %s. The old one no longer works.", user))
 	case secret == nil:
 		ready = notReady(v1alpha1.CustomSourceReasonWaitingForUser, fmt.Sprintf("Waiting for Kafka to make user %s's password.", user))
+	default:
+		accepted, err := r.accepted(ctx, &source, status, secret)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !accepted {
+			ready = notReady(v1alpha1.CustomSourceReasonWaitingForRegistry, fmt.Sprintf(
+				"The schema registry is learning user %s, its password and its topics, which usually takes a minute or two. Until then it may refuse what is new.", user))
+		}
 	}
 	status.Phase = v1alpha1.CustomSourcePending
 	if ready.Status == metav1.ConditionTrue {
@@ -204,6 +219,40 @@ func (r *CustomSourceReconciler) rotate(ctx context.Context, source *v1alpha1.Cu
 	return false, 0, nil
 }
 
+// accepted reports whether the registry gateways let the source's programs
+// in, with its password and for its topics. Once they do, it stays so until
+// the source's topics change or an admin asks for a new password: a gateway
+// that starts later knows them from the start, so another source's rolling
+// them holds up only that one.
+func (r *CustomSourceReconciler) accepted(ctx context.Context, source *v1alpha1.CustomSource, status *v1alpha1.CustomSourceStatus, secret *corev1.Secret) (bool, error) {
+	before := meta.FindStatusCondition(source.Status.Conditions, v1alpha1.ConditionReady)
+	if r.Gateways == nil || before != nil && before.Status == metav1.ConditionTrue && before.ObservedGeneration == source.Generation &&
+		status.PasswordRotatedAt.Equal(source.Status.PasswordRotatedAt) {
+		return true, nil
+	}
+	postgres, err := r.postgresSources(ctx, source.Namespace)
+	if err != nil {
+		return false, err
+	}
+	return r.Gateways.Accept(ctx, source.Namespace, registrygateway.KnownSource{
+		Name: source.Name, Topics: provisioning.CustomSourceWrites(source.Spec.Topics, postgres),
+		Digest: registrygateway.PasswordDigest(secret.Data["password"]),
+	})
+}
+
+// postgresSources names the Postgres sources in a namespace.
+func (r *CustomSourceReconciler) postgresSources(ctx context.Context, namespace string) ([]string, error) {
+	var list v1alpha1.PostgresSourceList
+	if err := r.Client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list the Postgres sources: %w", err)
+	}
+	names := make([]string, len(list.Items))
+	for i, source := range list.Items {
+		names[i] = source.Name
+	}
+	return names, nil
+}
+
 // joinTopics lets the source's topics join it, and drops those it no longer
 // writes. It returns the condition of a topic that cannot join, or of a
 // cluster it cannot reach.
@@ -217,13 +266,9 @@ func (r *CustomSourceReconciler) joinTopics(ctx context.Context, source *v1alpha
 	if len(pending) == 0 {
 		return nil, nil
 	}
-	var postgres v1alpha1.PostgresSourceList
-	if err := r.Client.List(ctx, &postgres, client.InNamespace(source.Namespace)); err != nil {
-		return nil, fmt.Errorf("list the Postgres sources: %w", err)
-	}
-	prefixes := make([]string, len(postgres.Items))
-	for i, other := range postgres.Items {
-		prefixes[i] = other.Name
+	prefixes, err := r.postgresSources(ctx, source.Namespace)
+	if err != nil {
+		return nil, err
 	}
 	// What the customer reads says what is out of reach, in words; the
 	// error is the operators', in the log. Until a topic has joined, what is

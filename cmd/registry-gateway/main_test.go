@@ -98,6 +98,10 @@ func TestServesWhileStopping(t *testing.T) {
 		}
 	}
 
+	if status, _, err := get("http://" + health + registrygateway.KnownSourcesPath); err != nil || status != http.StatusOK {
+		t.Errorf("GET %s = %d, %v; want 200", registrygateway.KnownSourcesPath, status, err)
+	}
+
 	stop()
 	for {
 		_, closes, err := get("https://" + listen)

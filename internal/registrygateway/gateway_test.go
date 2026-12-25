@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -866,5 +867,46 @@ func TestGatewayRefusesACustomSourcesWrongCredentials(t *testing.T) {
 		if status, body := f.do(t, http.MethodGet, "/subjects", c.username, c.password, ""); status != http.StatusUnauthorized {
 			t.Errorf("%q/%q: %d %s, want 401", c.username, c.password, status, body)
 		}
+	}
+}
+
+// The custom source controller learns which sources a gateway knows, and by
+// the password's digest whether it has the one Strimzi wrote last, but no
+// password.
+func TestGatewayListsTheCustomSourcesItKnows(t *testing.T) {
+	f := newFixture(t)
+	list := func() string {
+		recorder := httptest.NewRecorder()
+		f.gateway.ServeKnownSources(recorder, httptest.NewRequest(http.MethodGet, KnownSourcesPath, http.NoBody))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", KnownSourcesPath, recorder.Code)
+		}
+		return recorder.Body.String()
+	}
+	var known []KnownSource
+	if err := json.Unmarshal([]byte(list()), &known); err != nil {
+		t.Fatal(err)
+	}
+	want := []KnownSource{
+		{Name: "shop-app", Topics: []string{"orders", "payments"}, Digest: PasswordDigest([]byte(f.shopPassword))},
+		{Name: "pos", Topics: []string{"orders"}, Digest: PasswordDigest([]byte("p0s-p4ssword"))},
+		{Name: "billing", Topics: []string{"invoices"}},
+	}
+	if !reflect.DeepEqual(known, want) {
+		t.Errorf("known sources = %+v, want %+v", known, want)
+	}
+	if body := list(); strings.Contains(body, f.shopPassword) {
+		t.Errorf("the list gives a password away: %s", body)
+	}
+	file := f.gateway.config.CustomSources[0].PasswordFile
+	if err := os.WriteFile(file, []byte("a-new-one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body := list(); !strings.Contains(body, PasswordDigest([]byte("a-new-one"))) {
+		t.Errorf("the list misses the new password: %s", body)
+	}
+	// Customers' clients can't ask for it.
+	if status, _ := f.do(t, http.MethodGet, KnownSourcesPath, "admin", f.password, ""); status != http.StatusNotFound {
+		t.Errorf("GET %s as a customer = %d, want 404", KnownSourcesPath, status)
 	}
 }

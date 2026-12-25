@@ -92,7 +92,6 @@ SOURCE
 wait_source_streaming "$namespace" "$postgres_source"
 kubectl -n "$namespace" wait --for=condition=Ready "customsource/$custom_source" --timeout=3m >/dev/null ||
   die "source $custom_source is not ready: $(kubectl -n "$namespace" get customsource "$custom_source" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')"
-wait_registry_gateway_rolled "$customer"
 prepare_registry_client "$customer" "$work"
 
 log "Changing a row of $table, and writing an order as $custom_source"
@@ -104,7 +103,6 @@ pg -c "INSERT INTO $table VALUES (3, 7.00, '$marker-altered')"
 pg -c "TRUNCATE $table"
 custom_password=$(kubectl -n "$namespace" get secret "source-$custom_source" -o jsonpath='{.data.password}' | base64 -d)
 [[ -n $custom_password ]] || die "source $custom_source's user has no password"
-wait_registry_sign_in "source-$custom_source" "$custom_password"
 mkdir -p "$work/writer"
 doc_example "$ROOT/site/content/docs/custom-sources.md" "### Python" python >"$work/writer/example.py"
 if ! output=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=source-$custom_source" \

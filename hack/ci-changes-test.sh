@@ -74,6 +74,8 @@ expect "internal/controller/snowflakedestination.go" go e2e_core e2e_cdc e2e_sou
 expect "internal/provisioning/templates/customer-cluster.yaml.tmpl" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "cmd/customwriter/main.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "internal/controller/customsource.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "internal/controller/registrygateways.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "internal/registrygateway/gateway.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "cmd/sink/main.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "internal/controller/customer.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts console images
 expect "api/v1alpha1/snowflakedestination_types.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations

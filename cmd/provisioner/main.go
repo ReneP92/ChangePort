@@ -472,6 +472,9 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 		Registry:     &controller.Registry{},
 		PollInterval: 10 * time.Second,
 	}
+	if platform.RegistryGatewayImage != "" {
+		customSources.Gateways = &controller.RegistryGateways{Reader: mgr.GetAPIReader()}
+	}
 	if err := customSources.SetupWithManager(mgr); err != nil {
 		return err
 	}

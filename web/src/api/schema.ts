@@ -1716,7 +1716,7 @@ export interface components {
             /** @description Pending, Ready or Deleting */
             phase: string;
             ready: boolean;
-            /** @description Pending, Starting, Ready, WaitingForUser, RotatingPassword, TopicRefused, Unreachable or Deleting */
+            /** @description Pending, Starting, Ready, WaitingForUser, RotatingPassword, WaitingForRegistry, TopicRefused, Unreachable or Deleting */
             reason: string;
             message: string;
             /** @description Whether the user's password is made, and no new one asked for */

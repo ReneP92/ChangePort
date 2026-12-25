@@ -213,7 +213,8 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   await main.getByRole("button", { name: "Add source" }).click();
 
   // Its page: Starting until its user's password is made, which the
-  // download waits for, then waiting for its first write.
+  // download waits for, then almost ready until the schema registry knows
+  // it, then waiting for its first write.
   await expect(main.getByRole("heading", { name, level: 1 })).toBeVisible();
   const download = main.getByRole("button", { name: "Download client.properties" });
   if (await status(page, "Starting").isVisible()) {
@@ -372,6 +373,8 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   // programs report.
   await page.goto(`/e/production/sources/${wide}`);
   await expect(download).toBeEnabled({ timeout: 3 * 60_000 });
+  // The password is there before the schema registry knows the source.
+  await expect(status(page, "Waiting")).toBeVisible({ timeout: 3 * 60_000 });
   const wideProperties = testInfo.outputPath("wide.properties");
   const downloadingWide = page.waitForEvent("download");
   await download.click();

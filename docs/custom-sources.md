@@ -188,13 +188,13 @@ namespace, created by the console:
   It may not be reserved (starting `_`, `changeport`, `strimzi` or
   `connect-`, in any case), which the resource refuses; a topic under a
   Postgres source's `<source>.` prefix doesn't join (below).
-- **`status`:** `phase` (Pending, Ready, Deleting), a `Ready` condition with
-  a reason (`Ready`, `Starting` while Changeport's own users for the
-  customer's sources are made, `WaitingForUser`, `RotatingPassword`,
-  `TopicRefused`, `Unreachable`, `Deleting`), `user` (the Kafka user's name),
-  `passwordRotation` and `passwordRotatedAt`, and the topics that joined,
-  each with `joinedAt`. What became of each topic's schemas is
-  in a `TopicSchemas` of its own ([Schema-change
+- **`status`:** `phase` (Pending, Ready, Deleting), a `Ready` condition with a
+  reason (`Ready`, `Starting` while Changeport's own users for the customer's
+  sources are made, `WaitingForUser`, `RotatingPassword`,
+  `WaitingForRegistry`, `TopicRefused`, `Unreachable`, `Deleting`), `user`
+  (the Kafka user's name), `passwordRotation` and `passwordRotatedAt`, and the
+  topics that joined, each with `joinedAt`. What became of each topic's
+  schemas is in a `TopicSchemas` of its own ([Schema-change
   warnings](#schema-change-warnings)).
 - **Finalizer** `changeport.io/custom-source`, held until the source's
   KafkaUser is gone, and with it its rights. Its registry rights go with
@@ -207,7 +207,8 @@ isn't compacted, isn't under a Postgres source's prefix, and its subjects
 meet the rules. It then records `joinedAt`, sets the value subject's
 compatibility (see [The registry](#the-registry)), and doesn't check the
 topic again; a topic taken off the spec leaves the status. The source is
-Ready once its user's Secret exists and every topic joined; otherwise the
+Ready once its user's Secret exists, every topic joined and the registry
+gateways accept it ([The gateway](#the-gateway)); otherwise the
 `Ready` condition names each refused topic and why, and the controller
 looks again every 10 seconds. It reads topics as its own user,
 `changeport-sources`, on the internal mTLS listener, with Describe and
@@ -375,6 +376,23 @@ rolls every customer's brokers once.
   their nodes left it none. [cdc.md](cdc.md) has the times that close all
   three. With them, none of 455,243 registrations failed over 126 rolls on
   kind, most of them close together, with every CPU busy.
+- **A source is ready once every gateway accepts it** (CHA-140). Until then a
+  gateway that doesn't know what is new refuses it, and after 10 refused
+  sign-ins locks the program's address out for 5 minutes. On kind, before
+  this, a program that started as its source became ready was refused on and
+  off for up to 15 seconds after the source was new (401, then 429), 24
+  seconds after a topic was added (403), and 5 minutes after a new password
+  (401, then 429). The Deployment can't say when this is over: it counts no
+  stopping pod, and a pod reads passwords from mounted Secrets, which the
+  kubelet updates some time after they change. So the controller asks each
+  pod, on its health port, which only the provisioner may reach:
+  `/custom-sources` lists the sources it knows, each with its topics and a
+  digest of its password. The source waits, as `WaitingForRegistry`, until all
+  that may take connections know its user, password and topics. A pod that
+  doesn't answer counts too, unless it isn't ready a minute after it was made,
+  or should have stopped by now. Once ready, a source isn't asked about again
+  until its topics change or an admin asks for a new password, so another
+  source's roll doesn't hold it up.
 - **Its messages** name the source and the topic, in the console's plain
   words, as today's do.
 

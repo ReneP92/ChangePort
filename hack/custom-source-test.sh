@@ -9,12 +9,14 @@
 # Python and Java programs register its topics' schemas, the same key from
 # both, while a source registers no other subject, nobody changes a topic's
 # key or a source's rules, and registering keeps working while a new source
-# rolls the gateway and while it restarts; rotating a source's password stops its
-# running producer within a minute while the other source's keeps writing,
-# and the new password from a fresh client.properties works; deleting a
-# source stops its credentials within a minute, keeps the customer's user
-# from writing the topic the other source still writes, and leaves the
-# topics and their schemas.
+# rolls the gateway and while it restarts; the gateway refuses a source
+# nothing from the moment it is ready, once added, given a topic or a new
+# password, and it stays ready while another rolls the gateway; rotating a
+# source's password stops its running producer within a minute while the
+# other source's keeps writing, and the new password from a fresh
+# client.properties works; deleting a source stops its credentials within a
+# minute, keeps the customer's user from writing the topic the other source
+# still writes, and leaves the topics and their schemas.
 # Usage: hack/custom-source-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -69,6 +71,28 @@ wait_reason() {
     sleep 2
   done
   die "source $1's Ready reason is \"$reason\", not $2: $(ready_message "$1")"
+}
+# Waits until a source is Ready as its spec is now, within 3 minutes.
+wait_ready_as_changed() {
+  for _ in $(seq 360); do
+    [[ $(field "$1" '.status.conditions[?(@.type=="Ready")].status}/{.status.conditions[?(@.type=="Ready")].observedGeneration') == "True/$(field "$1" .metadata.generation)" ]] && return
+    sleep 0.5
+  done
+  die "source $1 is not ready: $(ready_message "$1")"
+}
+# Checks that the gateway answers a source's user 200 to a request sent
+# twice a second for 20 seconds, each on a new connection, as programs that
+# start once the source is ready would: gateways that don't know it yet
+# would refuse some, and then lock the address out.
+# Usage: never_refused <source> <when> <path> [curl arguments]
+never_refused() {
+  local statuses
+  statuses=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" -e "AUTH=source-$1:$(source_password "$1")" --entrypoint sh "$KAFKA_IMAGE" -c '
+    for _ in $(seq 40); do
+      curl -s -m 10 --cacert /config/ca.crt -u "$AUTH" -H "Content-Type: application/vnd.schemaregistry.v1+json" -o /dev/null -w "%{http_code}\n" "$@"
+      sleep 0.5
+    done' sh "https://$REGISTRY_HOST$3" "${@:4}" | sort | uniq -c | tr -s ' \n' ' ')
+  [[ $statuses == " 40 200 " ]] || die "the gateway answered source $1 $statuses(count status) once it was ready $2, want 200 only"
 }
 source_password() { kubectl -n "$namespace" get secret "source-$1" -o jsonpath='{.data.password}' 2>/dev/null | base64 -d; }
 # Writes the client.properties of a source's user, with its password now.
@@ -175,8 +199,6 @@ metadata: {name: $pos, namespace: $namespace}
 spec: {id: $(random_string a-z0-9 6), topics: [$orders]}
 SOURCE
 wait_reason "$pos" Ready
-kubectl -n "$namespace" rollout status deploy/changeport-registry --timeout=5m >/dev/null
-wait_registry_gateway_rolled "$customer"
 if [[ $postgres_sources == 0 ]]; then
   if kubectl -n "$namespace" get kafkaconnect changeport-connect >/dev/null 2>&1; then
     die "Kafka Connect runs for custom sources alone"
@@ -410,13 +432,19 @@ kind: CustomSource
 metadata: {name: $late, namespace: $namespace}
 spec: {id: $(random_string a-z0-9 6), topics: [$other]}
 SOURCE
-wait_reason "$late" Ready
 added=$(date +%s)
-wait_registry_gateway_rolled "$customer"
-wait_registry_sign_in "source-$late" "$(source_password "$late")"
-log "Source $late's user signed in to the gateway $(($(date +%s) - added)) seconds after the source was ready"
+while [[ $(field "$late" .status.phase) != Ready ]]; do
+  [[ $(field "$shop" .status.phase) == Ready ]] || die "source $shop is not ready while source $late rolls the gateway: $(ready_message "$shop")"
+  (($(date +%s) - added < 180)) || die "source $late is not ready after 3 minutes: $(ready_message "$late")"
+  sleep 0.5
+done
+log "Source $late was ready after $(($(date +%s) - added)) seconds"
+never_refused "$late" "as a new source" /subjects
 [[ $(gateway_as "source-$late" "$(source_password "$late")" "/subjects/$other-key/versions" -X POST -d "$(schema "$key2")") == *" 200" ]] ||
   die "source $late could not register a key of $other, whose old key was deleted"
+kubectl -n "$namespace" patch customsource "$late" --type merge -p "{\"spec\":{\"topics\":[\"$other\",\"$payments\"]}}" >/dev/null
+wait_ready_as_changed "$late"
+never_refused "$late" "with topic $payments" "/subjects/$payments-value/versions" -X POST --data-binary @/config/payments-value.json
 kubectl -n "$namespace" rollout restart deploy/changeport-registry-gateway >/dev/null
 wait_registry_gateway_rolled "$customer"
 statuses=$(docker logs "$shop-registering" 2>&1)
@@ -440,7 +468,6 @@ for _ in $(seq 60); do
   sleep 2
 done
 [[ -n $(field "$shop" .status.passwordRotatedAt) ]] || die "source $shop's password was not rotated: $(ready_message "$shop")"
-wait_reason "$shop" Ready
 for _ in $(seq 45); do
   producer_failed "$shop-producer" && break
   sleep 2
@@ -450,6 +477,8 @@ if producer_failed "$pos-producer" || [[ $(docker inspect -f '{{.State.Running}}
   die "source $pos's producer stopped while $shop's password rotated: $(docker logs --tail 5 "$pos-producer" 2>&1)"
 fi
 if logs_in shop-old.properties; then die "the old password of $shop still logs in"; fi
+wait_reason "$shop" Ready
+never_refused "$shop" "with its new password" /subjects
 source_properties "$shop" shop.properties
 writes shop.properties "$payments"
 

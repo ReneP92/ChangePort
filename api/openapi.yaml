@@ -3031,7 +3031,7 @@ components:
           type: boolean
         reason:
           type: string
-          description: Pending, Starting, Ready, WaitingForUser, RotatingPassword, TopicRefused, Unreachable or Deleting
+          description: Pending, Starting, Ready, WaitingForUser, RotatingPassword, WaitingForRegistry, TopicRefused, Unreachable or Deleting
         message:
           type: string
         credentialsReady:

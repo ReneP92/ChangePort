@@ -108,10 +108,8 @@ create_source "$shop"
 create_source "$returns"
 wait_ready "$shop"
 wait_ready "$returns"
-wait_registry_gateway_rolled "$customer"
 prepare_registry_client "$customer" "$work"
 shop_password=$(kubectl -n "$namespace" get secret "source-$shop" -o jsonpath='{.data.password}' | base64 -d)
-wait_registry_sign_in "source-$shop" "$shop_password"
 name=$(history_name)
 [[ -n $name && $name != *$'\n'* ]] || die "topic $topic has not one history, but: ${name:-none}"
 
