@@ -446,7 +446,10 @@ func runController(ctx context.Context, args []string, logger *slog.Logger, stde
 		Snapshots:    &controller.KafkaSnapshots{Client: mgr.GetClient()},
 		Registry:     &controller.Registry{},
 		PollInterval: 10 * time.Second,
-		SlotInterval: time.Minute,
+		// With the heartbeat's 10 seconds, these keep the console's word on
+		// a source that stopped reading within a minute (docs/snowflake.md).
+		SlotInterval:   15 * time.Second,
+		SchemaInterval: time.Minute,
 	}
 	// A nil *events.Recorder would make a non-nil EventRecorder.
 	if recorder != nil {

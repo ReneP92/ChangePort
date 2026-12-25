@@ -290,10 +290,13 @@ include, so `Ready` keeps meaning that clients can connect.
     table is copied.
   - **Removing a table:** it stops streaming, and its topic stays, as an
     ordinary topic.
-- **Heartbeat:** every minute, a transactional logical message with no table
+- **Heartbeat:** every 10 seconds, a transactional logical message with no table
   (`pg_logical_emit_message(true, 'changeport-heartbeat', '')`). It lets the
   slot advance when the published tables are idle while the rest of the
   database is busy.
+  - The slot confirms a change only at the next heartbeat, a few seconds
+    after it, so how often the source beats decides how soon the source
+    controller can tell that it stopped reading.
   - Every role may call the function, so the replication role needs no grant
     for it.
   - Debezium drops the messages (`message.prefix.exclude.list`), so they never
@@ -618,10 +621,24 @@ A replication slot keeps every WAL record its reader has not confirmed. A
 source that stops reading makes the database keep WAL until its disk fills.
 So:
 
-- **Monitoring:** every minute, the source controller reads the slot from
+- **Monitoring:** every 15 seconds, the source controller reads the slot from
   `pg_replication_slots`: whether it is active, the WAL it retains, its
   `wal_status` and `safe_wal_size`. It shows them in the console and exports
   `changeport_source_retained_wal_bytes{tenant,source}` for alerts.
+- **Whether the source reads:** with each reading the controller notes where
+  the database's WAL ends (`pg_current_wal_lsn()`), and compares the
+  positions it noted before with the slot's `confirmed_flush_lsn`
+  (`internal/controller/readpositions.go`).
+  - A position the source has not confirmed for 20 seconds makes it behind:
+    `status.slot.behindSince` is when the WAL ended at the last position it
+    confirmed. Every change until then is in Kafka, and changes since may
+    not be.
+  - A position that is unconfirmed at the next reading is looked at again 5
+    seconds later, so that it shows within 35 seconds of the change.
+  - Unlike the source's phase and Debezium's metrics, this also tells of a
+    connector that hangs, or cannot connect and retries without end.
+  - A restarted controller goes on from the status. A database restored to
+    an earlier position, or a new slot, starts over.
 - **A setup warning:** the checks warn when `max_slot_wal_keep_size` is
   unlimited.
 - **Monitoring and alerts:** the controller exports each slot's retained

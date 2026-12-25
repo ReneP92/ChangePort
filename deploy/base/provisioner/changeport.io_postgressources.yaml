@@ -389,6 +389,13 @@ spec:
                     description: Active reports whether the connector is reading from
                       the slot.
                     type: boolean
+                  behindSince:
+                    description: |-
+                      BehindSince is set while the source has not confirmed what its
+                      database held 20 seconds ago: every change until then is in Kafka, and
+                      changes since may not be.
+                    format: date-time
+                    type: string
                   checkedAt:
                     description: CheckedAt is when the controller read the slot.
                     format: date-time
@@ -405,6 +412,12 @@ spec:
                     description: |-
                       SafeWALSizeBytes is how much more WAL the slot may hold back before
                       the database invalidates it; absent without max_slot_wal_keep_size.
+                    format: int64
+                    type: integer
+                  walEnd:
+                    description: |-
+                      WALEnd is where the database's WAL ended then, in bytes from its
+                      beginning.
                     format: int64
                     type: integer
                   walStatus:

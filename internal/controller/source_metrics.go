@@ -38,6 +38,12 @@ var (
 		Name: "changeport_source_slot_checked_timestamp_seconds",
 		Help: "When the source controller last read a source's slot in its database, in seconds since the epoch.",
 	}, []string{"tenant", "source"})
+	// sourceBehind says nothing for the time the source controller cannot
+	// read the slot, which slotChecked tells.
+	sourceBehind = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "changeport_source_behind_seconds",
+		Help: "How long ago, when its slot was last read, the source had last read everything in its database, in seconds; 0 while it confirms what the database held 20 seconds before.",
+	}, []string{"tenant", "source"})
 	sourcePhase = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "changeport_source_phase",
 		Help: "1 for a source's phase, 0 for the other phases.",
@@ -60,23 +66,30 @@ var phases = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(retainedWAL, safeWAL, slotLost, slotChecked, sourcePhase, schemaChangesUnacknowledged)
+	metrics.Registry.MustRegister(retainedWAL, safeWAL, slotLost, slotChecked, sourceBehind, sourcePhase, schemaChangesUnacknowledged)
 }
 
 func tenantOf(source *v1alpha1.PostgresSource) string {
 	return strings.TrimPrefix(source.Namespace, provisioning.NamespacePrefix)
 }
 
-// recordSlot records a reading of a source's slot.
-func recordSlot(source *v1alpha1.PostgresSource, state cdc.SlotState, at time.Time) {
+// recordSlot records a reading of a source's slot, taken at at, and since
+// when the source is behind, zero if it is not.
+func recordSlot(source *v1alpha1.PostgresSource, state cdc.SlotState, behindSince, at time.Time) {
 	tenant := tenantOf(source)
 	slotChecked.WithLabelValues(tenant, source.Name).Set(float64(at.Unix()))
 	if !state.Exists {
 		retainedWAL.DeleteLabelValues(tenant, source.Name)
 		safeWAL.DeleteLabelValues(tenant, source.Name)
 		slotLost.DeleteLabelValues(tenant, source.Name)
+		sourceBehind.DeleteLabelValues(tenant, source.Name)
 		return
 	}
+	behind := 0.0
+	if !behindSince.IsZero() {
+		behind = at.Sub(behindSince).Seconds()
+	}
+	sourceBehind.WithLabelValues(tenant, source.Name).Set(behind)
 	retainedWAL.WithLabelValues(tenant, source.Name).Set(float64(state.RetainedBytes))
 	if state.SafeWALSize != nil {
 		safeWAL.WithLabelValues(tenant, source.Name).Set(float64(*state.SafeWALSize))
@@ -188,7 +201,7 @@ func setSchemaChanges(tenant string, counts map[schemaSeries]float64, among func
 // forgetSourceMetrics removes a deleted source's series.
 func forgetSourceMetrics(source *v1alpha1.PostgresSource) {
 	tenant := tenantOf(source)
-	for _, gauge := range []*prometheus.GaugeVec{retainedWAL, safeWAL, slotLost, slotChecked} {
+	for _, gauge := range []*prometheus.GaugeVec{retainedWAL, safeWAL, slotLost, slotChecked, sourceBehind} {
 		gauge.DeleteLabelValues(tenant, source.Name)
 	}
 	sourcePhase.DeletePartialMatch(prometheus.Labels{"tenant": tenant, "source": source.Name})

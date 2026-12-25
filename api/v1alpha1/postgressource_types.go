@@ -256,6 +256,17 @@ type SlotStatus struct {
 
 	// CheckedAt is when the controller read the slot.
 	CheckedAt metav1.Time `json:"checkedAt"`
+
+	// WALEnd is where the database's WAL ended then, in bytes from its
+	// beginning.
+	// +optional
+	WALEnd int64 `json:"walEnd,omitempty"`
+
+	// BehindSince is set while the source has not confirmed what its
+	// database held 20 seconds ago: every change until then is in Kafka, and
+	// changes since may not be.
+	// +optional
+	BehindSince *metav1.Time `json:"behindSince,omitempty"`
 }
 
 // TableStatus is how far one of a source's tables is.

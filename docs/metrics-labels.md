@@ -137,7 +137,7 @@ each with `tenant`, `cluster`, `env` and `source`, the source's name. The
 alerting rules in `deploy/base/alerting/rules` watch them.
 
 The source controller, in the provisioner, reads each source's replication
-slot in the customer's database every minute and exports what it found, and
+slot in the customer's database every 15 seconds and exports what it found, and
 counts the schema changes its tables keep; the
 `changeport-provisioner` job keeps the series' own `tenant` and `source`
 labels, and copies `tenant` into `cluster`:
@@ -148,6 +148,7 @@ labels, and copies `tenant` into `cluster`:
 | `changeport_source_slot_safe_wal_bytes` | How much more WAL the slot may keep before the database invalidates it; absent without `max_slot_wal_keep_size` |
 | `changeport_source_slot_lost` | 1 once the database has invalidated the slot (`wal_status` lost) |
 | `changeport_source_slot_checked_timestamp_seconds` | When the controller last read the slot; it stops moving while the database cannot be reached |
+| `changeport_source_behind_seconds` | How long ago, at that reading, the source had last read everything in its database ([cdc.md](cdc.md#keeping-the-customers-database-safe)); 0 while it confirms within 20 seconds what the database held |
 | `changeport_source_phase` | 1 for the source's phase (`Pending`, `Snapshotting`, `Streaming`, `Stopped`, `Failed` or `Deleting`), 0 for the others |
 | `changeport_source_schema_changes_unacknowledged` | The schema changes a topic keeps that can hurt its consumers and no admin acknowledged, by `kind` and `severity` (`Caution`, `Breaking` or `Dangerous`); absent for none. For `kind="postgres"`, by `source` and `table`, for the tables of the source's spec, and absent for a source being deleted ([cdc.md](cdc.md#schema-changes)). For `kind="custom"`, by `topic`, without a source, as several can write one topic, and absent once none does ([custom-sources.md](custom-sources.md#schema-change-warnings)) |
 

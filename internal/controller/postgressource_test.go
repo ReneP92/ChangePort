@@ -151,7 +151,7 @@ func newSourceReconciler(t *testing.T, slots *fakeSlots, objects ...client.Objec
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.PostgresSource{}).Build()
 	return &PostgresSourceReconciler{
-		Client: c, Database: slots, Snapshots: &fakeSnapshots{}, PollInterval: pollInterval, SlotInterval: time.Minute,
+		Client: c, Database: slots, Snapshots: &fakeSnapshots{}, PollInterval: pollInterval, SlotInterval: time.Minute, SchemaInterval: time.Minute,
 		Now: func() time.Time { return testNow },
 	}, c
 }
@@ -319,6 +319,52 @@ func TestSourceReportsItsConnector(t *testing.T) {
 				t.Errorf("requeue after %v, want %v", result.RequeueAfter, wantRequeue)
 			}
 		})
+	}
+}
+
+// A source whose slot confirms nothing new, though its connector runs, says
+// since when it has not read its database, and its slot is looked at again
+// sooner before it does.
+func TestASourceThatStopsReadingSaysSinceWhen(t *testing.T) {
+	slots := &fakeSlots{state: cdc.SlotState{Exists: true, Active: true, WALEnd: 100, Confirmed: 100}}
+	r, c := newSourceReconciler(t, slots, handedOver(), sourcesSecret(), connectorWith("RUNNING", map[string]any{"id": int64(0), "state": "RUNNING"}))
+	r.SlotInterval = 15 * time.Second
+	now := testNow
+	r.Now = func() time.Time { return now }
+	look := func(after time.Duration, end, confirmed int64) ctrl.Result {
+		now, slots.calls = testNow.Add(after), nil
+		slots.state.WALEnd, slots.state.Confirmed = end, confirmed
+		result := reconcileSource(t, r)
+		if len(slots.calls) != 1 {
+			t.Errorf("after %v, the slot was read %d times, want once", after, len(slots.calls))
+		}
+		return result
+	}
+	expect := func(after time.Duration, since *time.Time, seconds float64) {
+		t.Helper()
+		slot := getSource(t, c).Status.Slot
+		if slot == nil || (slot.BehindSince == nil) != (since == nil) || since != nil && !slot.BehindSince.Time.Equal(*since) {
+			t.Errorf("after %v, slot = %+v, want it behind since %v", after, slot, since)
+		}
+		if got := testutil.ToFloat64(sourceBehind.WithLabelValues("acme", "app")); got != seconds {
+			t.Errorf("after %v, the source is %v seconds behind, want %v", after, got, seconds)
+		}
+	}
+	look(0, 100, 100)
+	expect(0, nil, 0)
+	look(15*time.Second, 200, 100)
+	expect(15*time.Second, nil, 0)
+	if result := look(30*time.Second, 300, 100); result.RequeueAfter != recheckAfter {
+		t.Errorf("with a position unconfirmed for 15 seconds, the source is looked at again after %v, want %v", result.RequeueAfter, recheckAfter)
+	}
+	expect(30*time.Second, nil, 0)
+	look(35*time.Second, 300, 100)
+	expect(35*time.Second, &testNow, 35)
+	look(50*time.Second, 400, 390)
+	expect(50*time.Second, nil, 0)
+	forgetSourceMetrics(getSource(t, c))
+	if n := testutil.CollectAndCount(sourceBehind); n != 0 {
+		t.Errorf("a forgotten source keeps %d series of how far behind it is", n)
 	}
 }
 
@@ -774,7 +820,7 @@ func TestSourceWithALostSlotFails(t *testing.T) {
 }
 
 func TestDeletedSourceForgetsItsMetrics(t *testing.T) {
-	recordSlot(newSource(), cdc.SlotState{Exists: true, RetainedBytes: 1}, testNow)
+	recordSlot(newSource(), cdc.SlotState{Exists: true, RetainedBytes: 1}, time.Time{}, testNow)
 	recordPhase(newSource(), v1alpha1.PhaseStreaming)
 	forgetSourceMetrics(newSource())
 	for _, gauge := range []*prometheus.GaugeVec{retainedWAL, safeWAL, slotLost, slotChecked} {

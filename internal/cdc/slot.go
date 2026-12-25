@@ -21,6 +21,10 @@ type SlotState struct {
 	// SafeWALSize is how much more WAL the slot may hold back before the
 	// database invalidates it; nil without max_slot_wal_keep_size.
 	SafeWALSize *int64
+	// WALEnd is where the database's WAL ends, and Confirmed where the
+	// connector confirmed having read it to, 0 until it has: both in bytes
+	// from the WAL's beginning.
+	WALEnd, Confirmed int64
 }
 
 // ErrSlotActive means a connection still reads from the slot.
@@ -38,9 +42,11 @@ func (c Checker) Slot(ctx context.Context, connection Connection, slot string) (
 SELECT active,
        coalesce(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint,
        coalesce(wal_status, ''),
-       safe_wal_size
+       safe_wal_size,
+       pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint,
+       coalesce(pg_wal_lsn_diff(confirmed_flush_lsn, '0/0'), 0)::bigint
 FROM pg_replication_slots
-WHERE slot_name = $1`, slot).Scan(&state.Active, &state.RetainedBytes, &state.WALStatus, &state.SafeWALSize)
+WHERE slot_name = $1`, slot).Scan(&state.Active, &state.RetainedBytes, &state.WALStatus, &state.SafeWALSize, &state.WALEnd, &state.Confirmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SlotState{}, nil
 	}

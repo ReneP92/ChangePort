@@ -164,7 +164,7 @@ const (
 
 	// SourceBehind is how long ago, in seconds, the last change each
 	// Postgres source read happened in its database, as Debezium reports
-	// it, per source. The source's heartbeat, every minute, keeps it
+	// it, per source. The source's heartbeat, every 10 seconds, keeps it
 	// fresh while its tables are quiet; a stopped source has none.
 	SourceBehind Query = "source_behind"
 

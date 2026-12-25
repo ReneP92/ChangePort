@@ -406,6 +406,9 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if err != nil || !state.Exists || state.Active || state.RetainedBytes < 1_000_000 || state.WALStatus != "reserved" {
 		t.Errorf("Slot() = %+v, %v; want an inactive slot keeping the filler's WAL, reserved", state, err)
 	}
+	if state.Confirmed == 0 || state.WALEnd-state.Confirmed < 1_000_000 {
+		t.Errorf("the slot confirmed %d of the WAL's %d bytes, want where it was made, before the filler", state.Confirmed, state.WALEnd)
+	}
 	if (state.SafeWALSize != nil) != (keepSize == Pass) {
 		t.Errorf("safe WAL size = %v with max_slot_wal_keep_size %s", state.SafeWALSize, keepSize)
 	}
