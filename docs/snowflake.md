@@ -816,7 +816,7 @@ what is measured on the way:
 | --- | --- | --- |
 | none | The destination is paused or being deleted, or the table refused or stopped, which its own label says | The destination's spec and status |
 | Late | It last caught up, or without a catch-up began landing, longer ago than its pace and the customer's threshold of the alert, and is not known to have nothing waiting | The sink's `changeport_sink_caught_up_timestamp_seconds` and `changeport_sink_landing_since_timestamp_seconds` |
-| Starting | It has not caught up once | The same |
+| Starting | It has not caught up once, or its existing rows are not all there: its first copy waits, runs or failed, or the last of its rows have yet to merge | The same, with the source's `status.tables` (`snapshot`, `copied`) and the destination's |
 | SourceBehind | Its Postgres source has not confirmed what its database held 20 seconds before, so changes may be missing that nothing counts | The source's `status.slot.behindSince` ([cdc.md](cdc.md#keeping-the-customers-database-safe)) |
 | Unknown | Its lag or its source's slot was last measured over 45 seconds ago, or never | When each was measured |
 | Waiting | Changes wait in Kafka for its next catch-up | The agent's lag of the group `changeport.sink.<destination>` |
@@ -827,6 +827,10 @@ what is measured on the way:
 - **Its lag counts only once it caught up.** Kafka keeps the consumer group
   of an earlier destination of the name, whose position says nothing of the
   new one's table.
+- **Its lag counts only when every partition's is known.** One the agent
+  cannot look up leaves the last measurement, which soon is too old to
+  count. A partition added since the last catch-up, on which the group has
+  no position, waits whole.
 - **Counts are of Kafka's messages,** so they read "about": a deleted row is
   two, its change and its tombstone.
 - **The next catch-up** is the sink's

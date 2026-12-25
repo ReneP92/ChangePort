@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"slices"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -77,11 +78,9 @@ func (k KafkaMarkers) Messages(ctx context.Context, topic string, partition int3
 	if err := kerr.ErrorForCode(answer.ErrorCode); err != nil {
 		return 0, fmt.Errorf("fetch %s-%d: %w", topic, partition, err)
 	}
-	aborted := map[int64]int64{}
+	aborted := map[int64][]int64{}
 	for _, a := range answer.AbortedTransactions {
-		if first, ok := aborted[a.ProducerID]; !ok || a.FirstOffset < first {
-			aborted[a.ProducerID] = a.FirstOffset
-		}
+		aborted[a.ProducerID] = append(aborted[a.ProducerID], a.FirstOffset)
 	}
 	return countMessages(answer.RecordBatches, aborted, from, end), nil
 }
@@ -103,11 +102,12 @@ const (
 
 // countMessages counts the messages the record batches hold at the offsets
 // from from up to end, without markers and aborted transactions' batches:
-// aborted maps a producer ID to the first offset of its aborted transaction,
-// as the fetch answers it. Batches the fetch cut short count by their header,
+// aborted maps a producer ID to the first offsets of its aborted
+// transactions, as the fetch answers them, each of which lasts until the
+// producer's next marker. Batches the fetch cut short count by their header,
 // which comes first. Offsets the batches do not reach count as a message
 // each, so a short answer never hides lag.
-func countMessages(batches []byte, aborted map[int64]int64, from, end int64) int64 {
+func countMessages(batches []byte, aborted map[int64][]int64, from, end int64) int64 {
 	var messages int64
 	next := from
 	for len(batches) >= batchHeaderSize && next < end {
@@ -119,9 +119,12 @@ func countMessages(batches []byte, aborted map[int64]int64, from, end int64) int
 		if last >= next {
 			// Offsets before base with no batch, as compaction leaves them,
 			// hold no message either.
-			first, abortedTransaction := aborted[producer]
-			skipped := attributes&attributeControl != 0 ||
-				attributes&attributeTransactional != 0 && abortedTransaction && first <= base
+			begun := func(first int64) bool { return first <= base }
+			marker := attributes&attributeControl != 0
+			skipped := marker || attributes&attributeTransactional != 0 && slices.ContainsFunc(aborted[producer], begun)
+			if marker {
+				aborted[producer] = slices.DeleteFunc(aborted[producer], begun)
+			}
 			if !skipped {
 				// Compaction leaves a batch fewer records than offsets.
 				records := int64(binary.BigEndian.Uint32(batches[batchRecords:]))

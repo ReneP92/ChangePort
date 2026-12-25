@@ -184,7 +184,8 @@ is at most about a minute old:
   [A source is behind its database](alerts.md#a-source-is-behind-its-database).
 - **Can't tell right now:** a measurement is missing. If it stays, contact
   us.
-- **Not caught up yet:** its first rows are still landing.
+- **Not caught up yet:** its first rows are still landing. If the source could
+  not copy them, the source's page says why.
 
 It counts what waits and does not compare the rows themselves.
 

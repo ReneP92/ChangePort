@@ -423,6 +423,10 @@ func TestTheTopologyFollowsPipelines(t *testing.T) {
 	f := newFixture(t)
 	app := f.sources.addApp("public.orders", "public.customers")
 	app.Status.Slot = &v1alpha1.SlotStatus{CheckedAt: metav1.Now()}
+	app.Status.Tables = []v1alpha1.TableStatus{
+		{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone, Copied: true},
+		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotDone, Copied: true},
+	}
 	f.destinations.addWarehouse("public.orders")
 	member := f.signer.token(t, session{user: "user_2", org: "org_acme", role: "member"})
 	status, body, _ := get(t, f.handler, "/api/customer/topology", member)

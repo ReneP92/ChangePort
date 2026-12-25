@@ -18,20 +18,33 @@ var destinationLands = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Help: "1 while the Snowflake sink should run a destination's engine: it runs, has passed its checks, and is neither refused nor waiting for its source; else 0.",
 }, []string{"tenant", "destination"})
 
+// destinationCreated is when each Snowflake destination was made, by tenant
+// and destination: what the sink reported before is of an earlier
+// destination of its name, which the alerts leave out.
+var destinationCreated = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "changeport_destination_created_timestamp_seconds",
+	Help: "When the Snowflake destination was made.",
+}, []string{"tenant", "destination"})
+
 func init() {
-	metrics.Registry.MustRegister(destinationLands)
+	metrics.Registry.MustRegister(destinationLands, destinationCreated)
 }
 
-// recordDestination records whether the sink should land a destination.
+// recordDestination records whether the sink should land a destination, and
+// when it was made.
 func recordDestination(destination *v1alpha1.SnowflakeDestination) {
 	lands := 0.0
 	if destination.Lands() {
 		lands = 1
 	}
-	destinationLands.WithLabelValues(strings.TrimPrefix(destination.Namespace, provisioning.NamespacePrefix), destination.Name).Set(lands)
+	tenant := strings.TrimPrefix(destination.Namespace, provisioning.NamespacePrefix)
+	destinationLands.WithLabelValues(tenant, destination.Name).Set(lands)
+	destinationCreated.WithLabelValues(tenant, destination.Name).Set(float64(destination.CreationTimestamp.Unix()))
 }
 
 // forgetDestinationMetrics removes a deleted destination's series.
 func forgetDestinationMetrics(namespace, name string) {
-	destinationLands.DeleteLabelValues(strings.TrimPrefix(namespace, provisioning.NamespacePrefix), name)
+	tenant := strings.TrimPrefix(namespace, provisioning.NamespacePrefix)
+	destinationLands.DeleteLabelValues(tenant, name)
+	destinationCreated.DeleteLabelValues(tenant, name)
 }

@@ -169,6 +169,12 @@ func TestSnowflakeRulesAgainstVictoriaMetrics(t *testing.T) {
 	pace := func(destination string, seconds float64) series {
 		return scraped(sink("changeport_sink_interval_seconds", "sink-b", destination, ""), now, 10*time.Minute, 0, constant(seconds))
 	}
+	// made is when a destination was made, as the provisioner tells.
+	made := func(destination string, ago time.Duration) series {
+		return scraped(map[string]string{
+			"__name__": "changeport_destination_created_timestamp_seconds", "destination": destination, "job": "provisioner", "cluster": "c1", "env": "test",
+		}, now, 10*time.Minute, 0, constant(float64(now.Add(-ago).Unix())))
+	}
 	// waiting is what the agent measured of a table's topic for its
 	// destination: the messages that wait, and how long ago it measured them.
 	waiting := func(destination, table string, messages float64, ago time.Duration) []series {
@@ -269,6 +275,22 @@ func TestSnowflakeRulesAgainstVictoriaMetrics(t *testing.T) {
 			constant(float64(now.Add(-2*time.Hour).Unix()))),
 		stopped("sink-b", "renewed", "public.orders", 0))
 	all = append(all, waiting("renewed", "public.orders", 0, 10*time.Second)...)
+	// remade and reloading were deleted and made again under their names 2
+	// hours and 10 minutes ago, and have not caught up since; the earlier
+	// ones last did 2 days ago. remade's is late, at a pace of 15 minutes,
+	// though its group's old position has nothing waiting; reloading's first
+	// load is not.
+	for destination, ago := range map[string]time.Duration{"remade": 2 * time.Hour, "reloading": 10 * time.Minute} {
+		all = append(all, pace(destination, 900), made(destination, ago),
+			caughtUp("sink-a", destination, "public.orders", 50*time.Hour, 48*time.Hour, 48*time.Hour),
+			scraped(sink("changeport_sink_landing_since_timestamp_seconds", "sink-b", destination, "public.orders"), now, 10*time.Minute, 0,
+				constant(float64(now.Add(-ago).Unix()))),
+			stopped("sink-b", destination, "public.orders", 0))
+	}
+	all = append(all, waiting("remade", "public.orders", 0, 10*time.Second)...)
+	all = append(all, waiting("reloading", "public.orders", 5_000, 10*time.Second)...)
+	// quiet and busy were made long ago, before they last caught up.
+	all = append(all, made("quiet", 72*time.Hour), made("busy", 72*time.Hour))
 	tenant := importInto(t, base, all...)
 
 	check := func(alert string, want map[string]float64, tolerance float64) {
@@ -302,6 +324,7 @@ func TestSnowflakeRulesAgainstVictoriaMetrics(t *testing.T) {
 	check("SnowflakeTableBehind", map[string]float64{
 		"warehouse": 3600 - 30, "mart": 3*3600 - 30, "fresh": 2*3600 - 30,
 		"busy": 5*3600 - 30, "blind": 5*3600 - 30, "renewed": 2*3600 - 30,
+		"remade": 2*3600 - 30,
 	}, 30)
 	check("SnowflakeTableStopped", map[string]float64{"warehouse": 2}, 0)
 	check("SnowflakeDestinationFarBehind", map[string]float64{"mart": 3*3600 - 30, "busy": 5*3600 - 30, "blind": 5*3600 - 30}, 30)

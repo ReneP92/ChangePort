@@ -13,7 +13,8 @@ const (
 	// destination's pace and the customer's threshold, and is not known to
 	// have nothing waiting.
 	Late State = "Late"
-	// Starting is a table that has not caught up once yet.
+	// Starting is a table that has not caught up once yet, or whose
+	// existing rows are still to come.
 	Starting State = "Starting"
 	// SourceBehind is a table whose source has not read all of its
 	// database, so that changes may be missing that nothing counts.
@@ -46,6 +47,9 @@ type Table struct {
 	// CaughtUpAt is when the table last caught up, and LandingSince when the
 	// sink began landing it; zero when unknown.
 	CaughtUpAt, LandingSince time.Time
+	// Loading says the table's existing rows are not all in Kafka yet, so
+	// that it lacks some even when it has everything its topic holds.
+	Loading bool
 	// Lag is nil when not measured.
 	Lag *Lag
 	// Source is nil for a custom source, whose programs write to Kafka
@@ -67,7 +71,7 @@ func Judge(t Table) State {
 	switch {
 	case overdue && !nothingWaits:
 		return Late
-	case t.CaughtUpAt.IsZero():
+	case t.CaughtUpAt.IsZero(), t.Loading:
 		return Starting
 	case t.Source != nil && !t.Source.BehindSince.IsZero():
 		return SourceBehind

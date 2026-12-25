@@ -52,7 +52,7 @@ consumer group's lag with `consumer_group` and `topic` added:
 | `changeport_consumergroup_lag_seconds` | Age of the oldest message the group has not consumed yet, the highest over the topic's partitions |
 | `changeport_consumergroup_lag_messages` | Messages the group has not consumed yet, summed over the topic's partitions |
 | `changeport_consumergroup_lag_capped` | 1 when the lag is older than 23 hours, so `lag_seconds` is a lower bound |
-| `changeport_consumergroup_lag_measured_timestamp_seconds` | When the agent last measured the group's lag on the topic, which stops moving while it cannot |
+| `changeport_consumergroup_lag_measured_timestamp_seconds` | When the agent last measured the group's lag on the topic, which stops moving while it cannot look up every partition |
 | `changeport_consumergroup_committed_timestamp_seconds` | When the group's committed offsets on the topic last moved, as far as the agent saw since it started |
 | `changeport_consumergroup_committed_offsets` | The group's committed offsets on the topic, summed over its partitions; their rate is how many messages a second the group consumes, whether or not its clients send telemetry |
 | `changeport_consumergroup_partitions_behind_log_start` | Partitions of the topic whose committed offset is below the log's start: retention deleted messages the group never read ([diagnosis.md](diagnosis.md)) |
@@ -235,7 +235,10 @@ The provisioner exports `changeport_destination_lands`, by `tenant` and
 `destination`, 1 while the sink should run a destination's engine (`SnowflakeDestination.Lands`:
 it runs, has passed its checks, and is neither refused nor waiting for its
 source), else 0; the operators' `SnowflakeSinkDown` compares it with the
-sink's `up`.
+sink's `up`. It also exports `changeport_destination_created_timestamp_seconds`,
+by the same labels, when the destination was made: a table that last caught
+up before then did so for an earlier destination of the name, which the
+alerts on tables behind leave out.
 
 The sink's consumer group of each destination, `changeport.sink.<destination>`,
 gets the agent's lag series like any group, as the sink copies each table's

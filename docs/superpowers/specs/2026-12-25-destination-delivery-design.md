@@ -26,7 +26,7 @@ payments    Can't confirm: the source hasn't read its database since 10:42
 | --- | --- |
 | none | The destination is paused or being deleted, or the table refused or stopped: its own label says so |
 | Late | The last catch-up, or without one the start of landing, is longer ago than the pace plus the customer's threshold, and the table is not known to have nothing waiting |
-| Starting | It has not caught up once yet |
+| Starting | It has not caught up once yet, or its existing rows are still being copied or could not be |
 | SourceBehind | The source has not confirmed what its database held 20 seconds ago |
 | Unknown | The lag or the slot was last measured over 45 seconds ago, or never |
 | Waiting | Changes wait in Kafka |

@@ -783,6 +783,10 @@ func TestDestinationSaysWhetherTheSinkShouldLandIt(t *testing.T) {
 	if got := lands(); got != 1 {
 		t.Errorf("a checked destination lands %v, want 1", got)
 	}
+	created := testutil.ToFloat64(destinationCreated.WithLabelValues(tenant, destinationName))
+	if want := float64(d.get(destinationName).CreationTimestamp.Unix()); created != want {
+		t.Errorf("the destination was made at %v, want %v", created, want)
+	}
 
 	destination := d.get(destinationName)
 	destination.Spec.State = v1alpha1.StateStopped
@@ -797,7 +801,7 @@ func TestDestinationSaysWhetherTheSinkShouldLandIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.reconcile(destinationName)
-	if destinationLands.DeleteLabelValues(tenant, destinationName) {
+	if destinationLands.DeleteLabelValues(tenant, destinationName) || destinationCreated.DeleteLabelValues(tenant, destinationName) {
 		t.Errorf("a deleted destination keeps its series")
 	}
 }

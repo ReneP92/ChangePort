@@ -16,6 +16,13 @@ import (
 // marker at 5.
 func transactionalPartition(t *testing.T) *kfake.Cluster {
 	t.Helper()
+	return partitionOf(t, kgo.TryCommit, kgo.TryCommit, kgo.TryAbort)
+}
+
+// partitionOf is a partition one producer wrote a message to in each of its
+// transactions, which end as ends say.
+func partitionOf(t *testing.T, ends ...kgo.TransactionEndTry) *kfake.Cluster {
+	t.Helper()
 	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "shop.public.orders"))
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +33,7 @@ func transactionalPartition(t *testing.T) *kfake.Cluster {
 		t.Fatal(err)
 	}
 	defer producer.Close()
-	for _, end := range []kgo.TransactionEndTry{kgo.TryCommit, kgo.TryCommit, kgo.TryAbort} {
+	for _, end := range ends {
 		if err := producer.BeginTransaction(); err != nil {
 			t.Fatal(err)
 		}
@@ -67,6 +74,22 @@ func TestKafkaMarkers(t *testing.T) {
 		}
 		if messages != c.want {
 			t.Errorf("messages from %d up to %d = %d, want %d", c.from, c.end, messages, c.want)
+		}
+	}
+}
+
+// A producer that aborts a transaction writes on in the next, as a connector
+// does that restarts in the middle of one.
+func TestKafkaMarkersAfterAnAbort(t *testing.T) {
+	cluster := partitionOf(t, kgo.TryAbort, kgo.TryCommit, kgo.TryAbort, kgo.TryCommit)
+	client, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for from, want := range map[int64]int64{0: 2, 1: 2, 3: 1, 4: 1, 7: 0} {
+		if messages, err := (KafkaMarkers{Client: client}).Messages(t.Context(), "shop.public.orders", 0, from, 8); err != nil || messages != want {
+			t.Errorf("messages from %d up to 8 = %d, %v, want %d", from, messages, err, want)
 		}
 	}
 }

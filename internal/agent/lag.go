@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/twmb/franz-go/pkg/kadm"
+
+	"github.com/ReneP92/changeport/internal/provisioning"
 )
 
 // LagAdmin is the part of the Kafka Admin API the lag collector uses;
@@ -236,7 +239,7 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 			continue
 		}
 		response.Fetched.Each(func(o kadm.OffsetResponse) {
-			if o.Err != nil || o.At < 0 || internal(o.Topic) {
+			if o.Err == nil && o.At < 0 || internal(o.Topic) {
 				return
 			}
 			key := lagKey{response.Group, o.Topic}
@@ -244,6 +247,9 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 				committed[key] = map[int32]int64{}
 			}
 			committed[key][o.Partition] = o.At
+			if o.Err != nil {
+				committed[key][o.Partition] = notKnown
+			}
 			topicSet[o.Topic] = true
 		})
 	}
@@ -257,7 +263,8 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 	}
 	// Where each partition's log starts, after retention: with tiered
 	// storage, the oldest message kept anywhere. Only the lost partitions
-	// need it, so without it the lag is still measured.
+	// and those the sink has yet to read need it, so without it the other
+	// groups' lag is still measured.
 	starts, err := c.Admin.ListStartOffsets(ctx, topics...)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("list start offsets: %w", err))
@@ -266,7 +273,14 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 
 	// Where each group has read up to: past the end's markers, when they
 	// are all it has left, and how many messages it has left if few.
-	read, left, err := c.read(ctx, committed, ends)
+	positions := make(map[lagKey]map[int32]int64, len(committed))
+	for key, partitions := range committed {
+		positions[key] = partitions
+		if strings.HasPrefix(key.group, provisioning.SinkGroupPrefix) {
+			positions[key] = withUnread(key.topic, partitions, ends, starts)
+		}
+	}
+	read, left, err := c.read(ctx, positions, ends)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -319,13 +333,34 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 			if last, found := previous[key]; found && last.committed == value.committed {
 				value.movedAt = last.movedAt
 			}
-			value.offsets, value.measuredAt = maps.Clone(committed[key]), now
+			value.offsets, value.measuredAt = maps.Clone(positions[key]), now
 			value.lost = behindStart(key.topic, committed[key], starts)
 			snapshot[key] = value
 		}
 	}
 	return snapshot, errors.Join(errs...)
 }
+
+// withUnread adds the partitions of a topic that the sink's group has no
+// position on to those it has. The sink commits every partition when it
+// catches up, so the others came since, and all they hold waits: their
+// position is the log's start, or notKnown without it.
+func withUnread(topic string, committed map[int32]int64, ends, starts kadm.ListedOffsets) map[int32]int64 {
+	positions := maps.Clone(committed)
+	for partition := range ends[topic] {
+		if _, ok := committed[partition]; ok {
+			continue
+		}
+		positions[partition] = notKnown
+		if start, ok := starts.Lookup(topic, partition); ok && start.Err == nil {
+			positions[partition] = start.Offset
+		}
+	}
+	return positions
+}
+
+// notKnown is the position of a partition that could not be looked up.
+const notKnown = -1
 
 // read returns each group's committed offsets, with those that only
 // transaction markers keep from the partition's end moved to the end, and
@@ -349,7 +384,7 @@ func (c *LagCollector) read(ctx context.Context, committed map[lagKey]map[int32]
 		read[key], left[key] = maps.Clone(partitions), map[int32]int64{}
 		for partition, offset := range partitions {
 			end, ok := ends.Lookup(key.topic, partition)
-			if !ok || end.Err != nil || offset >= end.Offset || end.Offset-offset > markerGap {
+			if !ok || end.Err != nil || offset == notKnown || offset >= end.Offset || end.Offset-offset > markerGap {
 				continue
 			}
 			where := at{key.topic, partition, offset}
@@ -374,19 +409,22 @@ func (c *LagCollector) read(ctx context.Context, committed map[lagKey]map[int32]
 }
 
 // lagOf combines a group's partitions of one topic: the highest age and the
-// sum of messages. It reports nothing when no partition's end is known, and
-// an error when an anchor of a lagging partition could not be looked up: a
-// missing anchor would read as "no message since", and overstate the lag.
+// sum of messages. It reports nothing when no partition's end is known, as
+// of a deleted topic, and an error when only some partitions' could be
+// looked up, as what waits on the others is not known, or when an anchor of
+// a lagging partition could not: a missing anchor would read as "no message
+// since", and overstate the lag.
 // left are the messages left of the partitions they were counted of.
 func lagOf(topic string, committed, left map[int32]int64, ends kadm.ListedOffsets, anchors []kadm.ListedOffsets, now time.Time) (lagValue, bool, error) {
 	var value lagValue
-	known := false
+	switch known := knownPartitions(topic, committed, ends); {
+	case known == 0:
+		return lagValue{}, false, nil
+	case known < len(committed):
+		return lagValue{}, false, fmt.Errorf("where %d of the %d partitions of %s start or end is not known", len(committed)-known, len(committed), topic)
+	}
 	for partition, offset := range committed {
-		end, ok := ends.Lookup(topic, partition)
-		if !ok || end.Err != nil {
-			continue
-		}
-		known = true
+		end, _ := ends.Lookup(topic, partition)
 		if offset >= end.Offset {
 			continue
 		}
@@ -410,7 +448,18 @@ func lagOf(topic string, committed, left map[int32]int64, ends kadm.ListedOffset
 		value.seconds = max(value.seconds, age.Seconds())
 		value.capped = value.capped || capped
 	}
-	return value, known, nil
+	return value, true, nil
+}
+
+// knownPartitions counts the partitions whose position and end are known.
+func knownPartitions(topic string, committed map[int32]int64, ends kadm.ListedOffsets) int {
+	known := 0
+	for partition, offset := range committed {
+		if end, ok := ends.Lookup(topic, partition); ok && end.Err == nil && offset != notKnown {
+			known++
+		}
+	}
+	return known
 }
 
 // carried is a group's lag when its anchors could not be looked up, for
@@ -419,9 +468,10 @@ func lagOf(topic string, committed, left map[int32]int64, ends kadm.ListedOffset
 // which is older by exactly the time since: its lag carries forward, and its
 // messages behind are counted again from the ends, which need no anchors. A
 // group that moved keeps its last measurement, as a missing anchor would read
-// as "no message since" and overstate its lag.
+// as "no message since" and overstate its lag, and so does one with a
+// partition whose position or end is not known.
 func carried(last lagValue, topic string, committed, left map[int32]int64, ends kadm.ListedOffsets, now time.Time) lagValue {
-	if !maps.Equal(last.offsets, committed) {
+	if !maps.Equal(last.offsets, committed) || knownPartitions(topic, committed, ends) < len(committed) {
 		return last
 	}
 	value := last
@@ -430,7 +480,7 @@ func carried(last lagValue, topic string, committed, left map[int32]int64, ends 
 	}
 	value.messages = 0
 	for partition, offset := range committed {
-		if end, ok := ends.Lookup(topic, partition); ok && end.Err == nil && offset < end.Offset {
+		if end, _ := ends.Lookup(topic, partition); offset < end.Offset {
 			value.messages += messagesLeft(left, partition, offset, end.Offset)
 		}
 	}

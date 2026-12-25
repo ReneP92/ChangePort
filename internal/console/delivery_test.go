@@ -46,7 +46,10 @@ func TestATablesDelivery(t *testing.T) {
 		}
 		source := &v1alpha1.PostgresSource{
 			ObjectMeta: metav1.ObjectMeta{Name: "app"},
-			Status:     v1alpha1.PostgresSourceStatus{Slot: &v1alpha1.SlotStatus{CheckedAt: metav1.NewTime(now.Add(-10 * time.Second))}},
+			Status: v1alpha1.PostgresSourceStatus{
+				Slot:   &v1alpha1.SlotStatus{CheckedAt: metav1.NewTime(now.Add(-10 * time.Second))},
+				Tables: []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone}},
+			},
 		}
 		return in, destination, source
 	}
@@ -88,6 +91,48 @@ func TestATablesDelivery(t *testing.T) {
 			t.Errorf("without its source, a table is %s, want Unknown", got.State)
 		}
 	})
+	// A sink that reached its topic's end has everything only once the
+	// table's existing rows are all there.
+	for name, c := range map[string]struct {
+		change func(*v1alpha1.DestinationTableStatus, *v1alpha1.TableStatus)
+		want   api.TableDeliveryState
+	}{
+		"copied": {func(*v1alpha1.DestinationTableStatus, *v1alpha1.TableStatus) {}, api.TableDeliveryStateUpToDate},
+		"the first copy waits": {func(_ *v1alpha1.DestinationTableStatus, s *v1alpha1.TableStatus) {
+			s.Snapshot = v1alpha1.SnapshotPending
+		}, api.TableDeliveryStateStarting},
+		"the first copy runs": {func(_ *v1alpha1.DestinationTableStatus, s *v1alpha1.TableStatus) {
+			s.Snapshot = v1alpha1.SnapshotRunning
+		}, api.TableDeliveryStateStarting},
+		"the first copy failed": {func(_ *v1alpha1.DestinationTableStatus, s *v1alpha1.TableStatus) {
+			s.Snapshot = v1alpha1.SnapshotFailed
+		}, api.TableDeliveryStateStarting},
+		"copied again for a resync": {func(_ *v1alpha1.DestinationTableStatus, s *v1alpha1.TableStatus) {
+			s.Snapshot, s.Copied, s.Resyncs = v1alpha1.SnapshotRunning, true, []string{"lake/1"}
+		}, api.TableDeliveryStateUpToDate},
+		"a resync's copy failed": {func(_ *v1alpha1.DestinationTableStatus, s *v1alpha1.TableStatus) {
+			s.Snapshot, s.Copied = v1alpha1.SnapshotFailed, true
+		}, api.TableDeliveryStateUpToDate},
+		"the last rows of the copy to merge": {func(d *v1alpha1.DestinationTableStatus, _ *v1alpha1.TableStatus) {
+			d.State = v1alpha1.TableLoading
+		}, api.TableDeliveryStateStarting},
+		"a table that starts in place waits for its copy": {func(d *v1alpha1.DestinationTableStatus, s *v1alpha1.TableStatus) {
+			d.State, d.Resync = v1alpha1.TablePending, &v1alpha1.TableResync{RequestedAt: v1alpha1.ResyncStart, State: v1alpha1.ResyncCopying}
+			s.Snapshot, s.Copied = v1alpha1.SnapshotPending, true
+		}, api.TableDeliveryStateStarting},
+		"a table that started in place": {func(d *v1alpha1.DestinationTableStatus, _ *v1alpha1.TableStatus) {
+			d.Resync = &v1alpha1.TableResync{RequestedAt: v1alpha1.ResyncStart, State: v1alpha1.ResyncDone}
+		}, api.TableDeliveryStateUpToDate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in, destination, source := base()
+			in.values[metrics.LagMessages] = []metrics.Series{series(0, "consumer_group", group, "topic", topic)}
+			c.change(&destination.Status.Tables[0], &source.Status.Tables[0])
+			if got := in.table(destination, source, orders); got == nil || got.State != c.want {
+				t.Errorf("the delivery %+v, want %s", got, c.want)
+			}
+		})
+	}
 	t.Run("a custom source's topic", func(t *testing.T) {
 		in, destination, _ := base()
 		destination.Spec.Source, destination.Spec.CustomSource, destination.Spec.Tables, destination.Spec.Topics = "", "shop", nil, []string{"payments"}

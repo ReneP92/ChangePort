@@ -9,6 +9,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 )
 
 func note(kind string, data map[string]string) Notification {
@@ -39,7 +40,7 @@ func TestApplyNotifications(t *testing.T) {
 	tables := pendingTables("customers", "orders", "notes")
 	applyNotifications(tables, snapshotOfTwoTables, testNow)
 	want := []v1alpha1.TableStatus{
-		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotDone, RowsCopied: 100, RowsEstimated: 100},
+		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotDone, Copied: true, RowsCopied: 100, RowsEstimated: 100},
 		{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, RowsCopied: 2048, RowsEstimated: 3000},
 		{Schema: "public", Name: "notes", Snapshot: v1alpha1.SnapshotPending},
 	}
@@ -138,5 +139,38 @@ func TestAScanAskedForTwiceStaysSignalledAWhile(t *testing.T) {
 	applyNotifications(tables, completed, testNow)
 	if tables[0].SignalledAt != nil {
 		t.Errorf("a scan asked for once, finished, is still signalled: %+v", tables[0])
+	}
+}
+
+// A table was copied once its first snapshot succeeded, and stays so while,
+// and if not, a resync copies it again.
+func TestATableStaysCopiedOnceASnapshotSucceeded(t *testing.T) {
+	scanned := func(status string) []Notification {
+		return []Notification{{AggregateType: incrementalSnapshot, Type: "TABLE_SCAN_COMPLETED", Data: map[string]string{
+			"scanned_collection": "public.orders", "status": status,
+		}}}
+	}
+	orders := cdc.Table{Schema: "public", Name: "orders"}
+	status := v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotPending}}}
+	table := &status.Tables[0]
+
+	applyNotifications(status.Tables, scanned("SQL_EXCEPTION"), time.Now())
+	if table.Snapshot != v1alpha1.SnapshotFailed || table.Copied {
+		t.Errorf("after its first copy failed, the table is %+v, want it not copied", *table)
+	}
+	applyNotifications(status.Tables, scanned("SUCCEEDED"), time.Now())
+	if table.Snapshot != v1alpha1.SnapshotDone || !table.Copied {
+		t.Errorf("after a copy succeeded, the table is %+v, want it copied", *table)
+	}
+
+	// Done before the status said so, as by an earlier version.
+	table.Copied = false
+	serveResyncs(&status, map[cdc.Table][]string{orders: {"lake/1"}})
+	if table.Snapshot != v1alpha1.SnapshotPending || !table.Copied {
+		t.Errorf("as a resync copies it again, the table is %+v, want it copied still", *table)
+	}
+	applyNotifications(status.Tables, scanned("SQL_EXCEPTION"), time.Now())
+	if table.Snapshot != v1alpha1.SnapshotFailed || !table.Copied {
+		t.Errorf("after the resync's copy failed, the table is %+v, want it copied still", *table)
 	}
 }

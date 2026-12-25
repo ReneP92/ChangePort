@@ -397,6 +397,10 @@ func TestADestinationSaysHowFarEachTableIs(t *testing.T) {
 	f := newFixture(t)
 	app := f.sources.addApp("public.orders", "public.customers")
 	app.Status.Slot = &v1alpha1.SlotStatus{CheckedAt: metav1.Now()}
+	app.Status.Tables = []v1alpha1.TableStatus{
+		{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotDone, Copied: true},
+		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotDone, Copied: true},
+	}
 	destination := f.destinations.addWarehouse("public.orders", "public.customers")
 	merged := metav1.NewTime(time.Date(2026, 11, 29, 9, 30, 0, 0, time.UTC))
 	destination.Status.Tables = []v1alpha1.DestinationTableStatus{

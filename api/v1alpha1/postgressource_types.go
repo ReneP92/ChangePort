@@ -285,6 +285,11 @@ type TableStatus struct {
 	// +kubebuilder:validation:Enum=Pending;Running;Done;Failed
 	Snapshot string `json:"snapshot"`
 
+	// Copied says a snapshot has copied the table's existing rows in full
+	// once, which one that copies them again, for a resync, does not undo.
+	// +optional
+	Copied bool `json:"copied,omitempty"`
+
 	// RowsCopied is how many existing rows the snapshot has copied.
 	// +optional
 	RowsCopied int64 `json:"rowsCopied,omitempty"`

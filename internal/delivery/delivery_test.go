@@ -40,6 +40,8 @@ func TestJudge(t *testing.T) {
 		"never caught up past the threshold, no lag":   {[]func(*Table){landing(46 * time.Minute), noLag}, Late},
 		"never caught up past the threshold, no waits": {[]func(*Table){landing(46 * time.Minute)}, Late},
 		"never caught up, nothing else known":          {[]func(*Table){noLag, func(t *Table) { t.CaughtUpAt = time.Time{} }}, Starting},
+		"nothing waits, existing rows to come":         {[]func(*Table){func(t *Table) { t.Loading = true }}, Starting},
+		"overdue, existing rows to come":               {[]func(*Table){func(t *Table) { t.Loading = true }, waiting, caughtUp(46 * time.Minute)}, Late},
 		"a custom source, nothing waits":               {[]func(*Table){func(t *Table) { t.Source = nil }}, UpToDate},
 	} {
 		t.Run(name, func(t *testing.T) {
