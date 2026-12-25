@@ -558,8 +558,8 @@ func TestRenderConnector(t *testing.T) {
 		"slot.name": "changeport_app_x1y2z3", "publication.name": "changeport_app_x1y2z3", "publication.autocreate.mode": "disabled",
 		"table.include.list": `public\.orders,Sales\.Order\ Lines`, "topic.prefix": "app", "tombstones.on.delete": "true",
 		"topic.creation.default.retention.ms": "3600000", "topic.creation.default.local.retention.ms": "3600000",
-		"message.prefix.exclude.list": "changeport-heartbeat",
-		"exactly.once.support":        "required", "transaction.boundary": "poll",
+		"heartbeat.interval.ms": "10000", "message.prefix.exclude.list": "changeport-heartbeat",
+		"exactly.once.support": "required", "transaction.boundary": "poll",
 	} {
 		if config[key] != want {
 			t.Errorf("%s = %q, want %q", key, config[key], want)
