@@ -126,6 +126,13 @@ export function formatTime(at: string): string {
   return new Date(at).toLocaleTimeString(undefined, { timeStyle: "short" });
 }
 
+/** A time of today as its time of day, and of another day with its date. */
+export function formatSince(at: string, now: number = Date.now()): string {
+  return new Date(at).toDateString() === new Date(now).toDateString()
+    ? formatTime(at)
+    : new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 /** How many copies of every partition the cluster's plan keeps, for people. */
 export function formatCopies(policy: TopicPolicy): string {
   const count =

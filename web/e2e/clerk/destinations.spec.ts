@@ -317,13 +317,15 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await expect(main.getByRole("heading", { name: "Tables" })).toBeVisible();
 
   // Each table lands, and its page says how far it is: rows merged, its
-  // latest change and how far behind its source, which the sink's metrics
-  // tell.
+  // latest change and whether it has every change of its source, which is
+  // measured every 15 seconds.
   for (const name of ["public.customers", "public.orders"]) {
     const row = main.getByRole("listitem", { name });
     await expect(row).toContainText("Merging", { timeout: 10 * 60_000 });
     await expect(row).not.toContainText("Rows merged0");
-    await expect(row).toContainText(/Behind(Under a minute|\d+ minutes?)/, { timeout: 5 * 60_000 });
+    await expect(row).toContainText(/Status(Up to date|(About [\d,]+|1) changes? waiting)/, {
+      timeout: 5 * 60_000,
+    });
   }
   const customers = Number(psql("SELECT count(*) FROM customers"));
   expect(Number(snowflake(`SELECT COUNT(*) FROM CHANGEPORT_TEST.${schema}.CUSTOMERS;`))).toBe(
@@ -352,7 +354,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await member.context().close();
 
   // The overview's data flow shows each table as a pipeline (CHA-101): in
-  // words first, how far behind it is, and on the map from the source table
+  // words first, whether it has everything, and on the map from the source table
   // through its topic to its warehouse table, read across; its status link
   // leads to the table's row on the destination's page.
   await page.goto("/");
@@ -369,7 +371,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
     }
     await expect(pipeline).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 2 * 60_000 });
-  await expect(pipeline).toContainText(/, (\d+ (seconds?|minutes?) behind|merging)/, {
+  await expect(pipeline).toContainText(/, (up to date|(about [\d,]+|1) changes? waiting)/, {
     timeout: 2 * 60_000,
   });
   await expect(pipeline).toContainText(`topic ${source}.public.orders`);

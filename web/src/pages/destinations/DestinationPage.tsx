@@ -36,8 +36,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { aboutDestination } from "@/lib/alerts";
+import { deliveryText } from "@/lib/delivery";
 import { formatAgo } from "@/lib/format";
-import { tableAnchor } from "@/lib/pipelines";
+import { tableAnchor, type Tone, toneText } from "@/lib/pipelines";
 import { tableName } from "@/lib/tables";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { useNow } from "@/lib/useNow";
@@ -47,13 +48,7 @@ import { AlertsBanner } from "@/pages/alerts/ActiveAlerts";
 import { ChangeTablesDialog } from "@/pages/destinations/ChangeTablesDialog";
 import { DeleteDestinationDialog } from "@/pages/destinations/DeleteDestinationDialog";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
-import {
-  behind,
-  formatBehind,
-  resyncNote,
-  settingUp,
-  tableStates,
-} from "@/pages/destinations/progress";
+import { resyncNote, settingUp, tableStates } from "@/pages/destinations/progress";
 import { ResyncTableDialog } from "@/pages/destinations/ResyncTableDialog";
 import { SkipMessageDialog } from "@/pages/destinations/SkipMessageDialog";
 import { formatCredits } from "@/pages/destinations/wizard";
@@ -195,14 +190,14 @@ function TablesCard({
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1.5">
           <CardTitle>
             <h2>Tables</h2>
           </CardTitle>
           <CardDescription>
             {destination.sourceKind === "custom"
-              ? "Behind is how long ago a table last held every message of its topic; latest change is when the newest message merged was written."
-              : "Behind is how long ago a table last held every change of its source; latest change is when the newest change merged was made in Postgres."}
+              ? "Status says whether a table has every message of its topic, within a minute; latest change is when the newest message merged was written."
+              : "Status says whether a table has every change of its source, within a minute; latest change is when the newest change merged was made in Postgres."}
           </CardDescription>
         </div>
         {admin && <ChangeTablesDialog destination={destination} max={options.maxTables} />}
@@ -256,9 +251,8 @@ export function TableRow({
         }
       : undefined;
   const state = tableStates[table.state];
-  const seconds = behind(table, now);
-  const starting =
-    table.state === "Pending" || table.state === "Creating" || table.state === "Loading";
+  const delivery =
+    table.delivery && deliveryText(table.delivery, table.schema === "" ? "message" : "change", now);
   const canResync = admin && table.resyncable;
   const openResync = canResync
     ? () => {
@@ -317,8 +311,11 @@ export function TableRow({
           value={table.latestChangeAt ? formatAgo(table.latestChangeAt, now) : "–"}
         />
         <Stat
-          label="Behind"
-          value={seconds !== null ? formatBehind(seconds) : starting ? "Not caught up yet" : "–"}
+          label="Status"
+          value={delivery?.text ?? "–"}
+          detail={delivery?.detail}
+          tone={delivery?.tone}
+          wide
         />
       </dl>
       {table.resync && (
@@ -421,11 +418,27 @@ function ResyncNote({
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({
+  label,
+  value,
+  detail,
+  tone,
+  wide = false,
+}: {
+  label: string;
+  value: string;
+  detail?: string | undefined;
+  tone?: Tone | undefined;
+  /** Whether it takes a line of its own, as its value can be a sentence. */
+  wide?: boolean;
+}) {
   return (
-    <div className="contents sm:flex sm:gap-2">
+    <div className={cn("contents sm:flex sm:gap-2", wide && "sm:basis-full")}>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums">{value}</dd>
+      <dd className="tabular-nums">
+        <span className={cn(tone === "behind" && toneText.behind)}>{value}</span>
+        {detail && <span className="block text-muted-foreground">{detail}</span>}
+      </dd>
     </div>
   );
 }

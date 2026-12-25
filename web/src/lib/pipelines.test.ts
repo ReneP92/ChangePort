@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { TopologyPipeline, TopologyWarehouseTable } from "@/api/client";
+import type { TableDelivery, TopologyPipeline, TopologyWarehouseTable } from "@/api/client";
 import { formatPerSecond, pipelineRows, sourceHop, warehouseHop } from "@/lib/pipelines";
 
 const warehouse: TopologyWarehouseTable = {
@@ -7,12 +7,14 @@ const warehouse: TopologyWarehouseTable = {
   name: "ORDERS",
   state: "Merging",
   paused: false,
-  behindSeconds: 4,
-  behind: false,
+  delivery: { state: "UpToDate", waiting: 0 },
   intervalSeconds: 60,
   rowsPerSecond: 10,
   bytesPerSecond: 4000,
 };
+
+const now = Date.parse("2026-12-25T12:00:00Z");
+const late: TableDelivery = { state: "Late", waiting: 1900, caughtUpAt: "2026-12-25T11:08:00Z" };
 
 function pipeline(extra: Partial<TopologyPipeline> = {}): TopologyPipeline {
   return {
@@ -32,68 +34,80 @@ function pipeline(extra: Partial<TopologyPipeline> = {}): TopologyPipeline {
 }
 
 describe("a pipeline's hops", () => {
-  test("say how far behind each is, and whether more than the customer allows", () => {
+  test("say how far behind the source is, and whether the warehouse table has everything", () => {
     expect(sourceHop(pipeline())).toEqual({ text: "2 seconds behind", tone: "ok" });
-    expect(sourceHop(pipeline({ sourceBehindSeconds: 1200, sourceBehind: true }))).toEqual({
-      text: "20 minutes behind",
-      tone: "behind",
-    });
-    expect(warehouseHop(warehouse)).toEqual({ text: "4 seconds behind", tone: "ok" });
     expect(sourceHop(pipeline({ sourceBehindSeconds: 0.4 })).text).toBe("under a second behind");
-    expect(warehouseHop({ ...warehouse, behindSeconds: 7200, behind: true })).toEqual({
-      text: "2 hours behind",
+    expect(sourceHop(pipeline({ sourceBehindSeconds: 240, sourceBehind: true }))).toEqual({
+      text: "not reading for 4 minutes",
       tone: "behind",
     });
+    expect(warehouseHop(warehouse, now)).toEqual({
+      text: "up to date",
+      short: "up to date",
+      tone: "ok",
+    });
+    expect(warehouseHop({ ...warehouse, delivery: late }, now)).toEqual({
+      text: "late: about 1,900 changes waiting",
+      short: "late",
+      tone: "behind",
+    });
+    const unknown = { ...warehouse };
+    delete unknown.delivery;
+    expect(warehouseHop(unknown, now)).toEqual({ text: "merging", tone: "idle" });
   });
 
   test("stay behind while a table copies its rows, or loads its first", () => {
     expect(
       sourceHop(pipeline({ snapshot: "Running", sourceBehindSeconds: 7200, sourceBehind: true })),
-    ).toEqual({ text: "copying its rows, 2 hours behind", tone: "behind" });
-    const loading: TopologyWarehouseTable = { ...warehouse, state: "Loading", behind: true };
-    delete loading.behindSeconds;
-    expect(warehouseHop(loading)).toEqual({ text: "loading first rows", tone: "behind" });
+    ).toEqual({ text: "copying its rows, not reading for 2 hours", tone: "behind" });
+    const loading: TopologyWarehouseTable = { ...warehouse, state: "Loading" };
+    expect(warehouseHop({ ...loading, delivery: { state: "Late" } }, now)).toEqual({
+      text: "loading first rows",
+      tone: "behind",
+    });
+    expect(warehouseHop({ ...loading, delivery: { state: "Starting" } }, now)).toEqual({
+      text: "loading first rows",
+      tone: "ok",
+    });
   });
 
   test("say what holds them up", () => {
     expect(sourceHop(pipeline({ sourceState: "Failed" })).tone).toBe("problem");
     expect(sourceHop(pipeline({ sourceState: "Stopped" })).text).toBe("source paused");
     expect(sourceHop(pipeline({ snapshot: "Running" })).text).toBe("copying its rows");
-    expect(warehouseHop({ ...warehouse, state: "Stopped" })).toEqual({
+    expect(warehouseHop({ ...warehouse, state: "Stopped" }, now)).toEqual({
       text: "stopped",
       tone: "problem",
     });
-    expect(warehouseHop({ ...warehouse, paused: true, behind: true }).text).toBe(
-      "destination paused",
-    );
-    const loading: TopologyWarehouseTable = { ...warehouse, state: "Loading" };
-    delete loading.behindSeconds;
-    expect(warehouseHop(loading).text).toBe("loading first rows");
+    expect(warehouseHop({ ...warehouse, paused: true }, now).text).toBe("destination paused");
   });
 });
 
 describe("pipelineRows", () => {
   test("lists a row per warehouse table, those held up first, linking to where they are", () => {
-    const rows = pipelineRows([
-      pipeline({ table: "customers", topic: "shop.public.customers", warehouseTables: [] }),
-      pipeline({
-        warehouseTables: [warehouse, { ...warehouse, destination: "reports", behind: true }],
-      }),
-      pipeline({
-        source: "crm",
-        topic: "crm.public.orders",
-        sourceState: "Failed",
-      }),
-    ]);
+    const rows = pipelineRows(
+      [
+        pipeline({ table: "customers", topic: "shop.public.customers", warehouseTables: [] }),
+        pipeline({
+          warehouseTables: [warehouse, { ...warehouse, destination: "reports", delivery: late }],
+        }),
+        pipeline({
+          source: "crm",
+          topic: "crm.public.orders",
+          sourceState: "Failed",
+        }),
+      ],
+      now,
+    );
     expect(rows.map((r) => [r.key, r.status.text, r.to])).toEqual([
       ["crm.public.orders->lake", "source failed", "/sources/crm"],
       [
         "shop.public.orders->reports",
-        "4 seconds behind",
+        "late: about 1,900 changes waiting",
         "/destinations/reports#table-public.orders",
       ],
       ["shop.public.customers", "2 seconds behind", "/sources/shop"],
-      ["shop.public.orders->lake", "4 seconds behind", "/destinations/lake#table-public.orders"],
+      ["shop.public.orders->lake", "up to date", "/destinations/lake#table-public.orders"],
     ]);
   });
 });

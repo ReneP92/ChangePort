@@ -174,17 +174,39 @@ describe("layoutTopology", () => {
     expect(layout.moreTopics).toBe(5);
   });
 
+  test("says a warehouse table's delivery in a few words, and in full in its title", () => {
+    const warehouse = {
+      destination: "lake",
+      name: "ORDERS",
+      state: "Merging" as const,
+      paused: false,
+      delivery: { state: "Waiting" as const, waiting: 240, oldestSeconds: 240 },
+      intervalSeconds: 900,
+      rowsPerSecond: 3,
+      bytesPerSecond: 2000,
+    };
+    const orders = pipeline("orders", { warehouseTables: [warehouse] });
+    const layout = layoutTopology(
+      { ...topology, topics: [sourceTopic("orders", 4800)], pipelines: [orders] },
+      900,
+      format,
+    );
+    const box = layout.nodes.find((node) => node.id === warehouseTableID(orders, warehouse));
+    expect(box?.detail).toBe("lake, about 240 waiting");
+    expect(box?.title).toContain("about 240 changes waiting, oldest 4 minutes");
+  });
+
   test("reads each pipeline across, from its source table through its topic to its warehouse table", () => {
     const base = {
       destination: "lake",
       state: "Merging" as const,
       paused: false,
-      behind: false,
+      delivery: { state: "UpToDate" as const },
       intervalSeconds: 60,
       rowsPerSecond: 10,
       bytesPerSecond: 4000,
     };
-    const ordersWarehouse = { ...base, name: "ORDERS", behindSeconds: 4 };
+    const ordersWarehouse = { ...base, name: "ORDERS" };
     // Delivered twice, the second on a row of its own.
     const reportsWarehouse = { ...base, destination: "reports", name: "ORDERS" };
     const orders = pipeline("orders", { warehouseTables: [ordersWarehouse, reportsWarehouse] });
@@ -241,7 +263,7 @@ describe("layoutTopology", () => {
     expect(node(warehouseTableID(orders, reportsWarehouse)).y).toBe(6 * 56);
     expect(layout.height).toBe(7 * 44 + 6 * 12);
     expect([source.label, source.detail]).toEqual(["orders", "12 changes/s, 2 seconds behind"]);
-    expect([warehouse.label, warehouse.detail]).toEqual(["ORDERS", "lake, 4 seconds behind"]);
+    expect([warehouse.label, warehouse.detail]).toEqual(["ORDERS", "lake, up to date"]);
     expect(source.to).toBe("/sources/shop");
     expect(warehouse.to).toBe("/destinations/lake#table-public.orders");
     expect(warehouse.tone).toBeUndefined();

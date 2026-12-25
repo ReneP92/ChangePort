@@ -37,10 +37,10 @@ func TestJudge(t *testing.T) {
 		"source behind, nothing waits": {[]func(*Table){sourceBehind}, SourceBehind},
 		"source behind, changes wait past the threshold": {[]func(*Table){sourceBehind, waiting, caughtUp(46 * time.Minute)}, Late},
 		"never caught up": {[]func(*Table){landing(5 * time.Minute)}, Starting},
-		"never caught up past the threshold, no lag": {[]func(*Table){landing(46 * time.Minute), noLag}, Late},
+		"never caught up past the threshold, no lag":   {[]func(*Table){landing(46 * time.Minute), noLag}, Late},
 		"never caught up past the threshold, no waits": {[]func(*Table){landing(46 * time.Minute)}, Late},
-		"never caught up, nothing else known":        {[]func(*Table){noLag, func(t *Table) { t.CaughtUpAt = time.Time{} }}, Starting},
-		"a custom source, nothing waits":             {[]func(*Table){func(t *Table) { t.Source = nil }}, UpToDate},
+		"never caught up, nothing else known":          {[]func(*Table){noLag, func(t *Table) { t.CaughtUpAt = time.Time{} }}, Starting},
+		"a custom source, nothing waits":               {[]func(*Table){func(t *Table) { t.Source = nil }}, UpToDate},
 	} {
 		t.Run(name, func(t *testing.T) {
 			table := Table{

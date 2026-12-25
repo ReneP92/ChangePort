@@ -15,6 +15,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatAgo, formatBytes, formatRetention } from "@/lib/format";
+import { toneText } from "@/lib/pipelines";
+import { slotReading } from "@/lib/slot";
 import { cn } from "@/lib/utils";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { AddTablesDialog } from "@/pages/sources/AddTablesDialog";
@@ -298,7 +300,7 @@ function SlotCard({ source }: { source: PostgresSource }) {
               <code className="break-all">{slot.name}</code>
             </dd>
             <dt className="text-muted-foreground">Read by the source</dt>
-            <dd>{slot.active ? "Yes" : "No"}</dd>
+            <dd className={cn(slot.behindSince && toneText.behind)}>{slotReading(slot)}</dd>
             <dt className="text-muted-foreground">Retained WAL</dt>
             <dd className="tabular-nums">{formatBytes(slot.retainedWALBytes)}</dd>
             {slot.walStatus && (
@@ -325,7 +327,8 @@ function SlotCard({ source }: { source: PostgresSource }) {
           </dl>
         ) : (
           <p className="text-muted-foreground">
-            The source creates its slot when it first connects; Changeport reads it every minute.
+            The source creates its slot when it first connects; Changeport reads it every 15
+            seconds.
           </p>
         )}
       </CardContent>

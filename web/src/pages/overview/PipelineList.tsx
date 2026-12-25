@@ -2,20 +2,12 @@ import { useState } from "react";
 import { Link } from "react-router";
 import type { TopologyPipeline } from "@/api/client";
 import { Button } from "@/components/ui/button";
-import { formatPerSecond, pipelineRows, type Tone, tableLabel } from "@/lib/pipelines";
+import { formatPerSecond, pipelineRows, tableLabel, toneText } from "@/lib/pipelines";
 import { cn } from "@/lib/utils";
 import { useEnvironmentPath } from "@/lib/useEnvironment";
 
 /** The most rows the list shows before it is opened up. */
 export const shownPipelines = 5;
-
-/** A status's colour, by how its hop is doing. */
-const toneText: Record<Tone, string> = {
-  ok: "text-muted-foreground",
-  behind: "text-amber-600 dark:text-amber-500",
-  problem: "text-destructive",
-  idle: "text-muted-foreground",
-};
 
 /**
  * The customer's pipelines in plain language, from each source table to its

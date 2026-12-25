@@ -6,13 +6,14 @@ import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { breakable, nameBreaks } from "@/lib/breakable";
+import { deliveryTone, shortDeliveryText, worstDelivery } from "@/lib/delivery";
+import { toneText } from "@/lib/pipelines";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
-import { useNow } from "@/lib/useNow";
+import { cn } from "@/lib/utils";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { aboutDestination } from "@/lib/alerts";
 import { AlertBadge } from "@/pages/alerts/ActiveAlerts";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
-import { formatBehind, furthestBehind } from "@/pages/destinations/progress";
 
 /** The customer's Snowflake destinations, and for admins adding one. */
 export function Destinations() {
@@ -24,7 +25,6 @@ function DestinationList({ admin }: { admin: boolean }) {
   const crumbs = useEnvironmentCrumb();
   const destinations = useDestinations();
   const alerts = useAlerts();
-  const now = useNow();
   return (
     <Page
       crumbs={crumbs}
@@ -46,8 +46,8 @@ function DestinationList({ admin }: { admin: boolean }) {
             <h2>Destinations</h2>
           </CardTitle>
           <CardDescription>
-            Behind is how long ago a destination&apos;s furthest behind table last held every change
-            of its source.
+            Delivery says whether the tables have every change of their source, by the one that
+            needs a look most.
           </CardDescription>
         </CardHeader>
         <CardContent className="text-sm">
@@ -60,22 +60,26 @@ function DestinationList({ admin }: { admin: boolean }) {
           {destinations.data?.length === 0 && <Empty admin={admin} />}
           {destinations.data && destinations.data.length > 0 && (
             // On phones the source and schema, which the destination's page
-            // shows, make room; a table still too wide scrolls sideways.
+            // shows, make room, and the delivery goes under the status; a
+            // table still too wide scrolls sideways.
             <div className="relative -mx-1 overflow-x-auto px-1">
               <table className="w-full text-left whitespace-nowrap [&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-3 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
                 <thead className="border-b text-muted-foreground">
                   <tr>
                     <th className="py-2 font-medium">Destination</th>
                     <th className="py-2 font-medium">Status</th>
+                    <th className="py-2 font-medium max-sm:hidden">Delivery</th>
                     <th className="py-2 font-medium max-sm:hidden">Source</th>
                     <th className="py-2 font-medium max-sm:hidden">Lands in</th>
                     <th className="py-2 font-medium">Tables</th>
-                    <th className="py-2 text-right font-medium">Behind</th>
                   </tr>
                 </thead>
                 <tbody>
                   {destinations.data.map((destination) => {
-                    const furthest = furthestBehind(destination, now);
+                    const worst = worstDelivery(destination);
+                    const delivery = worst && shortDeliveryText(worst);
+                    const deliveryColor =
+                      worst && deliveryTone[worst.state] === "behind" && toneText.behind;
                     return (
                       <tr key={destination.name} className="border-b last:border-0">
                         <NameCell className="font-medium">
@@ -96,6 +100,14 @@ function DestinationList({ admin }: { admin: boolean }) {
                               )}
                             />
                           </div>
+                          {delivery && (
+                            <div className={cn("mt-1 tabular-nums sm:hidden", deliveryColor)}>
+                              {delivery}
+                            </div>
+                          )}
+                        </td>
+                        <td className={cn("py-2 tabular-nums max-sm:hidden", deliveryColor)}>
+                          {delivery ?? "–"}
                         </td>
                         <NameCell
                           className="text-muted-foreground max-sm:hidden"
@@ -111,9 +123,6 @@ function DestinationList({ admin }: { admin: boolean }) {
                         </NameCell>
                         <td className="py-2">
                           <TableCount destination={destination} />
-                        </td>
-                        <td className="py-2 text-right tabular-nums">
-                          {furthest === null ? "–" : formatBehind(furthest)}
                         </td>
                       </tr>
                     );
