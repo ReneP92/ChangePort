@@ -182,8 +182,8 @@ is at most about a minute old:
   so changes may be missing that Changeport can't count yet. The source's
   page says since when; see
   [A source is behind its database](alerts.md#a-source-is-behind-its-database).
-- **Can't tell right now:** a measurement is missing. If it stays, contact
-  us.
+- **Can't tell right now:** a measurement is missing, as for up to a minute
+  after the source starts to read again. If it stays, contact us.
 - **Not caught up yet:** its first rows are still landing. If the source could
   not copy them, the source's page says why.
 

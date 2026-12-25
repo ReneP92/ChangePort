@@ -63,7 +63,7 @@ No step reads Snowflake, so none adds to its cost.
 
 ## Within a minute
 
-Calculated, to be measured by the end-to-end tests:
+Calculated; what the browser test measured is in [snowflake.md](../../snowflake.md#whether-a-table-has-everything):
 
 | What changed | Steps, at worst | Total |
 | --- | --- | --- |

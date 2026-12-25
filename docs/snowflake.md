@@ -843,12 +843,18 @@ what is measured on the way:
   credits. Whether the rows themselves match is
   [CHA-142](https://linear.app/personal-rp501/issue/CHA-142).
 
-How soon it shows, at worst:
+How soon it shows, at worst by the steps' intervals, and as the browser test
+measured it on kind (`web/e2e/clerk/destinations.spec.ts`, eight runs):
 
-| What happened | Steps | Total |
-| --- | --- | --- |
-| A change waits in Kafka | measured every 15 s, scraped every 15 s, read by the page every 10 s | 40 s and a few seconds of work |
-| The source stopped reading | checked every 15 s, unconfirmed for 20 s, read by the page every 10 s | 45 s and a few seconds of work |
+| What happened | Steps | At worst | Measured |
+| --- | --- | --- | --- |
+| A change waits in Kafka | measured every 15 s, scraped every 15 s, read by the page every 10 s | 40 s and a few seconds of work | 20 to 33 s |
+| The source stopped reading | checked every 15 s, unconfirmed for 20 s, read by the page every 10 s | 45 s and a few seconds of work | 20 to 40 s |
+
+Once the source may read again, a table without changes says that it is up to
+date after 50 to 61 seconds (four runs): the connector reconnects, and then
+the lag is measured anew. Until the slot confirms again it says "Can't
+confirm", and from then until the new lag "Can't tell right now".
 
 ## The console's API
 

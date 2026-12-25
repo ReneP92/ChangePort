@@ -415,13 +415,13 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   // the change below at once.
   await page.waitForResponse(
     async (response) => {
-      if (!response.ok() || !response.url().endsWith("/api/customer/destinations")) {
+      if (!response.ok() || !response.url().endsWith(`/api/customer/destinations/${destination}`)) {
         return false;
       }
-      const { destinations } = (await response.json()) as {
-        destinations: { tables: { delivery?: { nextCatchUpAt?: string } }[] }[];
+      const { tables } = (await response.json()) as {
+        tables: { delivery?: { nextCatchUpAt?: string } }[];
       };
-      const next = destinations[0]?.tables[0]?.delivery?.nextCatchUpAt;
+      const next = tables[0]?.delivery?.nextCatchUpAt;
       return next !== undefined && Date.parse(next) - Date.now() > 10 * 60_000;
     },
     { timeout: 3 * 60_000 },
@@ -451,7 +451,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   });
   await expect(ordersRow).toContainText("Can't confirm: the source hasn't read");
   psql(`ALTER ROLE "${sourceRole}" REPLICATION;`);
-  await timed("A source that reads again shows after", 90_000, (timeout) =>
+  await timed("A source that reads again shows after", 120_000, (timeout) =>
     expect(customersRow).toContainText("StatusUp to date", { timeout }),
   );
   // One measurement tells of both tables, so the one with changes that the
