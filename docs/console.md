@@ -162,23 +162,26 @@ the map, the table writes its topic from the left, below the producers, and
 the warehouse tables of the Snowflake destinations that deliver it read it
 on the right, below the groups, so that a pipeline reads across. Above the
 map, the pipelines are listed in plain words first, those held up first,
-such as "orders table to ORDERS in Snowflake, 4 seconds behind", with the
-source, topic and rates on a second line. A pipeline is as far behind as
-its last hop, unless its first is held up, as when its source is paused or
-failed, which then says so and links to the source's page; otherwise it
-links to the table's row on its destination's page.
+such as "orders table to ORDERS in Snowflake, about 240 changes waiting,
+oldest 4 minutes", with the source, topic and rates on a second line. A
+pipeline's status is its last hop's, unless its first is held up, as when
+its source is paused, failed or does not read, which then says so and links
+to the source's page; otherwise it links to the table's row on its
+destination's page.
 
 - **The source's hop:** how long ago the last change the source read
   happened in its database, as Debezium reports it, and the table's changes
-  a second into its topic. It is behind past the threshold of the source's
-  behind alert. A paused source's last report is no lag, and neither is
-  Debezium's -1 before the source reads its first change.
-- **The destination's hop:** how long ago the warehouse table last held
-  every change of its topic, as the destination's page says, and the rows a
-  second it merged over two of its paces, 15 minutes at least, as it merges
-  once a pace. It is behind past its pace and the threshold of the
-  destination's behind alert, as that alert has it; a paused destination
-  and a stopped or refused table say so instead.
+  a second into its topic. Once the source has not confirmed what its
+  database held 20 seconds before, it is behind, and says for how long it
+  has not been reading ([cdc.md](cdc.md#keeping-the-customers-database-safe)).
+  A paused source's last report is no lag, and neither is Debezium's -1
+  before the source reads its first change.
+- **The destination's hop:** whether the warehouse table has every change of
+  its source, as the destination's page says it
+  ([snowflake.md](snowflake.md#whether-a-table-has-everything)), in a few
+  words on the map, and the rows a second it merged over two of its paces,
+  15 minutes at least, as it merges once a pace. A paused destination and a
+  stopped or refused table say so instead.
 - Behind hops are amber, those in trouble red, and paused or waiting ones
   grey and dotted. A source's topic shows on the map though quiet, and no
   clients without telemetry write it: only the source does.

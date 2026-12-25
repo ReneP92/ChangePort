@@ -162,18 +162,31 @@ again when the source table gains a column.
 
 Each catch-up merges every change a table's source made since the last
 one. You choose the pace when you add the destination, and can change
-it on its page.
+it on its page, which takes effect at once.
 
 Each change lands exactly once, even when a catch-up is cut short:
 Changeport records how far each table has merged in Snowflake, in the same
 transaction as the merge, and goes on from there.
 
-The console shows, for each table, the rows merged, when its latest
-change was made in Postgres, and how far behind its source it is: how long
-ago it last held every change the source had made. At a pace of every 15
-minutes, a table is up to about 15 minutes behind. An
-[alert](alerts.md#a-destinations-table-is-behind) tells you when a table is
-further behind than its pace and a threshold you set.
+The console shows, for each table, the rows merged, when its latest change
+was made in Postgres, and whether it has every change of its source. That
+is at most about a minute old:
+
+- **Up to date:** it has everything.
+- **About 240 changes waiting, oldest 4 minutes:** they are in Kafka and land
+  with the next catch-up, whose time is below. At a pace of every 15 minutes,
+  changes wait for up to about 15 minutes.
+- **Late:** changes wait for longer than the pace and a threshold you set. An
+  [alert](alerts.md#a-destinations-table-is-behind) tells you too.
+- **Can't confirm:** the source has not read everything your database wrote,
+  so changes may be missing that Changeport can't count yet. The source's
+  page says since when; see
+  [A source is behind its database](alerts.md#a-source-is-behind-its-database).
+- **Can't tell right now:** a measurement is missing. If it stays, contact
+  us.
+- **Not caught up yet:** its first rows are still landing.
+
+It counts what waits and does not compare the rows themselves.
 
 The **Usage** page shows the rows your destinations delivered each day, and
 the bytes of the changes they came from.

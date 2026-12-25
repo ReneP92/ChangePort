@@ -283,7 +283,7 @@ drops them. A destination that is deleted leaves them in place.
   its tables' positions, like any group's.
 - **Alerts** ([alerts.md](alerts.md)): the customer hears when a
   destination's table is behind its source for longer than its pace and a
-  threshold they set, or stopped; operators when the sink is down, keeps
+  threshold they set, unless nothing waits for it, or stopped; operators when the sink is down, keeps
   restarting or failing, or a table is two hours later than its pace, each
   with its section of [runbook.md](runbook.md). The rules are in
   `deploy/base/alerting/rules/snowflake-destinations.yaml`.
@@ -805,6 +805,46 @@ cheaply.
 - **Their data:** the sink holds a batch only until it commits; nothing is
   kept outside the customer's Kafka and the customer's Snowflake.
 
+## Whether a table has everything
+
+The console says for each table whether it has every change of its source,
+within a minute of the change (CHA-122). `internal/delivery` decides it, for
+the destination's page, the destinations' list and the overview's map, from
+what is measured on the way:
+
+| State | When, the first that holds | From |
+| --- | --- | --- |
+| none | The destination is paused or being deleted, or the table refused or stopped, which its own label says | The destination's spec and status |
+| Late | It last caught up, or without a catch-up began landing, longer ago than its pace and the customer's threshold of the alert, and is not known to have nothing waiting | The sink's `changeport_sink_caught_up_timestamp_seconds` and `changeport_sink_landing_since_timestamp_seconds` |
+| Starting | It has not caught up once | The same |
+| SourceBehind | Its Postgres source has not confirmed what its database held 20 seconds before, so changes may be missing that nothing counts | The source's `status.slot.behindSince` ([cdc.md](cdc.md#keeping-the-customers-database-safe)) |
+| Unknown | Its lag or its source's slot was last measured over 45 seconds ago, or never | When each was measured |
+| Waiting | Changes wait in Kafka for its next catch-up | The agent's lag of the group `changeport.sink.<destination>` |
+| UpToDate | None of these | |
+
+- **A missing measurement** never shows as up to date, nor hides a late
+  table or its alert, which follows the same rule.
+- **Its lag counts only once it caught up.** Kafka keeps the consumer group
+  of an earlier destination of the name, whose position says nothing of the
+  new one's table.
+- **Counts are of Kafka's messages,** so they read "about": a deleted row is
+  two, its change and its tombstone.
+- **The next catch-up** is the sink's
+  `changeport_sink_next_catch_up_timestamp_seconds`. A changed pace sets it
+  at once.
+- **A custom source's topic** has no database to compare with: what its
+  programs have not sent is not known.
+- **Nothing here reads Snowflake,** so watching costs the customer no
+  credits. Whether the rows themselves match is
+  [CHA-142](https://linear.app/personal-rp501/issue/CHA-142).
+
+How soon it shows, at worst:
+
+| What happened | Steps | Total |
+| --- | --- | --- |
+| A change waits in Kafka | measured every 15 s, scraped every 15 s, read by the page every 10 s | 40 s and a few seconds of work |
+| The source stopped reading | checked every 15 s, unconfirmed for 20 s, read by the page every 10 s | 45 s and a few seconds of work |
+
 ## The console's API
 
 The console's pages use these routes, under `/api/customer`
@@ -852,15 +892,15 @@ change is in the audit log.
   destination into the schema has the stronger claim on, by the
   controller's rules (see [Guardrails](#guardrails)). A destination or
   table the controller refused claims nothing.
-- **How far behind:** each table's `caughtUpAt` is when it last caught up
-  with everything its topic held, from the sink's
-  `changeport_sink_caught_up_timestamp_seconds` in VictoriaMetrics
-  (`metrics.SinkCaughtUp`), so a table is at most that long behind its
-  source. The query looks back 30 days, as long as VictoriaMetrics keeps
-  samples, so that a table stopped, paused or of a sink that is down shows
-  falling behind rather than nothing, and the console leaves out what
-  was reported before the destination was created, of an earlier
-  destination of the name. Without the metrics store, the tables have none.
+- **Delivery:** each table's `delivery` says whether it has everything
+  ([Whether a table has everything](#whether-a-table-has-everything)): its
+  state, how many messages wait and since when the oldest, when it last
+  caught up and when it next does, and since when its catch-ups fail or its
+  source is behind. When it last caught up is looked up over 30 days, as
+  long as VictoriaMetrics keeps samples, so that a sink that is down does not
+  hide it, and the console leaves out what was reported before the
+  destination was created, of an earlier destination of the name. Without
+  the metrics store, the state is Unknown.
 - **Access:** the console's service account may read and change
   `SnowflakeDestination` resources, but not their status, and neither read
   nor create their key Secrets. `hack/console-access-test.sh` checks that

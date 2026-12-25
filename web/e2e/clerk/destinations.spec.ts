@@ -159,13 +159,23 @@ async function until<T>(
   return last as T;
 }
 
+/**
+ * Waits up to timeout for what the page shows of a change just made, and
+ * logs how long that took, which docs/snowflake.md gives.
+ */
+async function timed(what: string, timeout: number, shows: (timeout: number) => Promise<void>) {
+  const start = Date.now();
+  await shows(timeout);
+  console.log(`${what}: ${((Date.now() - start) / 1000).toFixed(1)} s`);
+}
+
 test("an admin delivers a source into Snowflake from the console, changes it and deletes it", async ({
   page,
   browser,
   request,
 }) => {
   test.skip(!snowflakeAvailable, "The Snowflake test account is not available to this run.");
-  test.setTimeout(25 * 60_000);
+  test.setTimeout(30 * 60_000);
   const tables = [
     { schema: "public", name: "customers" },
     { schema: "public", name: "orders" },
@@ -323,9 +333,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
     const row = main.getByRole("listitem", { name });
     await expect(row).toContainText("Merging", { timeout: 10 * 60_000 });
     await expect(row).not.toContainText("Rows merged0");
-    await expect(row).toContainText(/Status(Up to date|(About [\d,]+|1) changes? waiting)/, {
-      timeout: 5 * 60_000,
-    });
+    await expect(row).toContainText("StatusUp to date", { timeout: 5 * 60_000 });
   }
   const customers = Number(psql("SELECT count(*) FROM customers"));
   expect(Number(snowflake(`SELECT COUNT(*) FROM CHANGEPORT_TEST.${schema}.CUSTOMERS;`))).toBe(
@@ -395,6 +403,46 @@ test("an admin delivers a source into Snowflake from the console, changes it and
     "aria-current",
     "location",
   );
+
+  // Catching up every 15 minutes, a table whose source changed says within a
+  // minute that a change waits and when it lands, and one whose source did
+  // not still has everything (CHA-122).
+  const pace = main.getByRole("combobox", { name: "Tables catch up" });
+  await pace.click();
+  await page.getByRole("option", { name: "Every 15 minutes" }).click();
+  await expect(pace).toContainText("Every 15 minutes");
+  const ordersRow = main.getByRole("listitem", { name: "public.orders" });
+  const customersRow = main.getByRole("listitem", { name: "public.customers" });
+  await expect(ordersRow).toContainText("StatusUp to date", { timeout: 2 * 60_000 });
+  const buyer = psql("SELECT min(id) FROM customers");
+  psql(
+    `INSERT INTO orders (id, customer_id, amount) VALUES (${String(firstOrder + 10)}, ${buyer}, 1);`,
+  );
+  await timed("A waiting change shows after", 60_000, (timeout) =>
+    expect(ordersRow).toContainText("Status1 change waiting", { timeout }),
+  );
+  await expect(ordersRow).toContainText(/Next catch-up in \d+ (minutes?|seconds?)/);
+  await expect(customersRow).toContainText("StatusUp to date");
+
+  // A source that can no longer read its database says within a minute that
+  // changes may be missing, for each of its tables, until it reads again.
+  const sourceRole = `changeport_${source.replaceAll("-", "_")}_${role.body.id}`;
+  psql(
+    `ALTER ROLE "${sourceRole}" NOREPLICATION; SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots WHERE slot_name = '${sourceRole}' AND active_pid IS NOT NULL;`,
+  );
+  psql(`UPDATE orders SET status = 'paid' WHERE id = ${String(firstOrder + 10)};`);
+  await timed("A source that stopped reading shows after", 60_000, async (timeout) => {
+    await expect(customersRow).toContainText("Can't confirm: the source hasn't read", { timeout });
+  });
+  await expect(ordersRow).toContainText("Can't confirm: the source hasn't read");
+  psql(`ALTER ROLE "${sourceRole}" REPLICATION;`);
+  await timed("A source that reads again shows after", 90_000, (timeout) =>
+    expect(customersRow).toContainText("StatusUp to date", { timeout }),
+  );
+  await expect(ordersRow).toContainText(/StatusAbout \d+ changes waiting/, { timeout: 60_000 });
+  await pace.click();
+  await page.getByRole("option", { name: "About every minute" }).click();
+  await expect(ordersRow).toContainText("StatusUp to date", { timeout: 5 * 60_000 });
 
   // Paused, then resumed.
   await main.getByRole("button", { name: "Pause" }).click();
