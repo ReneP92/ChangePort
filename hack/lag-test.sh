@@ -21,8 +21,8 @@ classic="lag-classic-$run_id"
 kip848="lag-kip848-$run_id"
 # The anchors of internal/agent.Anchors up to an hour, in seconds.
 anchors=(15 30 45 60 90 120 180 300 450 600 900 1200 1800 2700 3600)
-# The agent measures every 30 seconds, and a measurement takes a moment.
-staleness=35
+# The agent measures every 15 seconds, and a measurement takes a moment.
+staleness=20
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

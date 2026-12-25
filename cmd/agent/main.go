@@ -49,7 +49,9 @@ type options struct {
 	cert, key string
 	ca        string
 	interval  time.Duration
-	listen    string
+	// lagInterval is how often consumer lag is measured.
+	lagInterval time.Duration
+	listen      string
 	// tenant is the customer the cluster is, and eventsURL where its
 	// changes are recorded.
 	tenant, eventsURL string
@@ -66,6 +68,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.StringVar(&o.key, "key", "/etc/changeport/agent-user/user.key", "private key of the agent's KafkaUser")
 	fs.StringVar(&o.ca, "ca", "/etc/changeport/cluster-ca/ca.crt", "the Kafka cluster's CA certificate")
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "how often to reconcile")
+	fs.DurationVar(&o.lagInterval, "lag-interval", 15*time.Second, "how often to measure consumer lag, which the console shows within a minute (docs/snowflake.md)")
 	fs.DurationVar(&o.clientMetricsInterval, "client-metrics-interval", time.Minute, "how often clients push their metrics to the brokers")
 	fs.StringVar(&o.listen, "listen", ":8080", "address to serve /metrics, /healthz and /readyz on")
 	fs.StringVar(&o.tenant, "tenant", "", "the customer whose cluster this is, which its events carry")
@@ -137,7 +140,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	// Lag is measured in its own loop, so that a slow measurement never delays
 	// the tiering reconciliation; its failures do not affect health.
 	go func() {
-		ticker := time.NewTicker(o.interval)
+		ticker := time.NewTicker(o.lagInterval)
 		defer ticker.Stop()
 		for {
 			if err := lag.Measure(ctx); err != nil && ctx.Err() == nil {

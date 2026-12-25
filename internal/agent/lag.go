@@ -101,8 +101,8 @@ type lagValue struct {
 type LagCollector struct {
 	Admin LagAdmin
 	// Markers, when set, looks at the few offsets a group is behind on a
-	// partition: when they are transaction markers only, the group has read
-	// every message.
+	// partition, and counts the messages among them: with none, only
+	// transaction markers, the group has read every message.
 	Markers Markers
 	// MaxSeries caps the group and topic pairs reported; the rest are
 	// dropped and counted.
@@ -125,6 +125,9 @@ var (
 		[]string{"consumer_group", "topic"}, nil)
 	lagCappedDesc = prometheus.NewDesc("changeport_consumergroup_lag_capped",
 		"1 when the lag is older than the oldest time the agent looks up (23 hours), so lag_seconds is a lower bound.",
+		[]string{"consumer_group", "topic"}, nil)
+	lagMeasuredDesc = prometheus.NewDesc("changeport_consumergroup_lag_measured_timestamp_seconds",
+		"When the consumer group's lag on the topic was last measured.",
 		[]string{"consumer_group", "topic"}, nil)
 	committedDesc = prometheus.NewDesc("changeport_consumergroup_committed_timestamp_seconds",
 		"When the consumer group's committed offsets on the topic last moved, as far as the agent saw since it started.",
@@ -164,6 +167,7 @@ func (c *LagCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- lagSecondsDesc
 	ch <- lagMessagesDesc
 	ch <- lagCappedDesc
+	ch <- lagMeasuredDesc
 	ch <- committedDesc
 	ch <- committedOffsetsDesc
 	ch <- lostDesc
@@ -181,6 +185,7 @@ func (c *LagCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(lagSecondsDesc, prometheus.GaugeValue, value.seconds, key.group, key.topic)
 		ch <- prometheus.MustNewConstMetric(lagMessagesDesc, prometheus.GaugeValue, float64(value.messages), key.group, key.topic)
 		ch <- prometheus.MustNewConstMetric(lagCappedDesc, prometheus.GaugeValue, capped, key.group, key.topic)
+		ch <- prometheus.MustNewConstMetric(lagMeasuredDesc, prometheus.GaugeValue, float64(value.measuredAt.Unix()), key.group, key.topic)
 		ch <- prometheus.MustNewConstMetric(committedDesc, prometheus.GaugeValue, float64(value.movedAt.Unix()), key.group, key.topic)
 		ch <- prometheus.MustNewConstMetric(committedOffsetsDesc, prometheus.GaugeValue, float64(value.committed), key.group, key.topic)
 		if value.lost >= 0 {
@@ -260,8 +265,8 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 	}
 
 	// Where each group has read up to: past the end's markers, when they
-	// are all it has left.
-	read, err := c.read(ctx, committed, ends)
+	// are all it has left, and how many messages it has left if few.
+	read, left, err := c.read(ctx, committed, ends)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -299,11 +304,11 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 			c.dropped.Inc()
 			continue
 		}
-		value, ok, err := lagOf(key.topic, read[key], ends, anchors, now)
+		value, ok, err := lagOf(key.topic, read[key], left[key], ends, anchors, now)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", key.group, err))
 			if last, found := previous[key]; found {
-				snapshot[key] = carried(last, key.topic, read[key], ends, now)
+				snapshot[key] = carried(last, key.topic, read[key], left[key], ends, now)
 			}
 			continue
 		}
@@ -323,51 +328,57 @@ func (c *LagCollector) measure(ctx context.Context, previous map[lagKey]lagValue
 }
 
 // read returns each group's committed offsets, with those that only
-// transaction markers keep from the partition's end moved to the end. Each
-// partition's markers are looked at once, however many groups stop before
-// them. A failed look leaves the committed offset, and the lag it shows.
-func (c *LagCollector) read(ctx context.Context, committed map[lagKey]map[int32]int64, ends kadm.ListedOffsets) (map[lagKey]map[int32]int64, error) {
+// transaction markers keep from the partition's end moved to the end, and
+// the messages left on the other partitions it is close to the end of. Each
+// partition is looked at once from an offset, however many groups stop
+// there. A failed look leaves the committed offset, and the lag it shows.
+func (c *LagCollector) read(ctx context.Context, committed map[lagKey]map[int32]int64, ends kadm.ListedOffsets) (read, left map[lagKey]map[int32]int64, err error) {
 	if c.Markers == nil {
-		return committed, nil
+		return committed, nil, nil
 	}
 	type at struct {
 		topic     string
 		partition int32
 		offset    int64
 	}
-	looked := map[at]bool{}
+	looked := map[at]int64{}
 	var errs []error
-	read := make(map[lagKey]map[int32]int64, len(committed))
+	read = make(map[lagKey]map[int32]int64, len(committed))
+	left = map[lagKey]map[int32]int64{}
 	for key, partitions := range committed {
-		read[key] = maps.Clone(partitions)
+		read[key], left[key] = maps.Clone(partitions), map[int32]int64{}
 		for partition, offset := range partitions {
 			end, ok := ends.Lookup(key.topic, partition)
 			if !ok || end.Err != nil || offset >= end.Offset || end.Offset-offset > markerGap {
 				continue
 			}
 			where := at{key.topic, partition, offset}
-			only, seen := looked[where]
+			messages, seen := looked[where]
 			if !seen {
 				var err error
-				only, err = c.Markers.OnlyMarkers(ctx, key.topic, partition, offset, end.Offset)
+				messages, err = c.Markers.Messages(ctx, key.topic, partition, offset, end.Offset)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("look at the end of %s-%d: %w", key.topic, partition, err))
+					messages = end.Offset - offset
 				}
-				looked[where] = only
+				looked[where] = messages
 			}
-			if only {
+			if messages == 0 {
 				read[key][partition] = end.Offset
+			} else {
+				left[key][partition] = messages
 			}
 		}
 	}
-	return read, errors.Join(errs...)
+	return read, left, errors.Join(errs...)
 }
 
 // lagOf combines a group's partitions of one topic: the highest age and the
 // sum of messages. It reports nothing when no partition's end is known, and
 // an error when an anchor of a lagging partition could not be looked up: a
 // missing anchor would read as "no message since", and overstate the lag.
-func lagOf(topic string, committed map[int32]int64, ends kadm.ListedOffsets, anchors []kadm.ListedOffsets, now time.Time) (lagValue, bool, error) {
+// left are the messages left of the partitions they were counted of.
+func lagOf(topic string, committed, left map[int32]int64, ends kadm.ListedOffsets, anchors []kadm.ListedOffsets, now time.Time) (lagValue, bool, error) {
 	var value lagValue
 	known := false
 	for partition, offset := range committed {
@@ -379,7 +390,7 @@ func lagOf(topic string, committed map[int32]int64, ends kadm.ListedOffsets, anc
 		if offset >= end.Offset {
 			continue
 		}
-		value.messages += end.Offset - offset
+		value.messages += messagesLeft(left, partition, offset, end.Offset)
 		anchorOffsets := make([]int64, len(anchors))
 		for i, listed := range anchors {
 			o, ok := listed.Lookup(topic, partition)
@@ -409,7 +420,7 @@ func lagOf(topic string, committed map[int32]int64, ends kadm.ListedOffsets, anc
 // messages behind are counted again from the ends, which need no anchors. A
 // group that moved keeps its last measurement, as a missing anchor would read
 // as "no message since" and overstate its lag.
-func carried(last lagValue, topic string, committed map[int32]int64, ends kadm.ListedOffsets, now time.Time) lagValue {
+func carried(last lagValue, topic string, committed, left map[int32]int64, ends kadm.ListedOffsets, now time.Time) lagValue {
 	if !maps.Equal(last.offsets, committed) {
 		return last
 	}
@@ -420,11 +431,20 @@ func carried(last lagValue, topic string, committed map[int32]int64, ends kadm.L
 	value.messages = 0
 	for partition, offset := range committed {
 		if end, ok := ends.Lookup(topic, partition); ok && end.Err == nil && offset < end.Offset {
-			value.messages += end.Offset - offset
+			value.messages += messagesLeft(left, partition, offset, end.Offset)
 		}
 	}
 	value.measuredAt = now
 	return value
+}
+
+// messagesLeft are the messages a group has yet to read of a partition: as
+// counted, or else one for each offset.
+func messagesLeft(left map[int32]int64, partition int32, offset, end int64) int64 {
+	if messages, ok := left[partition]; ok {
+		return messages
+	}
+	return end - offset
 }
 
 // behindStart counts the partitions whose committed offset is below the

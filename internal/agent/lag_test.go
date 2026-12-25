@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -417,4 +418,40 @@ func TestLagCollectorWithoutGroups(t *testing.T) {
 	if n := testutil.CollectAndCount(c); n != 0 {
 		t.Errorf("%d series without groups", n)
 	}
+}
+
+// Each lag says when it was measured, as one the agent cannot measure keeps
+// its last value.
+func TestLagCollectorSaysWhenItMeasured(t *testing.T) {
+	admin := newFakeLagAdmin()
+	c := newTestLagCollector(admin)
+	measured := func(billing, shipping time.Time) {
+		t.Helper()
+		want := fmt.Sprintf(`
+# HELP changeport_consumergroup_lag_measured_timestamp_seconds When the consumer group's lag on the topic was last measured.
+# TYPE changeport_consumergroup_lag_measured_timestamp_seconds gauge
+changeport_consumergroup_lag_measured_timestamp_seconds{consumer_group="billing",topic="orders"} %d
+changeport_consumergroup_lag_measured_timestamp_seconds{consumer_group="shipping",topic="payments"} %d
+`, billing.Unix(), shipping.Unix())
+		if err := testutil.CollectAndCompare(c, strings.NewReader(want), "changeport_consumergroup_lag_measured_timestamp_seconds"); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := c.Measure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	measured(testNow, testNow)
+	later := testNow.Add(30 * time.Second)
+	c.Now = func() time.Time { return later }
+	admin.committed["billing"]["orders"][0] += 100
+	admin.anchorErr = kerr.RequestTimedOut
+	if err := c.Measure(t.Context()); err == nil {
+		t.Fatal("Measure() = nil, want the lookup error")
+	}
+	measured(testNow, later)
+	admin.anchorErr = nil
+	if err := c.Measure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	measured(later, later)
 }

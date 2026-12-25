@@ -52,6 +52,7 @@ consumer group's lag with `consumer_group` and `topic` added:
 | `changeport_consumergroup_lag_seconds` | Age of the oldest message the group has not consumed yet, the highest over the topic's partitions |
 | `changeport_consumergroup_lag_messages` | Messages the group has not consumed yet, summed over the topic's partitions |
 | `changeport_consumergroup_lag_capped` | 1 when the lag is older than 23 hours, so `lag_seconds` is a lower bound |
+| `changeport_consumergroup_lag_measured_timestamp_seconds` | When the agent last measured the group's lag on the topic, which stops moving while it cannot |
 | `changeport_consumergroup_committed_timestamp_seconds` | When the group's committed offsets on the topic last moved, as far as the agent saw since it started |
 | `changeport_consumergroup_committed_offsets` | The group's committed offsets on the topic, summed over its partitions; their rate is how many messages a second the group consumes, whether or not its clients send telemetry |
 | `changeport_consumergroup_partitions_behind_log_start` | Partitions of the topic whose committed offset is below the log's start: retention deleted messages the group never read ([diagnosis.md](diagnosis.md)) |
@@ -60,7 +61,7 @@ consumer group's lag with `consumer_group` and `topic` added:
 | `changeport_events_write_failures_total` | Failed writes to the timeline's store, which are retried |
 | `changeport_events_dropped_total` | Changes dropped because too many waited for the store |
 
-The agent measures lag every 30 seconds without reading a message's
+The agent measures lag every 15 seconds without reading a message's
 contents. It reads each group's committed offsets and the partitions' end
 offsets, looks
 up the offsets at fixed times in Kafka's time index (15 seconds to 23 hours
@@ -83,10 +84,11 @@ by it. On a topic written in transactions, such as a Postgres source's,
 such a group would seem a message behind, ever older, and page as
 `ConsumerGroupLagHigh` while its table is idle. So when a group is at most
 16 offsets short of a partition's end, the agent fetches those offsets,
-with `read_committed`, and reads the record batches' headers: transaction
-markers, and batches of aborted transactions, which `read_committed`
-consumers never see, are no lag. It keeps nothing of what it fetched, and
-when the fetch fails it reports the offsets as lag, as before.
+with `read_committed`, and counts the messages from the record batches'
+headers: transaction markers, and batches of aborted transactions, which
+`read_committed` consumers never see, are no lag. It keeps nothing of what
+it fetched, and when the fetch fails it reports the offsets as lag. Farther
+behind, `lag_messages` counts offsets, markers included.
 
 ## Health
 
@@ -365,13 +367,14 @@ partitions at replication factor 3, holds (20 × 6 + 100) × 3 = 660 partition
 replicas, 220 per broker. Each broker then sends about 135 + 220 + 22 × 8 ≈
 530 series, and the cluster about **1,600**.
 
-Consumer lag adds 6 series per consumer group and topic it reads, capped at
-2,000 pairs per cluster: 20 groups reading 3 topics each add 360 series.
+Consumer lag adds 7 series per consumer group and topic it reads, capped at
+2,000 pairs per cluster: 20 groups reading 3 topics each add 420 series.
 
-Fifty such clusters come to about **80,000** active series. At the 30-second
-scrape interval that is about 2,700 samples per second, well below the one
-million samples per second VictoriaMetrics recommends single-node for, and
-about 80 MB of memory for the active series. Customers ten times larger
+Fifty such clusters come to about **100,000** active series. With the
+brokers scraped every 30 seconds and the agents every 15, that is about
+4,100 samples per second, well below the one million samples per second
+VictoriaMetrics recommends single-node for, and about 100 MB of memory for
+the active series. Customers ten times larger
 would still fit comfortably; the first limit to watch is the number of
 partitions, since every partition replica is a series.
 

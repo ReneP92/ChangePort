@@ -53,7 +53,7 @@ thresholds are fixed:
   open its replication connection and retries without end: Connect calls
   it running, its phase stays Streaming, and Debezium's own metrics, which
   `PostgresSourceBehind` reads, go with its task. A source writes its
-  heartbeat to `changeport.cdc.heartbeat.<source>` every minute, which the
+  heartbeat to `changeport.cdc.heartbeat.<source>` every 10 seconds, which the
   brokers' per-topic metrics count; Connect's count of written records does
   not tell, as each retry writes a notification.
 - `PostgresSourceConnectorBehind` (for operators): a source more than an

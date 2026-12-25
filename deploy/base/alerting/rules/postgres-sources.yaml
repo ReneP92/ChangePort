@@ -121,8 +121,8 @@ groups:
           summary: "Postgres source {{ $labels.source }} of {{ $labels.tenant }} is more than an hour behind its database"
           description: "The changes the source's connector writes to Kafka happened more than an hour ago in the database: it reads the WAL more slowly than the database writes it."
           runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-postgres-source-falls-behind
-      # A streaming source writes no heartbeat, which it writes every minute
-      # to its heartbeat topic, while its slot keeps more and more WAL: its
+      # A streaming source writes no heartbeat, which it writes every 10
+      # seconds to its heartbeat topic, while its slot keeps more and more WAL: its
       # connector stopped reading without failing, which neither Connect's
       # status nor Debezium's own metrics, which go with its task, show.
       # Connect's count of written records does not tell either, as each
