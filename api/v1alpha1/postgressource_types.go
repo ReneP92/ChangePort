@@ -256,6 +256,23 @@ type SlotStatus struct {
 
 	// CheckedAt is when the controller read the slot.
 	CheckedAt metav1.Time `json:"checkedAt"`
+
+	// WALEnd is where the database's WAL ended then, in bytes from its
+	// beginning.
+	// +optional
+	WALEnd int64 `json:"walEnd,omitempty"`
+
+	// BehindSince is set while the source has not confirmed what its
+	// database held 20 seconds ago: every change until then is in Kafka, and
+	// changes since may not be.
+	// +optional
+	BehindSince *metav1.Time `json:"behindSince,omitempty"`
+
+	// RecoveredAt is when the source was first seen reading its database
+	// after it was behind, or after its slot went unread: what waited in
+	// Kafka before then lacks what the source has read since.
+	// +optional
+	RecoveredAt *metav1.Time `json:"recoveredAt,omitempty"`
 }
 
 // TableStatus is how far one of a source's tables is.
@@ -273,6 +290,11 @@ type TableStatus struct {
 	// table's existing rows is.
 	// +kubebuilder:validation:Enum=Pending;Running;Done;Failed
 	Snapshot string `json:"snapshot"`
+
+	// Copied says a snapshot has copied the table's existing rows in full
+	// once, which one that copies them again, for a resync, does not undo.
+	// +optional
+	Copied bool `json:"copied,omitempty"`
 
 	// RowsCopied is how many existing rows the snapshot has copied.
 	// +optional

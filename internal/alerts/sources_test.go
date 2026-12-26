@@ -97,3 +97,60 @@ func TestSourceSchemaChangeRulesAgainstVictoriaMetrics(t *testing.T) {
 		}
 	}
 }
+
+// TestSourceBehindRuleAgainstVictoriaMetrics: a source that has not read its
+// database for longer than the customer's threshold alerts while it runs,
+// and one the customer paused does not.
+func TestSourceBehindRuleAgainstVictoriaMetrics(t *testing.T) {
+	base := os.Getenv("CHANGEPORT_VICTORIA_METRICS_URL")
+	if base == "" {
+		t.Skip("CHANGEPORT_VICTORIA_METRICS_URL is not set")
+	}
+	var rule Rule
+	for _, r := range load(t) {
+		if r.Alert == "PostgresSourceBehind" {
+			rule = r
+		}
+	}
+	now := time.Now().Truncate(time.Second)
+	exported := func(name string, labels map[string]string, value float64) series {
+		m := map[string]string{"__name__": name, "job": "changeport-provisioner", "cluster": "c1", "env": "test"}
+		for k, v := range labels {
+			m[k] = v
+		}
+		return scraped(m, now, 10*time.Minute, 0, constant(value))
+	}
+	var staged []series
+	source := func(name, phase string, behind float64) {
+		staged = append(staged, exported("changeport_source_behind_seconds", map[string]string{"source": name}, behind))
+		for _, p := range []string{"Snapshotting", "Streaming", "Stopped"} {
+			value := 0.0
+			if p == phase {
+				value = 1
+			}
+			staged = append(staged, exported("changeport_source_phase", map[string]string{"source": name, "phase": p}, value))
+		}
+	}
+	source("stuck", "Streaming", 1200)
+	source("copying", "Snapshotting", 1200)
+	source("reading", "Streaming", 0)
+	source("slow", "Streaming", 600)
+	source("paused", "Stopped", 1200)
+	bySource := func(m map[string]string) string { return m["source"] }
+	fires := func(tenant string) map[string]float64 {
+		for range 30 {
+			if len(evaluate(t, base, "changeport_source_behind_seconds", now, tenant, bySource)) == 5 {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		return evaluate(t, base, rule.Expr, now, tenant, bySource)
+	}
+	threshold := exported("changeport_alert_threshold", map[string]string{"alert": rule.Alert}, 900)
+	if got := fires(importInto(t, base, append(staged, threshold)...)); len(got) != 2 || got["stuck"] != 1200 || got["copying"] != 1200 {
+		t.Errorf("%s fires for %v, want stuck and copying at 1200", rule.Alert, got)
+	}
+	if got := fires(importInto(t, base, staged...)); len(got) != 0 {
+		t.Errorf("%s fires for %v with the alert off", rule.Alert, got)
+	}
+}

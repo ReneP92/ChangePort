@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -266,17 +267,34 @@ func TestAStoppedDestinationsMetricsGo(t *testing.T) {
 		m.failed(destination, "public.orders", snowflake.KindTransient, false)
 		m.batch(destination, "public.orders", 512, 3*time.Second)
 		m.pace(destination, 15*time.Minute)
+		m.due(destination, time.Unix(1_800_000_000, 0))
 	}
+	if n := testutil.CollectAndCount(m.nextCatchUp); n != 2 {
+		t.Errorf("%d destinations say when they next catch up, want both", n)
+	}
+	lake := func(tables ...DestinationTable) Destination {
+		return Destination{Name: "lake", Source: "shop", Tables: tables}
+	}
+	m.keep(lake(DestinationTable{Table: tableNamed("orders")}, DestinationTable{Table: tableNamed("customers")}))
 	// A table the destination no longer lands loses its series, its others
 	// keep theirs.
 	m.observe("lake", Progress{Table: tableNamed("customers"), State: v1alpha1.TableStopped, Merged: 1})
 	m.observe("lake", Progress{Table: tableNamed("items"), State: v1alpha1.TableMerging, Merged: 1})
-	m.keep("lake", []DestinationTable{
-		{Table: tableNamed("orders")},
-		{Table: tableNamed("items"), CopyOnly: true},
-		{Table: tableNamed("lines")},
-		{Table: tableNamed("notes"), Stopped: true},
-	})
+	m.keep(lake(
+		DestinationTable{Table: tableNamed("orders")},
+		DestinationTable{Table: tableNamed("items"), CopyOnly: true},
+		DestinationTable{Table: tableNamed("lines")},
+		DestinationTable{Table: tableNamed("notes"), Stopped: true},
+	))
+	if err := testutil.CollectAndCompare(m.tableTopic, strings.NewReader(`
+# HELP changeport_sink_table_topic 1 for each table the destination lands, with the topic its changes come from.
+# TYPE changeport_sink_table_topic gauge
+changeport_sink_table_topic{destination="lake",table="public.lines",topic="shop.public.lines"} 1
+changeport_sink_table_topic{destination="lake",table="public.notes",topic="shop.public.notes"} 1
+changeport_sink_table_topic{destination="lake",table="public.orders",topic="shop.public.orders"} 1
+`)); err != nil {
+		t.Error(err)
+	}
 	if n := testutil.CollectAndCount(m.stopped); n != 4 {
 		t.Errorf("%d tables stopped or not, want orders of both destinations, and lake's lines and notes, which have yet to catch up", n)
 	}
@@ -303,8 +321,11 @@ func TestAStoppedDestinationsMetricsGo(t *testing.T) {
 			}
 		}
 	}
-	if len(families) != 10 {
-		t.Errorf("%d families, want lake's 10 without a change's commit time", len(families))
+	if got := testutil.ToFloat64(m.nextCatchUp.WithLabelValues("lake")); got != 1_800_000_000 {
+		t.Errorf("lake next catches up at %v, want 1800000000", got)
+	}
+	if len(families) != 12 {
+		t.Errorf("%d families, want lake's 12 without a change's commit time", len(families))
 	}
 	if got := testutil.ToFloat64(m.bytes.WithLabelValues("lake", "public.orders")); got != 512 {
 		t.Errorf("lake's orders merged %v bytes, want 512", got)
@@ -345,6 +366,31 @@ func (e *engines) woken(t *testing.T) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// TestAChangedPaceWakesTheEngine: the engine sets its next catch-up by the new
+// pace, so that one set from once a day to every minute does not wait out its
+// day first.
+func TestAChangedPaceWakesTheEngine(t *testing.T) {
+	source := &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace}}
+	destination := landingDestination()
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+	syncOnce(t, s)
+	if e.woken(t) {
+		t.Error("the engine was woken with nothing changed")
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+		t.Fatal(err)
+	}
+	destination.Spec.IntervalSeconds = 300
+	if err := c.Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if !e.woken(t) {
+		t.Error("the changed pace did not wake the engine")
 	}
 }
 

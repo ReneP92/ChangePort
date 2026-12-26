@@ -1011,9 +1011,12 @@ reads its topics.
 Alerts: `PostgresSourceConnectorBehind` (an hour behind, for operators),
 `PostgresSourceBehind` (the customer's threshold).
 
-The source streams, but the changes it writes to Kafka happened longer and
-longer ago: the database writes changes faster than the connector reads
-them, and its slot keeps the difference as WAL.
+The source runs, but has not read everything its database wrote: the
+database writes changes faster than the connector reads them, and its slot
+keeps the difference as WAL. `PostgresSourceBehind` alone, without
+`PostgresSourceConnectorBehind`, may also be a source that reads nothing:
+its status then says since when (`status.slot.behindSince`), and Debezium's
+metrics are missing; see [A Postgres source stalls](#a-postgres-source-stalls).
 
 1. A large batch in the customer's database is the usual cause, and the
    source catches up once it is done; `debezium_streaming_millisecondsbehindsource`
@@ -1030,11 +1033,12 @@ Alerts: `PostgresSourceConnectorStalled` (for operators),
 `PostgresSourceStalled` (for the customer).
 
 For about 35 minutes the source has written nothing to Kafka, not even the
-heartbeat it writes every minute, while its slot keeps more and more WAL,
+heartbeat it writes every 10 seconds, while its slot keeps more and more WAL,
 and nothing reports a failure: Connect says the connector and its task
 run, and the source's phase stays Streaming. Debezium's own metrics go with
-its task, so `PostgresSourceBehind` cannot fire; the slot's readings come
-from the source controller, through the database, and go on.
+its task; the slot's readings come from the source controller, through the
+database, and go on, so `PostgresSourceBehind` fires long before, unless the
+customer turned it off.
 
 1. **Read the connector's log.** A connector that cannot reach its database
    retries without end, which the worker's log shows:
@@ -1140,7 +1144,7 @@ ended, and one of a producer no coordinator lists.
 
 Alert: `PostgresSourceDatabaseUnreachable`.
 
-The source controller reads each source's slot every minute; when it cannot
+The source controller reads each source's slot every 15 seconds; when it cannot
 reach the database, it keeps the last reading, and nobody sees the WAL grow.
 The connector usually fails too.
 
@@ -1331,8 +1335,11 @@ Alert: `SnowflakeDestinationFarBehind` (two hours past its pace, for
 operators), `SnowflakeTableBehind` (the customer's threshold).
 
 A table that is not stopped has not caught up with its topic for two hours
-longer than the destination's pace: the sink cannot keep up with its
-changes, or is stuck without failing.
+longer than the destination's pace, and changes wait for it, or what waits
+is not known: the sink cannot keep up with its changes, or is stuck without
+failing. If `changeport_consumergroup_lag_messages` of group
+`changeport.sink.<destination>` has no recent measurement, check the
+customer's Kafka agent too.
 
 1. **See which table**, and how far behind each is, on the destination's
    page in the console, or in `changeport_sink_caught_up_timestamp_seconds`.

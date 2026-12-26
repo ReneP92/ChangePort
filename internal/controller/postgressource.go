@@ -29,6 +29,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/delivery"
 	"github.com/ReneP92/changeport/internal/events"
 	"github.com/ReneP92/changeport/internal/provisioning"
 )
@@ -62,8 +63,9 @@ var _ Database = cdc.Checker{}
 //     language;
 //   - it asks for a snapshot of each table once, when the table is new and
 //     the database checks pass, and follows its progress;
-//   - it reads the slot every SlotInterval, and exports the WAL it keeps;
-//   - as often, it classifies each new version of its tables' schemas
+//   - it reads the slot every SlotInterval, exports the WAL it keeps, and
+//     tells since when the source has not read its database;
+//   - every SchemaInterval, it classifies each new version of its tables' schemas
 //     (docs/cdc.md, Schema changes), keeps those that can hurt consumers
 //     in the status, and records each on the timeline;
 //   - it lists the database's tables when the console asks, as the console
@@ -85,6 +87,8 @@ type PostgresSourceReconciler struct {
 	PollInterval time.Duration
 	// SlotInterval is how often a source's slot is read.
 	SlotInterval time.Duration
+	// SchemaInterval is how often a source's tables' schemas are read.
+	SchemaInterval time.Duration
 	// Now is when the slot was read; time.Now by default.
 	Now func() time.Time
 
@@ -95,9 +99,16 @@ type PostgresSourceReconciler struct {
 	mu        sync.Mutex
 	signalled map[string]time.Time
 	// schemaLooks is when each source's schemas were last read, every
-	// SlotInterval, whether or not its slot can be read.
+	// SchemaInterval, whether or not its slot can be read.
 	schemaLooks looks
+	// positions tell since when each source has not read its database.
+	positions readPositions
 }
+
+// maxSourceReconciles is how many sources are looked at at once. A database
+// that does not answer holds one for the 10 seconds of its timeout, every
+// SlotInterval, which must not delay the readings of the others' slots.
+const maxSourceReconciles = 16
 
 // signalMemory is how long the controller remembers a snapshot it asked for.
 const signalMemory = 10 * time.Minute
@@ -109,7 +120,7 @@ func (r *PostgresSourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// The destinations' resyncs ask for snapshots of the source's tables.
 		Watches(&v1alpha1.SnowflakeDestination{}, handler.EnqueueRequestsFromMapFunc(resyncSource), builder.WithPredicates(resyncsChanged)).
 		Named("postgressource").
-		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxSourceReconciles}).
 		Complete(r)
 }
 
@@ -162,12 +173,14 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if status.Phase == v1alpha1.PhaseStreaming || (status.Phase == v1alpha1.PhaseStopped && ready.Reason != v1alpha1.SourceReasonStopping) {
 		requeue = r.SlotInterval
 	}
-	due := r.slotDue(status)
-	if status.PasswordSecret != "" && due {
+	if status.PasswordSecret != "" && r.slotDue(&source, status) {
 		r.readSlot(ctx, &source, names, status)
 	}
+	if r.positions.awaiting(source.UID) {
+		requeue = min(requeue, recheckAfter)
+	}
 	var schemaChanges []events.Event
-	schemasDue := r.Registry != nil && r.schemaLooks.due(source.UID, r.now(), r.SlotInterval)
+	schemasDue := r.Registry != nil && r.schemaLooks.due(source.UID, r.now(), r.SchemaInterval)
 	if schemasDue {
 		schemaChanges = r.checkSchemas(ctx, &source, status)
 	}
@@ -188,7 +201,7 @@ func (r *PostgresSourceReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// for good and the next look finds no other; and before anything else
 	// can fail, as the status has moved past them.
 	if schemasDue {
-		r.schemaLooks.done(source.UID, r.now(), r.SlotInterval)
+		r.schemaLooks.done(source.UID, r.now(), r.SchemaInterval)
 	}
 	recordSchemaChanges(&source, status.Tables)
 	if r.Events != nil && len(schemaChanges) > 0 {
@@ -645,11 +658,18 @@ func innermostCause(trace string) string {
 	return cause
 }
 
-// slotDue reports whether the slot was last read SlotInterval ago or more.
-// A lost slot is read on every pass, so that the source says so only until
+// slotDue reports whether the slot was last read SlotInterval ago or more,
+// or recheckAfter when the source is about to count as behind. A lost slot is read on every pass, so that the source says so only until
 // it has a new one.
-func (r *PostgresSourceReconciler) slotDue(status *v1alpha1.PostgresSourceStatus) bool {
-	return status.Slot == nil || status.Slot.WALStatus == walStatusLost || r.now().Sub(status.Slot.CheckedAt.Time) >= r.SlotInterval
+func (r *PostgresSourceReconciler) slotDue(source *v1alpha1.PostgresSource, status *v1alpha1.PostgresSourceStatus) bool {
+	if status.Slot == nil || status.Slot.WALStatus == walStatusLost {
+		return true
+	}
+	interval := r.SlotInterval
+	if r.positions.awaiting(source.UID) {
+		interval = min(interval, recheckAfter)
+	}
+	return r.now().Sub(status.Slot.CheckedAt.Time) >= interval
 }
 
 // walStatusLost is Postgres's wal_status of a slot it invalidated.
@@ -668,28 +688,43 @@ func (r *PostgresSourceReconciler) now() time.Time {
 	return time.Now()
 }
 
-// readSlot reads the source's slot into its status and the retained WAL
-// metric. A database that cannot be reached leaves the last reading.
+// readSlot reads the source's slot into its status and metrics. A database that cannot be reached leaves the last reading.
 func (r *PostgresSourceReconciler) readSlot(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names, status *v1alpha1.PostgresSourceStatus) {
 	connection, err := r.connection(ctx, source, names)
 	if err != nil {
 		return
 	}
+	// Before the reading, as everything written until then is before where
+	// the WAL ends in it.
+	at := r.now()
 	state, err := r.Database.Slot(ctx, connection, names.Slot)
 	if err != nil {
+		r.positions.unread(source.UID)
 		ctrl.LoggerFrom(ctx).Info("could not read the slot", "source", source.Name, "error", err.Error())
 		return
 	}
-	recordSlot(source, state, r.now())
+	behindSince, _ := r.positions.observe(source.UID, status.Slot, state, at)
+	recordSlot(source, state, behindSince, at)
 	if !state.Exists {
 		// Not created yet, or dropped: it is read again on the next pass.
 		status.Slot = nil
 		return
 	}
+	previous := status.Slot
 	status.Slot = &v1alpha1.SlotStatus{
 		Name: names.Slot, Active: state.Active, RetainedWALBytes: state.RetainedBytes,
-		WALStatus: state.WALStatus, SafeWALSizeBytes: state.SafeWALSize, CheckedAt: metav1.NewTime(r.now()),
+		WALStatus: state.WALStatus, SafeWALSizeBytes: state.SafeWALSize, CheckedAt: metav1.NewTime(at),
+		WALEnd: state.WALEnd,
 	}
+	if !behindSince.IsZero() {
+		status.Slot.BehindSince = &metav1.Time{Time: behindSince}
+		return
+	}
+	if previous != nil && previous.BehindSince == nil && at.Sub(previous.CheckedAt.Time) <= delivery.Fresh {
+		status.Slot.RecoveredAt = previous.RecoveredAt
+		return
+	}
+	status.Slot.RecoveredAt = &metav1.Time{Time: r.now()}
 }
 
 // catalogLifetime is how long a source's catalog stays in its status, which
@@ -809,6 +844,7 @@ func (r *PostgresSourceReconciler) finalize(ctx context.Context, source *v1alpha
 		return ctrl.Result{}, err
 	}
 	forgetSourceMetrics(source)
+	r.positions.forget(source.UID)
 	patch := client.MergeFromWithOptions(source.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	controllerutil.RemoveFinalizer(source, v1alpha1.SourceFinalizer)
 	if err := r.Client.Patch(ctx, source, patch); err != nil {

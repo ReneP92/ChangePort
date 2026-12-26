@@ -1699,6 +1699,11 @@ export interface components {
             safeWALSizeBytes?: number;
             /** Format: date-time */
             checkedAt: string;
+            /**
+             * Format: date-time
+             * @description When the source last had read all of its database, while it is behind; changes since may not be in Kafka yet
+             */
+            behindSince?: string;
         };
         Source: components["schemas"]["PostgresSource"] | components["schemas"]["CustomSource"];
         /** @description A customer's own program that writes topics, with a Kafka user of its own */
@@ -1884,11 +1889,7 @@ export interface components {
              * @description When the latest change merged committed in Postgres, or was written, for a custom source's topic
              */
             latestChangeAt?: string;
-            /**
-             * Format: date-time
-             * @description When the table last caught up with every change its source had made; its warehouse table holds them all, so it is at most this far behind
-             */
-            caughtUpAt?: string;
+            delivery?: components["schemas"]["TableDelivery"];
             /** @description Why the table is refused, waits or stopped */
             message?: string;
             stoppedAt?: components["schemas"]["MessagePlace"];
@@ -1897,6 +1898,48 @@ export interface components {
             /** @description Whether an admin can resync the table now; the resync endpoint says why not */
             resyncable: boolean;
             resync?: components["schemas"]["TableResync"];
+        };
+        /** @description Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so */
+        TableDelivery: {
+            /**
+             * @description Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+             * @enum {string}
+             */
+            state: "Late" | "Starting" | "SourceBehind" | "Unknown" | "Waiting" | "UpToDate";
+            /**
+             * Format: int64
+             * @description About how many messages wait in Kafka for the table, if measured lately; a deleted row is two
+             */
+            waiting?: number;
+            /** @description How long the oldest of them has waited */
+            oldestSeconds?: number;
+            /** @description Whether the oldest has waited longer than oldestSeconds, which is as far as Changeport looks */
+            oldestCapped?: boolean;
+            /**
+             * Format: date-time
+             * @description When the table last caught up with everything its topic held
+             */
+            caughtUpAt?: string;
+            /**
+             * Format: date-time
+             * @description When Changeport began landing the table, since its sink last started
+             */
+            landingSince?: string;
+            /**
+             * Format: date-time
+             * @description When the destination's tables next catch up; in the past while they do
+             */
+            nextCatchUpAt?: string;
+            /**
+             * Format: date-time
+             * @description When the table's catch-ups began failing on errors that are tried again, while they do
+             */
+            failingSince?: string;
+            /**
+             * Format: date-time
+             * @description When the source last had read all of its database, while it is behind; changes since may be missing
+             */
+            sourceBehindSince?: string;
         };
         /** @description The table's latest resync */
         TableResync: {
@@ -2363,9 +2406,9 @@ export interface components {
              * @enum {string}
              */
             snapshot: "Pending" | "Running" | "Done" | "Failed";
-            /** @description How long ago the last change the source read happened in the database, while the source runs and reports it */
+            /** @description While the source is behind, how long ago it last had read all of its database; else how long ago the last change it read happened there, while the source runs and reports it */
             sourceBehindSeconds?: number;
-            /** @description Whether the source is further behind than the customer's threshold for its alert */
+            /** @description Whether the source runs without confirming what its database held 20 seconds before, so that changes may not be in Kafka */
             sourceBehind: boolean;
             /** @description The table's changes the source writes to its topic, per second */
             changesPerSecond: number;
@@ -2384,10 +2427,7 @@ export interface components {
             message?: string;
             /** @description Whether the customer paused the destination */
             paused: boolean;
-            /** @description How long ago the table last held every change of its source, once it has */
-            behindSeconds?: number;
-            /** @description Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up */
-            behind: boolean;
+            delivery?: components["schemas"]["TableDelivery"];
             /**
              * Format: int32
              * @description How often the destination merges, its pace

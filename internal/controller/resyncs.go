@@ -89,6 +89,7 @@ func serveResyncs(status *v1alpha1.PostgresSourceStatus, outstanding map[cdc.Tab
 			if len(t.Resyncs) > 0 {
 				continue
 			}
+			t.Copied = t.Copied || t.Snapshot == v1alpha1.SnapshotDone
 			t.Snapshot, t.Resyncs, t.RowsCopied, t.RowsEstimated, t.AskedAt, t.AskedAgain = v1alpha1.SnapshotPending, waiting, 0, 0, nil, false
 			t.Message = "Copying the table again, for a Snowflake destination's resync."
 			again = append(again, cdc.Table{Schema: t.Schema, Name: t.Name})

@@ -19,7 +19,6 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/console/api"
-	"github.com/ReneP92/changeport/internal/metrics"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -970,34 +969,11 @@ func egressPrefixes(egress []string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-// caughtUp returns when each table of the customer's destinations last
-// caught up, by destination and table, as the sink reports it to the
-// metrics store; none when the store cannot say, as a destination's page
-// is no less useful without it.
-func (s *Server) caughtUp(ctx context.Context, customerID string) map[string]time.Time {
-	if s.metrics == nil {
-		return nil
-	}
-	series, err := s.metrics.Instant(ctx, customerID, metrics.SinkCaughtUp, metrics.Filter{}, time.Now())
-	if err != nil {
-		s.logger.WarnContext(ctx, "could not read when destinations' tables caught up", "customer", customerID, "error", err.Error())
-		return nil
-	}
-	caughtUp := map[string]time.Time{}
-	for _, one := range series {
-		if len(one.Points) > 0 && one.Points[len(one.Points)-1].Value > 0 {
-			seconds := one.Points[len(one.Points)-1].Value
-			caughtUp[one.Labels["destination"]+"/"+one.Labels["table"]] = time.Unix(0, int64(seconds*1e9)).UTC()
-		}
-	}
-	return caughtUp
-}
-
 // destinationView is what a destination's description takes from beyond
-// it: when each table caught up, by destination and table, and the
-// customer's sources of either kind, by name, for each table's resync.
+// it: what its tables are judged by, and the customer's sources of either
+// kind, by name.
 type destinationView struct {
-	caughtUp map[string]time.Time
+	delivery deliveryInputs
 	sources  map[string]*destinationSource
 }
 
@@ -1015,7 +991,7 @@ func (v destinationView) source(destination *v1alpha1.SnowflakeDestination) *des
 // destinations take from beyond them; without what cannot be read, as a
 // destination's page is no less useful without it.
 func (s *Server) destinationView(ctx context.Context, customerID string) destinationView {
-	view := destinationView{caughtUp: s.caughtUp(ctx, customerID)}
+	view := destinationView{delivery: s.deliveryInputs(ctx, customerID)}
 	sources, err := s.sources.List(ctx, customerID)
 	if err != nil {
 		s.logger.WarnContext(ctx, "could not read the sources of the destinations", "customer", customerID, "error", err.Error())
@@ -1039,9 +1015,9 @@ func (s *Server) destinationView(ctx context.Context, customerID string) destina
 }
 
 // toAPIDestination describes a destination for the API, with the setup SQL
-// once its key is there, when each table caught up, and its resync.
+// once its key is there, whether each table has everything, and its resync.
 func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.SnowflakeDestination, view destinationView) api.Destination {
-	caughtUp, source := view.caughtUp, view.source(destination)
+	source := view.source(destination)
 	var postgres *v1alpha1.PostgresSource
 	if source != nil {
 		postgres = source.postgres
@@ -1092,10 +1068,7 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 		} else {
 			table.WarehouseTable = ptr.To(snowflake.TableWarehouseName(t))
 		}
-		// What an earlier destination of the name reported is not this one's.
-		if at, ok := caughtUp[destination.Name+"/"+t.String()]; ok && !at.Before(destination.CreationTimestamp.Time) {
-			table.CaughtUpAt = ptr.To(at.Truncate(time.Second))
-		}
+		table.Delivery = view.delivery.table(destination, postgres, t)
 		_, refusal := resyncRefused(destination, source, t)
 		table.Resyncable = refusal == ""
 		table.Skippable = skippable(destination, source, t)

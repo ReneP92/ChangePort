@@ -120,7 +120,7 @@ func streamingWithSchemas(t *testing.T, registry *fakeRegistry, options ...func(
 	return r, c, recorded, &now
 }
 
-// lookAgain looks at the source a SlotInterval later, when its schemas are
+// lookAgain looks at the source a SchemaInterval later, when its schemas are
 // due again.
 func lookAgain(t *testing.T, r *PostgresSourceReconciler, now *time.Time) {
 	t.Helper()
@@ -365,11 +365,12 @@ func TestSchemaChangesKeepTheNewestTen(t *testing.T) {
 	}
 }
 
-// Schemas are read with the slot, at most once a SlotInterval.
-func TestSchemaChangesAreReadWithTheSlot(t *testing.T) {
+// Schemas are read once a SchemaInterval, however often the slot is.
+func TestSchemaChangesAreReadOnceAMinute(t *testing.T) {
 	registry := &fakeRegistry{}
 	registry.registerRow(`,{"name":"qty","type":"int"}`)
 	r, _, _, now := streamingWithSchemas(t, registry, func(f *fakeSlots) { f.state = cdc.SlotState{Exists: true, Active: true} })
+	r.SlotInterval = 15 * time.Second
 	reconcileSource(t, r)
 	calls := registry.calls
 	if calls == 0 {

@@ -84,7 +84,7 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 				// A read-only snapshot reads a chunk again while transactions
 				// commit during it, so it may scan a row more than once:
 				// rows arrive at least once. The rows copied are the table's.
-				t.Snapshot, t.Message = v1alpha1.SnapshotDone, ""
+				t.Snapshot, t.Copied, t.Message = v1alpha1.SnapshotDone, true, ""
 				t.RowsCopied = number(n.Data, "total_rows_scanned")
 				if _, ok := n.Data["total_rows"]; ok {
 					t.RowsEstimated = number(n.Data, "total_rows")

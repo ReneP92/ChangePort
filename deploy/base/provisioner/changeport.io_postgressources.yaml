@@ -389,12 +389,26 @@ spec:
                     description: Active reports whether the connector is reading from
                       the slot.
                     type: boolean
+                  behindSince:
+                    description: |-
+                      BehindSince is set while the source has not confirmed what its
+                      database held 20 seconds ago: every change until then is in Kafka, and
+                      changes since may not be.
+                    format: date-time
+                    type: string
                   checkedAt:
                     description: CheckedAt is when the controller read the slot.
                     format: date-time
                     type: string
                   name:
                     description: Name is the slot's name.
+                    type: string
+                  recoveredAt:
+                    description: |-
+                      RecoveredAt is when the source was first seen reading its database
+                      after it was behind, or after its slot went unread: what waited in
+                      Kafka before then lacks what the source has read since.
+                    format: date-time
                     type: string
                   retainedWALBytes:
                     description: RetainedWALBytes is the WAL the database keeps for
@@ -405,6 +419,12 @@ spec:
                     description: |-
                       SafeWALSizeBytes is how much more WAL the slot may hold back before
                       the database invalidates it; absent without max_slot_wal_keep_size.
+                    format: int64
+                    type: integer
+                  walEnd:
+                    description: |-
+                      WALEnd is where the database's WAL ended then, in bytes from its
+                      beginning.
                     format: int64
                     type: integer
                   walStatus:
@@ -436,6 +456,11 @@ spec:
                         until Debezium answers with a notification about it.
                       format: date-time
                       type: string
+                    copied:
+                      description: |-
+                        Copied says a snapshot has copied the table's existing rows in full
+                        once, which one that copies them again, for a resync, does not undo.
+                      type: boolean
                     message:
                       description: Message says why the snapshot waits or failed.
                       type: string

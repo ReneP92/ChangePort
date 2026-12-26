@@ -27,12 +27,12 @@ that is down, and act on it; see [runbook.md](runbook.md).
 | `ClientThrottled` | A client is throttled for longer than the threshold at a time, for 5 minutes | 100 ms |
 | `TopicRequestErrors` | More than the threshold of a topic's produce and fetch requests fail, for 5 minutes | 5% |
 | `ClientRecordErrors` | A producer fails to send more than the threshold of its records, for 5 minutes | 5% |
-| `PostgresSourceBehind` | The changes a Postgres source writes happened in its database longer ago than the threshold, for 5 minutes | 15 minutes |
+| `PostgresSourceBehind` | A running Postgres source has not read everything its database wrote for longer than the threshold, for 5 minutes | 15 minutes |
 | `PostgresSourceRetainedWALHigh` | A source's slot keeps more WAL than the threshold in a database without `max_slot_wal_keep_size`, for 30 minutes | 20 GB |
 | `PostgresSourceSlotFilling` | A source's slot keeps more than the threshold's share of what the database's `max_slot_wal_keep_size` allows, for 10 minutes | 50% |
 | `PostgresSourceSchemaChangeBreaking` | Tables of a Postgres source changed in a way that breaks consumers of their topics, until an admin acknowledges the changes; only on or off | On |
 | `CustomSourceSchemaChangeBreaking` | The schema of a topic custom sources write changed in a way the registry allows and that still breaks its consumers, until an admin acknowledges it; one per topic, and on or off with the alert above | On |
-| `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, for 5 minutes | 30 minutes |
+| `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, and is not known to have nothing waiting, for 5 minutes | 30 minutes |
 | `SnowflakeTableStopped` | Tables of a destination are stopped, for 5 minutes; only on or off | On |
 
 Each alert can be turned off. The errors threshold is shared by the two
@@ -51,9 +51,11 @@ thresholds are fixed:
   customer's brokers are scraped, as without their metrics every source
   would look stalled. Its connector stopped reading without failing, as when it cannot
   open its replication connection and retries without end: Connect calls
-  it running, its phase stays Streaming, and Debezium's own metrics, which
-  `PostgresSourceBehind` reads, go with its task. A source writes its
-  heartbeat to `changeport.cdc.heartbeat.<source>` every minute, which the
+  it running, its phase stays Streaming, and Debezium's own metrics go with
+  its task. `PostgresSourceBehind` fires first, unless the customer turned it
+  off or allows more, as it reads the slot's confirmed position
+  (`changeport_source_behind_seconds`). A source writes its
+  heartbeat to `changeport.cdc.heartbeat.<source>` every 10 seconds, which the
   brokers' per-topic metrics count; Connect's count of written records does
   not tell, as each retry writes a notification.
 - `PostgresSourceConnectorBehind` (for operators): a source more than an

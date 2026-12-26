@@ -1,15 +1,26 @@
 import type { TopologyPipeline, TopologyWarehouseTable } from "@/api/client";
+import { deliveryText, lowerFirst, shortDeliveryText } from "@/lib/delivery";
 import { formatDuration } from "@/lib/format";
 
 /**
- * How a hop of a pipeline is doing: flowing, further behind than the
- * customer allows, in trouble, or not running, as when paused.
+ * How a hop of a pipeline is doing: flowing, late or not reading its
+ * source, in trouble, or not running, as when paused.
  */
 export type Tone = "ok" | "behind" | "problem" | "idle";
+
+/** A status's colour, by its tone. */
+export const toneText: Record<Tone, string> = {
+  ok: "text-muted-foreground",
+  behind: "text-amber-700 dark:text-amber-500",
+  problem: "text-destructive",
+  idle: "text-muted-foreground",
+};
 
 /** A hop's state in words, and its tone. */
 export interface Hop {
   text: string;
+  /** The text in a few words, where it has no room, if it is longer. */
+  short?: string;
   tone: Tone;
 }
 
@@ -51,7 +62,12 @@ export function sourceHop(p: TopologyPipeline): Hop {
     return { text: "copying its rows failed", tone: "problem" };
   }
   const tone = p.sourceBehind ? "behind" : "ok";
-  const behind = p.sourceBehindSeconds === undefined ? "" : behindText(p.sourceBehindSeconds);
+  const behind =
+    p.sourceBehindSeconds === undefined
+      ? ""
+      : p.sourceBehind
+        ? `not reading for ${formatDuration(p.sourceBehindSeconds)}`
+        : behindText(p.sourceBehindSeconds);
   const copying =
     p.snapshot === "Pending"
       ? "waiting to copy its rows"
@@ -65,29 +81,38 @@ export function sourceHop(p: TopologyPipeline): Hop {
 }
 
 /**
- * The second hop, from the topic into a warehouse table. One that has not
- * caught up yet is behind once it has landed for longer than its pace and
- * the customer's threshold.
+ * The second hop, from the topic into a warehouse table: until it merges,
+ * what it does, and then whether it has every change of its source.
  */
-export function warehouseHop(w: TopologyWarehouseTable): Hop {
+export function warehouseHop(w: TopologyWarehouseTable, now: number = Date.now()): Hop {
   if (w.paused) {
     return { text: "destination paused", tone: "idle" };
   }
-  const tone = w.behind ? "behind" : "ok";
+  const late = w.delivery?.state === "Late";
+  const tone = late ? "behind" : "ok";
   switch (w.state) {
     case "Refused":
       return { text: "refused", tone: "problem" };
     case "Stopped":
       return { text: "stopped", tone: "problem" };
     case "Pending":
-      return { text: "waiting", tone: w.behind ? "behind" : "idle" };
+      return { text: "waiting", tone: late ? "behind" : "idle" };
     case "Creating":
       return { text: "creating its table", tone };
     case "Loading":
       return { text: "loading first rows", tone };
     default:
   }
-  return { text: w.behindSeconds === undefined ? "merging" : behindText(w.behindSeconds), tone };
+  if (!w.delivery) {
+    return { text: "merging", tone: "idle" };
+  }
+  // Pipelines are Postgres sources' alone, whose messages are changes.
+  const delivery = deliveryText(w.delivery, "change", now);
+  return {
+    text: lowerFirst(delivery.text),
+    short: lowerFirst(shortDeliveryText(w.delivery)),
+    tone: delivery.tone,
+  };
 }
 
 const severity: Record<Tone, number> = { ok: 0, idle: 1, behind: 2, problem: 3 };
@@ -109,7 +134,10 @@ export interface PipelineRow {
  * when that hop is not flowing, as nothing gets past it, and its last
  * hop's otherwise.
  */
-export function pipelineRows(pipelines: TopologyPipeline[]): PipelineRow[] {
+export function pipelineRows(
+  pipelines: TopologyPipeline[],
+  now: number = Date.now(),
+): PipelineRow[] {
   const rows: PipelineRow[] = [];
   for (const p of pipelines) {
     const source = sourceHop(p);
@@ -124,7 +152,7 @@ export function pipelineRows(pipelines: TopologyPipeline[]): PipelineRow[] {
         key: `${p.topic}->${w.destination}`,
         pipeline: p,
         warehouse: w,
-        status: held ? source : warehouseHop(w),
+        status: held ? source : warehouseHop(w, now),
         to: held ? sourcePath : warehouseTablePath(p, w),
       });
     }

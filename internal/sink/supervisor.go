@@ -46,7 +46,8 @@ type running struct {
 	destination Destination
 	interval    time.Duration
 	// wake wakes the engine for its resyncs' work when what they wait for
-	// changes, as signature says it.
+	// changes, as signature says it, and for its next catch-up when the pace
+	// does.
 	wake      chan struct{}
 	signature string
 }
@@ -291,8 +292,9 @@ func (s *Supervisor) start(ctx context.Context, d Destination, interval time.Dur
 	}
 	signature := resyncSignature(d)
 	if r, ok := s.running[d.Name]; ok {
+		changed := signature != r.signature || interval != r.interval
 		r.destination, r.interval = d, interval
-		if signature != r.signature {
+		if changed {
 			r.signature = signature
 			select {
 			case r.wake <- struct{}{}:

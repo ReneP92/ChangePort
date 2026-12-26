@@ -52,6 +52,7 @@ consumer group's lag with `consumer_group` and `topic` added:
 | `changeport_consumergroup_lag_seconds` | Age of the oldest message the group has not consumed yet, the highest over the topic's partitions |
 | `changeport_consumergroup_lag_messages` | Messages the group has not consumed yet, summed over the topic's partitions |
 | `changeport_consumergroup_lag_capped` | 1 when the lag is older than 23 hours, so `lag_seconds` is a lower bound |
+| `changeport_consumergroup_lag_measured_timestamp_seconds` | When the agent last measured the group's lag on the topic, which stops moving while it cannot look up every partition |
 | `changeport_consumergroup_committed_timestamp_seconds` | When the group's committed offsets on the topic last moved, as far as the agent saw since it started |
 | `changeport_consumergroup_committed_offsets` | The group's committed offsets on the topic, summed over its partitions; their rate is how many messages a second the group consumes, whether or not its clients send telemetry |
 | `changeport_consumergroup_partitions_behind_log_start` | Partitions of the topic whose committed offset is below the log's start: retention deleted messages the group never read ([diagnosis.md](diagnosis.md)) |
@@ -60,7 +61,7 @@ consumer group's lag with `consumer_group` and `topic` added:
 | `changeport_events_write_failures_total` | Failed writes to the timeline's store, which are retried |
 | `changeport_events_dropped_total` | Changes dropped because too many waited for the store |
 
-The agent measures lag every 30 seconds without reading a message's
+The agent measures lag every 15 seconds without reading a message's
 contents. It reads each group's committed offsets and the partitions' end
 offsets, looks
 up the offsets at fixed times in Kafka's time index (15 seconds to 23 hours
@@ -83,10 +84,11 @@ by it. On a topic written in transactions, such as a Postgres source's,
 such a group would seem a message behind, ever older, and page as
 `ConsumerGroupLagHigh` while its table is idle. So when a group is at most
 16 offsets short of a partition's end, the agent fetches those offsets,
-with `read_committed`, and reads the record batches' headers: transaction
-markers, and batches of aborted transactions, which `read_committed`
-consumers never see, are no lag. It keeps nothing of what it fetched, and
-when the fetch fails it reports the offsets as lag, as before.
+with `read_committed`, and counts the messages from the record batches'
+headers: transaction markers, and batches of aborted transactions, which
+`read_committed` consumers never see, are no lag. It keeps nothing of what
+it fetched, and when the fetch fails it reports the offsets as lag. Farther
+behind, `lag_messages` counts offsets, markers included.
 
 ## Health
 
@@ -137,7 +139,7 @@ each with `tenant`, `cluster`, `env` and `source`, the source's name. The
 alerting rules in `deploy/base/alerting/rules` watch them.
 
 The source controller, in the provisioner, reads each source's replication
-slot in the customer's database every minute and exports what it found, and
+slot in the customer's database every 15 seconds and exports what it found, and
 counts the schema changes its tables keep; the
 `changeport-provisioner` job keeps the series' own `tenant` and `source`
 labels, and copies `tenant` into `cluster`:
@@ -148,6 +150,7 @@ labels, and copies `tenant` into `cluster`:
 | `changeport_source_slot_safe_wal_bytes` | How much more WAL the slot may keep before the database invalidates it; absent without `max_slot_wal_keep_size` |
 | `changeport_source_slot_lost` | 1 once the database has invalidated the slot (`wal_status` lost) |
 | `changeport_source_slot_checked_timestamp_seconds` | When the controller last read the slot; it stops moving while the database cannot be reached |
+| `changeport_source_behind_seconds` | How long ago, at that reading, the source had last read everything in its database ([cdc.md](cdc.md#keeping-the-customers-database-safe)); 0 while it confirms within 20 seconds what the database held |
 | `changeport_source_phase` | 1 for the source's phase (`Pending`, `Snapshotting`, `Streaming`, `Stopped`, `Failed` or `Deleting`), 0 for the others |
 | `changeport_source_schema_changes_unacknowledged` | The schema changes a topic keeps that can hurt its consumers and no admin acknowledged, by `kind` and `severity` (`Caution`, `Breaking` or `Dangerous`); absent for none. For `kind="postgres"`, by `source` and `table`, for the tables of the source's spec, and absent for a source being deleted ([cdc.md](cdc.md#schema-changes)). For `kind="custom"`, by `topic`, without a source, as several can write one topic, and absent once none does ([custom-sources.md](custom-sources.md#schema-change-warnings)) |
 
@@ -223,14 +226,19 @@ deleted, and a table's once the destination no longer lands it.
 | `changeport_sink_failures_total` | Failed catch-ups of the table, by `kind`: `transient`, of Snowflake, Kafka, the registry or the network, tried again; `authentication`, `account`, `privileges` or `warehouse_suspended`, which need the customer; `schema_change` or `change`, of a change that cannot land (`snowflake.Kind`) |
 | `changeport_sink_failing_since_timestamp_seconds` | When the table's catch-ups began failing on errors the sink tries again, including those of the destination's catch-up before any table's, such as Kafka not answering; absent while they do not, and once the table catches up or stops |
 | `changeport_sink_landing_since_timestamp_seconds` | When the sink began landing the table: its start, or when the destination added the table since; the alerts' stand-in for a table that has yet to catch up |
+| `changeport_sink_table_topic` | 1 for each table the destination lands, with the `topic` its changes come from, which joins the sink's series with the agent's lag |
 | `changeport_sink_interval_seconds` | How often the destination's tables catch up, its pace, by `destination` only |
+| `changeport_sink_next_catch_up_timestamp_seconds` | When the destination's tables next catch up, by `destination` only; in the past while they catch up |
 | `process_start_time_seconds` | When the sink's process started, from Go's process collector with the rest of `process_*` and `go_*`; a change, or a new pod's series, is a restart |
 
 The provisioner exports `changeport_destination_lands`, by `tenant` and
 `destination`, 1 while the sink should run a destination's engine (`SnowflakeDestination.Lands`:
 it runs, has passed its checks, and is neither refused nor waiting for its
 source), else 0; the operators' `SnowflakeSinkDown` compares it with the
-sink's `up`.
+sink's `up`. It also exports `changeport_destination_created_timestamp_seconds`,
+by the same labels, when the destination was made: a table that last caught
+up before then did so for an earlier destination of the name, which the
+alerts on tables behind leave out.
 
 The sink's consumer group of each destination, `changeport.sink.<destination>`,
 gets the agent's lag series like any group, as the sink copies each table's
@@ -364,13 +372,14 @@ partitions at replication factor 3, holds (20 × 6 + 100) × 3 = 660 partition
 replicas, 220 per broker. Each broker then sends about 135 + 220 + 22 × 8 ≈
 530 series, and the cluster about **1,600**.
 
-Consumer lag adds 6 series per consumer group and topic it reads, capped at
-2,000 pairs per cluster: 20 groups reading 3 topics each add 360 series.
+Consumer lag adds 7 series per consumer group and topic it reads, capped at
+2,000 pairs per cluster: 20 groups reading 3 topics each add 420 series.
 
-Fifty such clusters come to about **80,000** active series. At the 30-second
-scrape interval that is about 2,700 samples per second, well below the one
-million samples per second VictoriaMetrics recommends single-node for, and
-about 80 MB of memory for the active series. Customers ten times larger
+Fifty such clusters come to about **100,000** active series. With the
+brokers scraped every 30 seconds and the agents every 15, that is about
+4,100 samples per second, well below the one million samples per second
+VictoriaMetrics recommends single-node for, and about 100 MB of memory for
+the active series. Customers ten times larger
 would still fit comfortably; the first limit to watch is the number of
 partitions, since every partition replica is a series.
 

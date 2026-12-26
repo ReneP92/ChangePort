@@ -135,19 +135,19 @@ func (e CustomSourceKind) Valid() bool {
 
 // Defines values for CustomSourceActivityState.
 const (
-	Idle    CustomSourceActivityState = "idle"
-	Waiting CustomSourceActivityState = "waiting"
-	Writing CustomSourceActivityState = "writing"
+	CustomSourceActivityStateIdle    CustomSourceActivityState = "idle"
+	CustomSourceActivityStateWaiting CustomSourceActivityState = "waiting"
+	CustomSourceActivityStateWriting CustomSourceActivityState = "writing"
 )
 
 // Valid indicates whether the value is a known member of the CustomSourceActivityState enum.
 func (e CustomSourceActivityState) Valid() bool {
 	switch e {
-	case Idle:
+	case CustomSourceActivityStateIdle:
 		return true
-	case Waiting:
+	case CustomSourceActivityStateWaiting:
 		return true
-	case Writing:
+	case CustomSourceActivityStateWriting:
 		return true
 	default:
 		return false
@@ -757,6 +757,36 @@ func (e SourceTableStatusSnapshot) Valid() bool {
 	case SourceTableStatusSnapshotPending:
 		return true
 	case SourceTableStatusSnapshotRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TableDeliveryState.
+const (
+	TableDeliveryStateLate         TableDeliveryState = "Late"
+	TableDeliveryStateSourceBehind TableDeliveryState = "SourceBehind"
+	TableDeliveryStateStarting     TableDeliveryState = "Starting"
+	TableDeliveryStateUnknown      TableDeliveryState = "Unknown"
+	TableDeliveryStateUpToDate     TableDeliveryState = "UpToDate"
+	TableDeliveryStateWaiting      TableDeliveryState = "Waiting"
+)
+
+// Valid indicates whether the value is a known member of the TableDeliveryState enum.
+func (e TableDeliveryState) Valid() bool {
+	switch e {
+	case TableDeliveryStateLate:
+		return true
+	case TableDeliveryStateSourceBehind:
+		return true
+	case TableDeliveryStateStarting:
+		return true
+	case TableDeliveryStateUnknown:
+		return true
+	case TableDeliveryStateUpToDate:
+		return true
+	case TableDeliveryStateWaiting:
 		return true
 	default:
 		return false
@@ -1580,8 +1610,8 @@ type DestinationTableList struct {
 
 // DestinationTableStatus defines model for DestinationTableStatus.
 type DestinationTableStatus struct {
-	// CaughtUpAt When the table last caught up with every change its source had made; its warehouse table holds them all, so it is at most this far behind
-	CaughtUpAt *time.Time `json:"caughtUpAt,omitempty"`
+	// Delivery Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so
+	Delivery *TableDelivery `json:"delivery,omitempty"`
 
 	// LatestChangeAt When the latest change merged committed in Postgres, or was written, for a custom source's topic
 	LatestChangeAt *time.Time `json:"latestChangeAt,omitempty"`
@@ -2238,12 +2268,15 @@ type SetupSQLRequestStep string
 
 // SlotHealth defines model for SlotHealth.
 type SlotHealth struct {
-	Active           bool      `json:"active"`
-	CheckedAt        time.Time `json:"checkedAt"`
-	Name             string    `json:"name"`
-	RetainedWALBytes int64     `json:"retainedWALBytes"`
-	SafeWALSizeBytes *int64    `json:"safeWALSizeBytes,omitempty"`
-	WalStatus        *string   `json:"walStatus,omitempty"`
+	Active bool `json:"active"`
+
+	// BehindSince When the source last had read all of its database, while it is behind; changes since may not be in Kafka yet
+	BehindSince      *time.Time `json:"behindSince,omitempty"`
+	CheckedAt        time.Time  `json:"checkedAt"`
+	Name             string     `json:"name"`
+	RetainedWALBytes int64      `json:"retainedWALBytes"`
+	SafeWALSizeBytes *int64     `json:"safeWALSizeBytes,omitempty"`
+	WalStatus        *string    `json:"walStatus,omitempty"`
 }
 
 // Source defines model for Source.
@@ -2419,6 +2452,39 @@ type Status struct {
 type SwitchThreshold struct {
 	Enabled bool `json:"enabled"`
 }
+
+// TableDelivery Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so
+type TableDelivery struct {
+	// CaughtUpAt When the table last caught up with everything its topic held
+	CaughtUpAt *time.Time `json:"caughtUpAt,omitempty"`
+
+	// FailingSince When the table's catch-ups began failing on errors that are tried again, while they do
+	FailingSince *time.Time `json:"failingSince,omitempty"`
+
+	// LandingSince When Changeport began landing the table, since its sink last started
+	LandingSince *time.Time `json:"landingSince,omitempty"`
+
+	// NextCatchUpAt When the destination's tables next catch up; in the past while they do
+	NextCatchUpAt *time.Time `json:"nextCatchUpAt,omitempty"`
+
+	// OldestCapped Whether the oldest has waited longer than oldestSeconds, which is as far as Changeport looks
+	OldestCapped *bool `json:"oldestCapped,omitempty"`
+
+	// OldestSeconds How long the oldest of them has waited
+	OldestSeconds *float32 `json:"oldestSeconds,omitempty"`
+
+	// SourceBehindSince When the source last had read all of its database, while it is behind; changes since may be missing
+	SourceBehindSince *time.Time `json:"sourceBehindSince,omitempty"`
+
+	// State Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+	State TableDeliveryState `json:"state"`
+
+	// Waiting About how many messages wait in Kafka for the table, if measured lately; a deleted row is two
+	Waiting *int64 `json:"waiting,omitempty"`
+}
+
+// TableDeliveryState Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+type TableDeliveryState string
 
 // TableRef defines model for TableRef.
 type TableRef struct {
@@ -2737,10 +2803,10 @@ type TopologyPipeline struct {
 	// Source The Postgres source that syncs the table
 	Source string `json:"source"`
 
-	// SourceBehind Whether the source is further behind than the customer's threshold for its alert
+	// SourceBehind Whether the source runs without confirming what its database held 20 seconds before, so that changes may not be in Kafka
 	SourceBehind bool `json:"sourceBehind"`
 
-	// SourceBehindSeconds How long ago the last change the source read happened in the database, while the source runs and reports it
+	// SourceBehindSeconds While the source is behind, how long ago it last had read all of its database; else how long ago the last change it read happened there, while the source runs and reports it
 	SourceBehindSeconds *float32 `json:"sourceBehindSeconds,omitempty"`
 
 	// SourceState The source's phase; Stopped is paused by the customer
@@ -2798,14 +2864,11 @@ type TopologyTopic struct {
 
 // TopologyWarehouseTable defines model for TopologyWarehouseTable.
 type TopologyWarehouseTable struct {
-	// Behind Whether the table is further behind than its pace and the customer's threshold for its alert allow, counted from when the sink began landing it until it first catches up
-	Behind bool `json:"behind"`
-
-	// BehindSeconds How long ago the table last held every change of its source, once it has
-	BehindSeconds *float32 `json:"behindSeconds,omitempty"`
-
 	// BytesPerSecond The bytes of those changes' messages, per second, over the same window
 	BytesPerSecond float32 `json:"bytesPerSecond"`
+
+	// Delivery Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so
+	Delivery *TableDelivery `json:"delivery,omitempty"`
 
 	// Destination The Snowflake destination that delivers the table
 	Destination string `json:"destination"`

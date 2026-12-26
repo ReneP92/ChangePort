@@ -22,19 +22,52 @@
 # also leaves out tables no longer landed. A table catches up once each pace
 # (changeport_sink_interval_seconds), so it may be as far behind as its pace
 # and the catch-up take; the thresholds are on top of the pace.
+#
+# A table that caught up once and has nothing waiting has everything, however
+# long ago that was: the rules leave out those whose consumer group's lag is
+# 0, by a measurement of the last 5 minutes, as an older one tells nothing. A
+# table that never caught up counts whatever its lag, as its group's position
+# may be one an earlier destination of its name left. When a table caught up
+# before its destination was made (changeport_destination_created_timestamp_seconds),
+# an earlier destination of the name did, which counts as never; without the
+# time it was made, as while the provisioner is new, it counts. internal/delivery
+# decides the same for the console.
 groups:
   - name: snowflake-destinations
     rules:
       # A table of the destination has not caught up for longer than its
-      # pace and the customer's threshold.
+      # pace and the customer's threshold, and is not known to have nothing
+      # waiting.
       - alert: SnowflakeTableBehind
         expr: >-
           max by (tenant, cluster, env, destination) (
             time() - (
-              max by (tenant, cluster, env, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+              (
+                max by (tenant, cluster, env, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                unless on (tenant, destination, table) (
+                  max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                  < on (tenant, destination) group_left () max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d]))
+                )
+              )
               or max by (tenant, cluster, env, destination, table) (changeport_sink_landing_since_timestamp_seconds)
             )
             and on (tenant, destination, table) (max by (tenant, destination, table) (changeport_sink_table_stopped) == 0)
+            unless on (tenant, destination, table) (
+              max by (tenant, destination, table, topic) (changeport_sink_table_topic)
+              and on (tenant, destination, topic) label_replace(
+                max by (tenant, consumer_group, topic) (changeport_consumergroup_lag_messages{consumer_group=~"changeport[.]sink[.].+"}) == 0
+                and on (tenant, consumer_group, topic)
+                time() - max by (tenant, consumer_group, topic) (changeport_consumergroup_lag_measured_timestamp_seconds) < 300,
+                "destination", "$1", "consumer_group", "changeport[.]sink[.](.+)"
+              )
+              and on (tenant, destination, table) (
+                max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                unless on (tenant, destination, table) (
+                  max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                  < on (tenant, destination) group_left () max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d]))
+                )
+              )
+            )
           )
           > on (tenant, destination) group_left () (
             max by (tenant, destination) (changeport_sink_interval_seconds)
@@ -111,16 +144,38 @@ groups:
           description: "For {{ $value | humanizeDuration }}, longer than the destination's pace and 30 minutes, catch-ups of a table have failed on errors the sink tries again, of Snowflake, Kafka, the schema registry or the network."
           runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-sink-keeps-failing
       # A table of the destination is two hours later than its pace allows,
-      # whatever the customer allows: the sink cannot keep up, or is stuck
-      # without failing.
+      # whatever the customer allows, and is not known to have nothing
+      # waiting: the sink cannot keep up, or is stuck without failing.
       - alert: SnowflakeDestinationFarBehind
         expr: >-
           max by (tenant, cluster, env, destination) (
             time() - (
-              max by (tenant, cluster, env, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+              (
+                max by (tenant, cluster, env, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                unless on (tenant, destination, table) (
+                  max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                  < on (tenant, destination) group_left () max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d]))
+                )
+              )
               or max by (tenant, cluster, env, destination, table) (changeport_sink_landing_since_timestamp_seconds)
             )
             and on (tenant, destination, table) (max by (tenant, destination, table) (changeport_sink_table_stopped) == 0)
+            unless on (tenant, destination, table) (
+              max by (tenant, destination, table, topic) (changeport_sink_table_topic)
+              and on (tenant, destination, topic) label_replace(
+                max by (tenant, consumer_group, topic) (changeport_consumergroup_lag_messages{consumer_group=~"changeport[.]sink[.].+"}) == 0
+                and on (tenant, consumer_group, topic)
+                time() - max by (tenant, consumer_group, topic) (changeport_consumergroup_lag_measured_timestamp_seconds) < 300,
+                "destination", "$1", "consumer_group", "changeport[.]sink[.](.+)"
+              )
+              and on (tenant, destination, table) (
+                max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                unless on (tenant, destination, table) (
+                  max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+                  < on (tenant, destination) group_left () max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d]))
+                )
+              )
+            )
           )
           > on (tenant, destination) group_left () (max by (tenant, destination) (changeport_sink_interval_seconds) + 2 * 3600)
         for: 15m

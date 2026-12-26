@@ -1086,6 +1086,9 @@ func toAPISource(source *v1alpha1.PostgresSource) api.PostgresSource {
 		if slot.WALStatus != "" {
 			out.Slot.WalStatus = ptr.To(slot.WALStatus)
 		}
+		if slot.BehindSince != nil {
+			out.Slot.BehindSince = ptr.To(slot.BehindSince.UTC())
+		}
 	}
 	return out
 }

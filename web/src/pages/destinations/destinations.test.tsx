@@ -12,13 +12,7 @@ import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
 import { TableRow } from "@/pages/destinations/DestinationPage";
 import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePicker";
 import { SkipMessageForm } from "@/pages/destinations/SkipMessageDialog";
-import {
-  behind,
-  formatBehind,
-  furthestBehind,
-  resyncNote,
-  settingUp,
-} from "@/pages/destinations/progress";
+import { resyncNote, settingUp } from "@/pages/destinations/progress";
 import {
   formatCredits,
   initialStep,
@@ -158,35 +152,6 @@ const destination: Destination = {
   createdAt: "2026-11-29T09:00:00Z",
 };
 
-describe("how far behind", () => {
-  test("is since a table last caught up, and unknown before it has", () => {
-    expect(behind(status("orders", { caughtUpAt: "2026-11-30T09:48:00Z" }), now)).toBe(720);
-    expect(behind(status("orders"), now)).toBeNull();
-  });
-
-  test("of a destination is its furthest behind table's, but for refused ones", () => {
-    const d = {
-      ...destination,
-      tables: [
-        status("orders", { caughtUpAt: "2026-11-30T09:55:00Z" }),
-        status("customers", { caughtUpAt: "2026-11-30T09:40:00Z" }),
-        status("legacy", { state: "Refused", caughtUpAt: "2026-11-29T10:00:00Z" }),
-        status("events", { state: "Loading" }),
-      ],
-    };
-    expect(furthestBehind(d, now)).toBe(1200);
-    expect(furthestBehind({ ...d, tables: [status("events", { state: "Loading" })] }, now)).toBe(
-      null,
-    );
-  });
-
-  test("reads as people say it", () => {
-    expect(formatBehind(20)).toBe("Under a minute");
-    expect(formatBehind(720)).toBe("12 minutes");
-    expect(formatBehind(3 * 3600)).toBe("3 hours");
-  });
-});
-
 describe("DestinationBadge", () => {
   test("names each phase in words, and what a pending destination waits for", () => {
     const badge = (extra: Partial<Destination>) => {
@@ -235,26 +200,33 @@ describe("TableRow", () => {
       </ul>,
     );
 
-  test("shows a table's rows merged, latest change and how far behind it is", () => {
+  test("shows a table's rows merged, latest change and whether it has everything", () => {
     row(
       status("orders", {
         rowsMerged: 1234567,
         latestChangeAt: "2026-11-30T09:50:00Z",
-        caughtUpAt: "2026-11-30T09:48:00Z",
+        delivery: {
+          state: "Waiting",
+          waiting: 240,
+          oldestSeconds: 240,
+          nextCatchUpAt: "2026-11-30T10:06:00Z",
+        },
       }),
     );
     const item = screen.getByRole("listitem", { name: "public.orders" });
     expect(item.textContent).toContain("public.orders → ORDERS");
     expect(item.textContent).toContain("Rows merged1,234,567");
     expect(item.textContent).toContain("Latest change10 minutes ago");
-    expect(item.textContent).toContain("Behind12 minutes");
+    expect(item.textContent).toContain(
+      "StatusAbout 240 changes waiting, oldest 4 minutesNext catch-up in 6 minutes",
+    );
   });
 
   test("says a starting table has not caught up yet", () => {
-    row(status("events", { state: "Loading", rowsMerged: 0 }));
+    row(status("events", { state: "Loading", rowsMerged: 0, delivery: { state: "Starting" } }));
     const item = screen.getByRole("listitem", { name: "public.events" });
     expect(item.textContent).toContain("Loading first rows");
-    expect(item.textContent).toContain("BehindNot caught up yet");
+    expect(item.textContent).toContain("StatusNot caught up yet");
   });
 
   test("says what to do about a table a schema change stopped", () => {
@@ -269,6 +241,7 @@ describe("TableRow", () => {
     expect(within(item).getByText("Stopped")).toBeDefined();
     expect(item.textContent).toContain("which Snowflake cannot change in place: resync the table.");
     expect(item.textContent).toContain("Until then, the warehouse table keeps the rows it has.");
+    expect(item.textContent).toContain("Status–");
   });
 
   test("says a refused table waits for its problem to be put right", () => {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -110,6 +111,9 @@ type fakeLagAdmin struct {
 	listed    [][]string // the topics of every ListOffsetsAfterMilli call
 	// anchorErr, when set, fails every partition of anchor lookups with it.
 	anchorErr error
+	// endErrs fail the end of a topic's partition, and committedErrs every
+	// group's position on it.
+	endErrs, committedErrs map[string]map[int32]error
 }
 
 func (f *fakeLagAdmin) ListGroupsByType(_ context.Context, types []string, _ ...string) (kadm.ListedGroups, error) {
@@ -128,7 +132,7 @@ func (f *fakeLagAdmin) FetchManyOffsets(_ context.Context, groups ...string) kad
 		fetched := kadm.OffsetResponses{}
 		for topic, partitions := range f.committed[group] {
 			for partition, at := range partitions {
-				fetched.Add(kadm.OffsetResponse{Offset: kadm.Offset{Topic: topic, Partition: partition, At: at}})
+				fetched.Add(kadm.OffsetResponse{Offset: kadm.Offset{Topic: topic, Partition: partition, At: at}, Err: f.committedErrs[topic][partition]})
 			}
 		}
 		responses[group] = kadm.FetchOffsetsResponse{Group: group, Fetched: fetched}
@@ -164,7 +168,13 @@ func (f *fakeLagAdmin) ListStartOffsets(_ context.Context, topics ...string) (ka
 }
 
 func (f *fakeLagAdmin) ListEndOffsets(_ context.Context, topics ...string) (kadm.ListedOffsets, error) {
-	return f.offsets(topics, func(end int64) int64 { return end }), nil
+	listed := f.offsets(topics, func(end int64) int64 { return end })
+	for topic, partitions := range f.endErrs {
+		for partition, err := range partitions {
+			listed[topic][partition] = kadm.ListedOffset{Topic: topic, Partition: partition, Offset: -1, Err: err}
+		}
+	}
+	return listed, nil
 }
 
 func (f *fakeLagAdmin) ListOffsetsAfterMilli(_ context.Context, millisecond int64, topics ...string) (kadm.ListedOffsets, error) {
@@ -416,5 +426,127 @@ func TestLagCollectorWithoutGroups(t *testing.T) {
 	}
 	if n := testutil.CollectAndCount(c); n != 0 {
 		t.Errorf("%d series without groups", n)
+	}
+}
+
+// Each lag says when it was measured, as one the agent cannot measure keeps
+// its last value.
+func TestLagCollectorSaysWhenItMeasured(t *testing.T) {
+	admin := newFakeLagAdmin()
+	c := newTestLagCollector(admin)
+	measured := func(billing, shipping time.Time) {
+		t.Helper()
+		want := fmt.Sprintf(`
+# HELP changeport_consumergroup_lag_measured_timestamp_seconds When the consumer group's lag on the topic was last measured.
+# TYPE changeport_consumergroup_lag_measured_timestamp_seconds gauge
+changeport_consumergroup_lag_measured_timestamp_seconds{consumer_group="billing",topic="orders"} %d
+changeport_consumergroup_lag_measured_timestamp_seconds{consumer_group="shipping",topic="payments"} %d
+`, billing.Unix(), shipping.Unix())
+		if err := testutil.CollectAndCompare(c, strings.NewReader(want), "changeport_consumergroup_lag_measured_timestamp_seconds"); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := c.Measure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	measured(testNow, testNow)
+	later := testNow.Add(30 * time.Second)
+	c.Now = func() time.Time { return later }
+	admin.committed["billing"]["orders"][0] += 100
+	admin.anchorErr = kerr.RequestTimedOut
+	if err := c.Measure(t.Context()); err == nil {
+		t.Fatal("Measure() = nil, want the lookup error")
+	}
+	measured(testNow, later)
+	admin.anchorErr = nil
+	if err := c.Measure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	measured(later, later)
+}
+
+// lagOfGroup is the group's lag on orders as the collector last had it.
+func lagOfGroup(t *testing.T, c *LagCollector, group string) (lagValue, bool) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	value, ok := c.snapshot[lagKey{group, "orders"}]
+	return value, ok
+}
+
+// What waits on a partition whose end or the group's position on it cannot
+// be looked up is not known, so the group's lag is not measured, though its
+// other partitions' could be.
+func TestLagCollectorDoesNotMeasureAPartitionItCannotLookUp(t *testing.T) {
+	failing := map[string]map[int32]error{"orders": {1: kerr.LeaderNotAvailable}}
+	for name, fail := range map[string]func(*fakeLagAdmin, map[string]map[int32]error){
+		"its end":              func(f *fakeLagAdmin, errs map[string]map[int32]error) { f.endErrs = errs },
+		"the group's position": func(f *fakeLagAdmin, errs map[string]map[int32]error) { f.committedErrs = errs },
+	} {
+		for _, group := range []string{"billing", "changeport.sink.warehouse"} {
+			t.Run(name+" of "+group, func(t *testing.T) {
+				testPartitionNotLookedUp(t, group, func(f *fakeLagAdmin) { fail(f, failing) }, func(f *fakeLagAdmin) { fail(f, nil) })
+			})
+		}
+	}
+}
+
+func testPartitionNotLookedUp(t *testing.T, group string, fail, restore func(*fakeLagAdmin)) {
+	t.Helper()
+	admin := newFakeLagAdmin()
+	admin.groups = map[string]string{group: "consumer"}
+	admin.committed = map[string]map[string]map[int32]int64{group: {"orders": {0: 10_000, 1: 10_000}}}
+	fail(admin)
+	c := newTestLagCollector(admin)
+	if err := c.Measure(t.Context()); err == nil {
+		t.Error("a measurement without a partition reports no error")
+	}
+	if value, ok := lagOfGroup(t, c, group); ok {
+		t.Errorf("a group never measured in full has a lag of %d messages, want none", value.messages)
+	}
+
+	restore(admin)
+	if err := c.Measure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fail(admin)
+	c.Now = func() time.Time { return testNow.Add(time.Minute) }
+	if err := c.Measure(t.Context()); err == nil {
+		t.Error("a measurement without a partition reports no error")
+	}
+	if value, ok := lagOfGroup(t, c, group); !ok || !value.measuredAt.Equal(testNow) {
+		t.Errorf("the lag was measured at %s, %v, want when every partition last answered, %s", value.measuredAt, ok, testNow)
+	}
+}
+
+// The sink commits every partition a topic has when it catches up, so one
+// without a position came since, and all it holds waits. Another group may
+// leave a partition alone.
+func TestLagCollectorCountsPartitionsTheSinkHasYetToRead(t *testing.T) {
+	admin := newFakeLagAdmin()
+	admin.groups = map[string]string{"changeport.sink.warehouse": "consumer", "billing": "consumer"}
+	admin.committed = map[string]map[string]map[int32]int64{
+		"changeport.sink.warehouse": {"orders": {0: 10_000}}, "billing": {"orders": {0: 10_000}},
+	}
+	admin.starts = map[string]map[int32]int64{"orders": {1: 9_940}}
+	c := newTestLagCollector(admin)
+	if err := c.Measure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if value, _ := lagOfGroup(t, c, "changeport.sink.warehouse"); value.messages != 60 || value.seconds != 60 || value.committed != 10_000 || value.lost != 0 {
+		t.Errorf("the sink's lag %+v, want the 60 messages of the last minute, and what it committed", value)
+	}
+	if value, ok := lagOfGroup(t, c, "billing"); !ok || value.messages != 0 {
+		t.Errorf("another group's lag %+v, want 0", value)
+	}
+
+	// Without the start of the log, what the partition holds is not known.
+	admin.startsErr = errors.New("no leader")
+	c.Now = func() time.Time { return testNow.Add(time.Minute) }
+	if err := c.Measure(t.Context()); err == nil {
+		t.Error("a measurement without the logs' starts reports no error")
+	}
+	if value, ok := lagOfGroup(t, c, "changeport.sink.warehouse"); !ok || !value.measuredAt.Equal(testNow) {
+		t.Errorf("the lag was measured at %s, %v, want when the starts last answered, %s", value.measuredAt, ok, testNow)
 	}
 }

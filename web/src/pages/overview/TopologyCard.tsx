@@ -300,7 +300,7 @@ function MapNodeBox({
       <span
         className={cn(
           "truncate text-[0.7rem] text-muted-foreground",
-          node.tone === "behind" && "text-amber-600 dark:text-amber-500",
+          node.tone === "behind" && "text-amber-700 dark:text-amber-500",
           (alerted || node.tone === "problem") && "text-destructive",
         )}
       >

@@ -964,8 +964,9 @@ func (f *fakeClusters) ListenerCA(context.Context, string) (string, error) {
 // of fakeLags.
 type fakeMetrics struct{}
 
-// fakeCaughtUp is when the destination warehouse's orders caught up.
-var fakeCaughtUp = time.Date(2026, 11, 29, 9, 40, 0, 0, time.UTC)
+// fakeCaughtUp is when the destination warehouse's orders caught up, since
+// when 240 of its changes wait.
+var fakeCaughtUp = time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Second)
 
 // fakeLag is a consumer group's lag on the tenant's orders topic.
 type fakeLag struct {
@@ -993,8 +994,15 @@ func (fakeMetrics) Instant(_ context.Context, tenant string, q metrics.Query, fi
 			}
 			return 0
 		},
+		metrics.LagMeasured: func(fakeLag) float64 { return float64(at.Unix()) },
 	}[q]; ok {
 		var series []metrics.Series
+		if filter.ConsumerGroup == "" {
+			series = append(series, metrics.Series{
+				Labels: map[string]string{"consumer_group": "changeport.sink.warehouse", "topic": "app.public.orders"},
+				Points: []metrics.Point{{Time: at, Value: lag(fakeLag{seconds: 240, messages: 240})}},
+			})
+		}
 		for _, l := range fakeLags {
 			if filter.ConsumerGroup != "" && filter.ConsumerGroup != l.group {
 				continue
@@ -1007,7 +1015,6 @@ func (fakeMetrics) Instant(_ context.Context, tenant string, q metrics.Query, fi
 		return series, nil
 	}
 	if q == metrics.SinkCaughtUp {
-		// The destination warehouse's orders caught up at 09:40.
 		return []metrics.Series{{
 			Labels: map[string]string{"destination": "warehouse", "table": "public.orders"},
 			Points: []metrics.Point{{Time: at, Value: float64(fakeCaughtUp.Unix())}},

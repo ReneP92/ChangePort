@@ -1084,7 +1084,7 @@ spec:
     # the Topic Operator from trying to undo it.
     remote.storage.enable: "true"
 ---
-# Source app's heartbeats, a message a minute that lets its slot
+# Source app's heartbeats, one every 10 seconds, which let its slot
 # advance while its tables are idle. Connect would create the topic by
 # itself and leave it behind; declared here, it goes with the source.
 apiVersion: kafka.strimzi.io/v1
@@ -1169,9 +1169,12 @@ spec:
     signal.consumer.ssl.truststore.password: "${directory:/mnt/cluster-ca:ca.password}"
     notification.enabled.channels: sink
     notification.sink.topic.name: changeport.cdc.notifications.app
-    # A transactional logical message every minute lets the slot advance
-    # while the source's tables are idle; Debezium drops the messages.
-    heartbeat.interval.ms: 60000
+    # A transactional logical message every 10 seconds lets the slot advance
+    # while the source's tables are idle; Debezium drops the messages. The
+    # slot confirms a change only at the next one, and the source controller
+    # takes a source for behind after 20 seconds without
+    # (internal/controller/readpositions.go).
+    heartbeat.interval.ms: 10000
     heartbeat.action.query: "SELECT pg_logical_emit_message(true, 'changeport-heartbeat', '')"
     message.prefix.exclude.list: changeport-heartbeat
     topic.heartbeat.prefix: changeport.cdc.heartbeat
@@ -1247,7 +1250,7 @@ spec:
     # the Topic Operator from trying to undo it.
     remote.storage.enable: "true"
 ---
-# Source billing's heartbeats, a message a minute that lets its slot
+# Source billing's heartbeats, one every 10 seconds, which let its slot
 # advance while its tables are idle. Connect would create the topic by
 # itself and leave it behind; declared here, it goes with the source.
 apiVersion: kafka.strimzi.io/v1

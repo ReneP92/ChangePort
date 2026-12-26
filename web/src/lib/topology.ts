@@ -265,7 +265,7 @@ export function layoutTopology(
         id: warehouseTableID(p, w),
         kind: "warehouseTable",
         label: w.name,
-        detail: `${w.destination}, ${hop.text}`,
+        detail: `${w.destination}, ${hop.short ?? hop.text}`,
         title: `${w.name} in Snowflake, destination ${w.destination}: ${hop.text}, ${rows} merged from topic ${p.topic}${w.message ? `\n${w.message}` : ""}`,
         bytesPerSecond: w.bytesPerSecond,
         ...(hop.tone === "ok" ? {} : { tone: hop.tone }),

@@ -151,7 +151,7 @@ func newSourceReconciler(t *testing.T, slots *fakeSlots, objects ...client.Objec
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.PostgresSource{}).Build()
 	return &PostgresSourceReconciler{
-		Client: c, Database: slots, Snapshots: &fakeSnapshots{}, PollInterval: pollInterval, SlotInterval: time.Minute,
+		Client: c, Database: slots, Snapshots: &fakeSnapshots{}, PollInterval: pollInterval, SlotInterval: time.Minute, SchemaInterval: time.Minute,
 		Now: func() time.Time { return testNow },
 	}, c
 }
@@ -319,6 +319,94 @@ func TestSourceReportsItsConnector(t *testing.T) {
 				t.Errorf("requeue after %v, want %v", result.RequeueAfter, wantRequeue)
 			}
 		})
+	}
+}
+
+// A source whose slot confirms nothing new, though its connector runs, says
+// since when it has not read its database, and its slot is looked at again
+// sooner before it does.
+func TestASourceThatStopsReadingSaysSinceWhen(t *testing.T) {
+	slots := &fakeSlots{state: cdc.SlotState{Exists: true, Active: true, WALEnd: 100, Confirmed: 100}}
+	r, c := newSourceReconciler(t, slots, handedOver(), sourcesSecret(), connectorWith("RUNNING", map[string]any{"id": int64(0), "state": "RUNNING"}))
+	r.SlotInterval = 15 * time.Second
+	now := testNow
+	r.Now = func() time.Time { return now }
+	look := func(after time.Duration, end, confirmed int64) ctrl.Result {
+		now, slots.calls = testNow.Add(after), nil
+		slots.state.WALEnd, slots.state.Confirmed = end, confirmed
+		result := reconcileSource(t, r)
+		if len(slots.calls) != 1 {
+			t.Errorf("after %v, the slot was read %d times, want once", after, len(slots.calls))
+		}
+		return result
+	}
+	expect := func(after time.Duration, since *time.Time, seconds float64) {
+		t.Helper()
+		slot := getSource(t, c).Status.Slot
+		if slot == nil || (slot.BehindSince == nil) != (since == nil) || since != nil && !slot.BehindSince.Time.Equal(*since) {
+			t.Errorf("after %v, slot = %+v, want it behind since %v", after, slot, since)
+		}
+		if got := testutil.ToFloat64(sourceBehind.WithLabelValues("acme", "app")); got != seconds {
+			t.Errorf("after %v, the source is %v seconds behind, want %v", after, got, seconds)
+		}
+	}
+	look(0, 100, 100)
+	expect(0, nil, 0)
+	look(15*time.Second, 200, 100)
+	expect(15*time.Second, nil, 0)
+	if result := look(30*time.Second, 300, 100); result.RequeueAfter != recheckAfter {
+		t.Errorf("with a position unconfirmed for 15 seconds, the source is looked at again after %v, want %v", result.RequeueAfter, recheckAfter)
+	}
+	expect(30*time.Second, nil, 0)
+	look(35*time.Second, 300, 100)
+	expect(35*time.Second, &testNow, 35)
+	look(50*time.Second, 400, 390)
+	expect(50*time.Second, nil, 0)
+	forgetSourceMetrics(getSource(t, c))
+	if n := testutil.CollectAndCount(sourceBehind); n != 0 {
+		t.Errorf("a forgotten source keeps %d series of how far behind it is", n)
+	}
+}
+
+// What waited in Kafka before a source caught up again lacks what it read
+// since, so its status says when that was: after it was behind, and after its
+// slot went unread for so long that nobody knew.
+func TestASourceThatReadsAgainSaysSinceWhen(t *testing.T) {
+	slots := &fakeSlots{state: cdc.SlotState{Exists: true, Active: true, WALEnd: 100, Confirmed: 100}}
+	r, c := newSourceReconciler(t, slots, handedOver(), sourcesSecret(), connectorWith("RUNNING", map[string]any{"id": int64(0), "state": "RUNNING"}))
+	r.SlotInterval = 15 * time.Second
+	now := testNow
+	r.Now = func() time.Time { return now }
+	for _, step := range []struct {
+		name           string
+		after          time.Duration
+		end, confirmed int64
+		want           time.Duration
+	}{
+		{"first read", 0, 100, 100, 0},
+		{"reading on", 15 * time.Second, 200, 200, 0},
+		{"nothing confirmed for 15 seconds", 30 * time.Second, 300, 200, 0},
+		{"behind", 60 * time.Second, 400, 200, -1},
+		{"still behind", 75 * time.Second, 400, 200, -1},
+		{"caught up", 90 * time.Second, 500, 500, 90 * time.Second},
+		{"reading on since", 105 * time.Second, 600, 600, 90 * time.Second},
+		{"read again after 45 seconds", 150 * time.Second, 700, 700, 90 * time.Second},
+		{"read again after 46 seconds", 196 * time.Second, 800, 800, 196 * time.Second},
+	} {
+		now = testNow.Add(step.after)
+		slots.state.WALEnd, slots.state.Confirmed = step.end, step.confirmed
+		reconcileSource(t, r)
+		slot := getSource(t, c).Status.Slot
+		switch {
+		case slot == nil:
+			t.Fatalf("%s: no slot in the status", step.name)
+		case step.want < 0:
+			if slot.RecoveredAt != nil {
+				t.Errorf("%s: recovered at %v, want no time", step.name, slot.RecoveredAt)
+			}
+		case slot.RecoveredAt == nil || !slot.RecoveredAt.Time.Equal(testNow.Add(step.want)):
+			t.Errorf("%s: recovered at %v, want %v", step.name, slot.RecoveredAt, testNow.Add(step.want))
+		}
 	}
 }
 
@@ -774,7 +862,7 @@ func TestSourceWithALostSlotFails(t *testing.T) {
 }
 
 func TestDeletedSourceForgetsItsMetrics(t *testing.T) {
-	recordSlot(newSource(), cdc.SlotState{Exists: true, RetainedBytes: 1}, testNow)
+	recordSlot(newSource(), cdc.SlotState{Exists: true, RetainedBytes: 1}, time.Time{}, testNow)
 	recordPhase(newSource(), v1alpha1.PhaseStreaming)
 	forgetSourceMetrics(newSource())
 	for _, gauge := range []*prometheus.GaugeVec{retainedWAL, safeWAL, slotLost, slotChecked} {

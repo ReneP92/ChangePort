@@ -326,11 +326,11 @@ func TestAWokenEngineResyncsBetweenItsCatchUps(t *testing.T) {
 	// The other tests' transactions are the shared test user's too.
 	e.keepOthers = true
 	var mu sync.Mutex
-	d := notesDestination(account)
+	d, pace := notesDestination(account), 24*time.Hour
 	latest := func() (Destination, time.Duration) {
 		mu.Lock()
 		defer mu.Unlock()
-		return d, 24 * time.Hour
+		return d, pace
 	}
 	wake := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -368,6 +368,14 @@ func TestAWokenEngineResyncsBetweenItsCatchUps(t *testing.T) {
 	if got, want := landed(t, db), "1 a\n3 c"; got != want {
 		t.Errorf("the resynced table holds\n%s\nwant\n%s", got, want)
 	}
+
+	// Nor does a change wait out the day once the pace is a second.
+	s.poll(insert(4, "d"))
+	mu.Lock()
+	pace = time.Second
+	mu.Unlock()
+	wake <- struct{}{}
+	eventually(t, "a catch-up at the new pace", func() bool { return landed(t, db) == "1 a\n3 c\n4 d" })
 }
 
 func (r *reports) latestResync() *v1alpha1.TableResync {
