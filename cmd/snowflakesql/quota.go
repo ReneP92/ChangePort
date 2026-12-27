@@ -17,7 +17,7 @@ import (
 const (
 	testMonitor = "CHANGEPORT_MONTHLY"
 	trialQuota  = 130
-	paidQuota   = 20
+	paidQuota   = 50
 )
 
 // trialEnds is when the test account's 30-day trial, begun on 27 November

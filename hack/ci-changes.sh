@@ -7,7 +7,7 @@
 # of its own: a change to one suite's scripts runs that suite alone. Pushes
 # to main and runs started by hand run every job (--all), whatever changed,
 # but the jobs that use the Snowflake test account's credits, of which it
-# has 20 a month (README.md, Snowflake), and the debezium suite, which
+# has 50 a month (README.md, Snowflake), and the debezium suite, which
 # compares the Connect image with the one before: on a push, those run for
 # the changes since the commit before it that need them, as on a pull
 # request. SNOWFLAKE_TESTS=off leaves out those using credits whatever

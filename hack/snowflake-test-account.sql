@@ -8,15 +8,15 @@
 
 USE ROLE ACCOUNTADMIN;
 
--- The account stops at 20 credits a month, and at 130 during its 30-day
+-- The account stops at 50 credits a month, and at 130 during its 30-day
 -- trial, until 27 December 2026 in UTC, when its free usage pays for them: a
 -- warning email to the account admins at 75%, its warehouses suspended once
 -- running queries finish at 100%, and at once at 110%. The tests check the
 -- quota before they use the account (cmd/snowflakesql -step quota), so run
 -- this again once the trial ends.
 CREATE RESOURCE MONITOR IF NOT EXISTS CHANGEPORT_MONTHLY
-  WITH CREDIT_QUOTA = 20 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY;
-ALTER RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 20
+  WITH CREDIT_QUOTA = 50 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY;
+ALTER RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 50
   TRIGGERS ON 75 PERCENT DO NOTIFY
            ON 100 PERCENT DO SUSPEND
            ON 110 PERCENT DO SUSPEND_IMMEDIATE;
