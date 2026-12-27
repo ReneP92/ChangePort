@@ -167,6 +167,9 @@ func (r *SnowflakeDestinationReconciler) reconcile(ctx context.Context, req ctrl
 	}
 	refused := sharesSchema(&destination, others)
 	syncDestinationTables(&destination, source, others, status, r.now())
+	if source != nil {
+		recordStreaming(&destination, status.Tables, source.postgres)
+	}
 	requeue, checked := r.ResyncInterval, false
 	if refused == "" && source != nil && destination.Spec.State != v1alpha1.StateStopped {
 		if r.checksDue(&destination, status) {
@@ -269,6 +272,8 @@ type sourceView struct {
 	tables []v1alpha1.PostgresTable
 	// writes are all the custom source's topics, joined or not.
 	writes []string
+	// postgres is the Postgres source, nil for a custom one.
+	postgres *v1alpha1.PostgresSource
 }
 
 // has reports whether the source syncs a table, or has a topic joined.
@@ -296,7 +301,7 @@ func (r *SnowflakeDestinationReconciler) source(ctx context.Context, destination
 	found := &sourceView{name: name, custom: destination.Custom()}
 	switch source := source.(type) {
 	case *v1alpha1.PostgresSource:
-		found.tables = source.Spec.Tables
+		found.tables, found.postgres = source.Spec.Tables, source
 	case *v1alpha1.CustomSource:
 		found.writes = source.Spec.Topics
 		for _, topic := range source.Status.Topics {

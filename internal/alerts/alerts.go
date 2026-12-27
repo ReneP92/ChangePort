@@ -27,8 +27,9 @@ type Rule struct {
 
 type ruleFile struct {
 	Groups []struct {
-		Name  string `json:"name"`
-		Rules []Rule `json:"rules"`
+		Name     string `json:"name"`
+		Interval string `json:"interval"`
+		Rules    []Rule `json:"rules"`
 	} `json:"groups"`
 }
 

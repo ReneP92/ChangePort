@@ -240,6 +240,15 @@ by the same labels, when the destination was made: a table that last caught
 up before then did so for an earlier destination of the name, which the
 alerts on tables behind leave out.
 
+For the streaming destinations that land, the provisioner exports two more,
+which `SnowflakeStreamBehind` starts from, as the sink's own series go when
+it does:
+
+| Metric | Meaning |
+| --- | --- |
+| `changeport_destination_streaming` | 1 for each, by `tenant`, `destination` and `source`, its Postgres source, absent for a custom one |
+| `changeport_destination_table_streaming` | 1 for each of its tables that should follow its source, by `tenant`, `destination`, `table` and `topic`; absent for one that is refused, stopped, being copied for the first time or resynced |
+
 The sink's consumer group of each destination, `changeport.sink.<destination>`,
 gets the agent's lag series like any group, as the sink copies each table's
 position there.

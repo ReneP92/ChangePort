@@ -33,12 +33,13 @@ that is down, and act on it; see [runbook.md](runbook.md).
 | `PostgresSourceSchemaChangeBreaking` | Tables of a Postgres source changed in a way that breaks consumers of their topics, until an admin acknowledges the changes; only on or off | On |
 | `CustomSourceSchemaChangeBreaking` | The schema of a topic custom sources write changed in a way the registry allows and that still breaks its consumers, until an admin acknowledges it; one per topic, and on or off with the alert above | On |
 | `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, and is not known to have nothing waiting, for 5 minutes | 30 minutes |
+| `SnowflakeStreamBehind` | A streaming destination has a table whose oldest waiting change is older than the threshold, or that has not caught up for that long and is not known to have nothing waiting (`reason="destination"`); or its Postgres source has not read its database for that long (`reason="source"`); for 30 seconds | 1 minute |
 | `SnowflakeTableStopped` | Tables of a destination are stopped, for 5 minutes; only on or off | On |
 
 Each alert can be turned off. The errors threshold is shared by the two
 error alerts, and the schema change alert's switch by the Postgres and
 custom sources' alerts. Settings take effect within two minutes: the provisioner
-exports them within seconds, VictoriaMetrics scrapes it every 30 seconds
+exports them within seconds, VictoriaMetrics scrapes it every 15 seconds
 and answers queries 30 seconds behind, and vmalert evaluates the rules
 every 30 seconds. The Postgres sources' rules are in
 `deploy/base/alerting/rules/postgres-sources.yaml`, with the alerts whose
@@ -93,7 +94,27 @@ operators' alerts, with fixed thresholds:
   destination (`changeport_destination_lands`), and no pod of it has been
   scraped for 15 minutes.
 
-`internal/alerts`' `TestSnowflakeRulesAgainstVictoriaMetrics` runs these
+A streaming destination has no pace, and its tables follow their source
+within moments, so `SnowflakeStreamBehind` has a file and a group of its own,
+`snowflake-streaming.yaml`, which vmalert evaluates every 15 seconds.
+`SnowflakeTableBehind` leaves out the tables of streaming destinations that
+caught up once, and still covers one that never did.
+
+- **Which tables:** those the provisioner says should follow their source
+  (`changeport_destination_table_streaming`), so the alert is silent for a
+  paused destination, a stopped table, a first copy and a resync, and fires
+  while the sink is down.
+- **Its source:** the time since the slot was last read counts too, as a
+  database that cannot be reached leaves `changeport_source_behind_seconds`
+  at its last value. A paused source does not count; a failed one does.
+- **How soon:** at most 2 minutes 45 seconds after the commit of the change
+  that waits, by calculation: the threshold of 60, 30 to measure and scrape,
+  30 of VictoriaMetrics' delay, 15 to the next evaluation, and holding for
+  30, so that a sink that restarts stays silent. Alertmanager sends it up to
+  30 seconds later.
+
+`internal/alerts`' `TestSnowflakeRulesAgainstVictoriaMetrics` and
+`TestStreamBehindRuleAgainstVictoriaMetrics` run these
 rules on series imported into a VictoriaMetrics, in situations hard to stage
 on kind: tables days behind, a sink that restarted, or one that keeps
 restarting; `hack/usage-test.sh` runs it on kind.
@@ -108,7 +129,8 @@ For operators:
   provisioner exports each customer's thresholds as
   `changeport_alert_threshold{tenant, alert}`, and the rules in
   `deploy/base/alerting/rules/customers.yaml`, `postgres-sources.yaml`,
-  `custom-sources.yaml` and `snowflake-destinations.yaml` compare with them, so one set of rules serves
+  `custom-sources.yaml`, `snowflake-destinations.yaml` and
+  `snowflake-streaming.yaml` compare with them, so one set of rules serves
   every customer. An alert that is off has no threshold, and one only on or
   off has 1.
 - **Receivers:** the console writes each receiver's secret once into a

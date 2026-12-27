@@ -37,7 +37,8 @@ groups:
     rules:
       # A table of the destination has not caught up for longer than its
       # pace and the customer's threshold, and is not known to have nothing
-      # waiting.
+      # waiting. A streaming destination's that caught up once is
+      # SnowflakeStreamBehind's (snowflake-streaming.yaml).
       - alert: SnowflakeTableBehind
         expr: >-
           max by (tenant, cluster, env, destination) (
@@ -67,6 +68,11 @@ groups:
                   < on (tenant, destination) group_left () max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d]))
                 )
               )
+            )
+            unless on (tenant, destination, table) (
+              max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+              >= on (tenant, destination) group_left () max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d]))
+              and on (tenant, destination) (changeport_destination_streaming)
             )
           )
           > on (tenant, destination) group_left () (

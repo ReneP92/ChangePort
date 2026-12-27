@@ -53,6 +53,7 @@ and can turn each one off. Changes take effect within two minutes.
 | A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes                           | 50%        |
 | A schema change can break consumers  | A Postgres source's table, or a topic custom sources write, changed in a way that breaks consumers, until an admin acknowledges it; this one is only on or off | On         |
 | A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                                             | 30 minutes |
+| A streaming table is behind          | A table of a streaming destination, or the source it follows, is behind for longer than the threshold, for 30 seconds                                          | 1 minute   |
 | A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                                                  | On         |
 
 ## A consumer group falls behind
@@ -247,7 +248,7 @@ how to make such changes safely.
 These alerts are about a [Snowflake destination](snowflake.md), one alert
 per destination however many of its tables it is about, as what holds one
 table up often holds up all of them. The destination's page shows each
-table, how far behind it is, and why one stopped. You set both, as
+table, how far behind it is, and why one stopped. You set each, as
 [above](#thresholds).
 
 ### A destination's table is behind
@@ -268,6 +269,25 @@ was.
   own.
 - If neither explains it, contact us; we are told when a table is two
   hours later than its pace.
+
+### A streaming table is behind
+
+A [streaming](snowflake.md#how-often-tables-catch-up) destination is behind
+for longer than your threshold (`SnowflakeStreamBehind`): changes have
+waited for a table that long, or the Postgres source has not read its
+database for that long. The alert says which of the two it is. It fires
+within about 3 minutes, and stays silent while a table is copied for the
+first time or resynced, and while you pause the destination or its source.
+
+- **A table is behind its source:** a burst of changes, or resuming a paused
+  destination, takes a while to land, and the alert clears once it has. A
+  warehouse that is small, or busy with your own queries, lands changes more
+  slowly than they arrive: give the destination a larger warehouse, or one
+  of its own.
+- **The source is behind its database:** open the source's page, which says
+  whether it failed and whether it reaches the database; see
+  [a source is behind its database](#a-source-is-behind-its-database).
+- If neither explains it, contact us.
 
 ### A destination's table stopped
 

@@ -1332,7 +1332,8 @@ kind, and `changeport_sink_failing_since_timestamp_seconds` says since when.
 ## A Snowflake destination falls behind
 
 Alert: `SnowflakeDestinationFarBehind` (two hours past its pace, for
-operators), `SnowflakeTableBehind` (the customer's threshold).
+operators), `SnowflakeTableBehind` (the customer's threshold), and
+`SnowflakeStreamBehind` (the customer's, for a streaming destination).
 
 A table that is not stopped has not caught up with its topic for two hours
 longer than the destination's pace, and changes wait for it, or what waits
@@ -1340,6 +1341,11 @@ is not known: the sink cannot keep up with its changes, or is stuck without
 failing. If `changeport_consumergroup_lag_messages` of group
 `changeport.sink.<destination>` has no recent measurement, check the
 customer's Kafka agent too.
+
+`SnowflakeStreamBehind` fires within 3 minutes, before any operators'
+alert. Its `reason` says where to look: `destination` is this section, and
+`source` is a Postgres source that is behind, failed, or
+[whose database is unreachable](#a-sources-database-is-unreachable).
 
 1. **See which table**, and how far behind each is, on the destination's
    page in the console, or in `changeport_sink_caught_up_timestamp_seconds`.
