@@ -158,6 +158,8 @@ changes_path="$(cd "$(dirname "$changes")" && pwd)/ci-changes.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 git -C "$scratch" init -q
+# Whoever runs this may sign their commits, with a key that is not at hand.
+git -C "$scratch" config commit.gpgsign false
 git -C "$scratch" -c user.name=ci -c user.email=ci@example.com commit -q --allow-empty -m base
 base=$(git -C "$scratch" rev-parse HEAD)
 pushed() {

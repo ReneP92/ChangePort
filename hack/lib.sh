@@ -192,6 +192,18 @@ retry_network() {
   return 1
 }
 
+# Pulls the images that are not here yet. docker run pulls a missing one
+# itself, but only once, so that one bad answer of a registry fails a test.
+# Usage: pull_images <image>...
+pull_images() {
+  local image
+  for image in "$@"; do
+    docker image inspect "$image" >/dev/null 2>&1 && continue
+    log "Pulling $image"
+    retry_network docker pull --quiet "$image" >/dev/null || return
+  done
+}
+
 # kubectl always targets KUBE_CONTEXT, never the current context. It is the
 # local kind cluster unless a script sets it explicitly (hack/platform-apply.sh).
 kubectl() { "$KUBECTL_BIN" --context "$KUBE_CONTEXT" "$@"; }
@@ -581,17 +593,7 @@ ensure_kind_cluster() {
     log "Creating kind cluster $CLUSTER_NAME"
     kind create cluster --name "$CLUSTER_NAME" --config deploy/kind/cluster.yaml --image "$KIND_NODE_IMAGE" --wait 3m
   fi
-  local image
-  for image in "${KIND_PRELOAD_IMAGES[@]}"; do
-    docker image inspect "$image" >/dev/null 2>&1 && continue
-    log "Pulling $image"
-    retry_network docker pull --quiet "$image" >/dev/null
-  done
-  for image in "${KIND_CONTROL_PLANE_IMAGES[@]}"; do
-    docker image inspect "$image" >/dev/null 2>&1 && continue
-    log "Pulling $image"
-    retry_network docker pull --quiet "$image" >/dev/null
-  done
+  pull_images "${KIND_PRELOAD_IMAGES[@]}" "${KIND_CONTROL_PLANE_IMAGES[@]}"
   # The workers run these pods, and the control plane, which is tainted, the
   # few that tolerate it; every node keeps its own copy of each image.
   local workers control_plane
@@ -671,10 +673,7 @@ prune_node_images() {
 ensure_cloud_provider_kind() {
   [[ $(docker inspect -f '{{.State.Running}}' "$CLOUD_PROVIDER_KIND_CONTAINER" 2>/dev/null) == true ]] && return
   docker rm -f "$CLOUD_PROVIDER_KIND_CONTAINER" >/dev/null 2>&1 || true
-  if ! docker image inspect "$CLOUD_PROVIDER_KIND_IMAGE" >/dev/null 2>&1; then
-    log "Pulling $CLOUD_PROVIDER_KIND_IMAGE"
-    retry_network docker pull --quiet "$CLOUD_PROVIDER_KIND_IMAGE" >/dev/null
-  fi
+  pull_images "$CLOUD_PROVIDER_KIND_IMAGE"
   log "Starting cloud-provider-kind"
   docker run -d --name "$CLOUD_PROVIDER_KIND_CONTAINER" --restart unless-stopped --network kind \
     -v /var/run/docker.sock:/var/run/docker.sock "$CLOUD_PROVIDER_KIND_IMAGE" --gateway-channel disabled >/dev/null

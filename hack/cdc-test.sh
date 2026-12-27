@@ -33,6 +33,7 @@ marker="cdc-$RANDOM"
 work=$(mktemp -d)
 
 ensure_kubectl
+pull_images "$PYTHON_IMAGE"
 # Runs SQL on the stand-in database as its owner, as the customer runs ours.
 pg() { kubectl -n source-postgres exec -i deploy/postgres -- psql -U postgres -d app -v ON_ERROR_STOP=1 -qtA "$@"; }
 cdcsql() { go run ./cmd/cdcsql -source "$source_name" -id "$id" "$@"; }

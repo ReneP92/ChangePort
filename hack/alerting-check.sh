@@ -11,6 +11,7 @@ image() { sed -n "s|^ *image: \(.*$1.*\)|\1|p" "$ROOT/deploy/base/alerting/alert
 vmalert=$(image vmalert)
 alertmanager=$(image alertmanager)
 [[ -n $vmalert && -n $alertmanager ]] || die "cannot find the images in deploy/base/alerting/alerting.yaml"
+pull_images "$vmalert" "$alertmanager"
 
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT

@@ -26,6 +26,7 @@ languages=(java python go node)
 work=$(mktemp -d)
 
 ensure_kubectl
+pull_images "$MAVEN_IMAGE" "$PYTHON_IMAGE" "$GO_IMAGE" "$NODE_IMAGE"
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }
 # Calls the registry itself, in its pod.
 registry() { kubectl -n "$namespace" exec deploy/changeport-registry -- curl -sf -m 10 "http://localhost:8080/apis/ccompat/v7$1" "${@:2}"; }
