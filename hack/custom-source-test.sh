@@ -35,6 +35,7 @@ late="late-$run"
 work=$(mktemp -d)
 
 ensure_kubectl
+pull_images "$PYTHON_IMAGE" "$MAVEN_IMAGE"
 field() { kubectl -n "$namespace" get customsource "$1" -o jsonpath="{$2}" 2>/dev/null; }
 ready_message() { field "$1" '.status.conditions[?(@.type=="Ready")].message'; }
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }

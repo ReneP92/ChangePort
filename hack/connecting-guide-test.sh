@@ -26,6 +26,7 @@ example() { doc_example "$guide" "$@"; }
 kafka_tool() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" "${@:2}"; }
 
 ensure_kubectl
+pull_images "$JAVA_IMAGE" "$PYTHON_IMAGE" "$GO_IMAGE" "$NODE_IMAGE"
 prepare_kafka_client "$customer" "$work"
 write_local_ca "$work"
 properties="$work/client.properties"

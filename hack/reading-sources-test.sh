@@ -35,6 +35,7 @@ languages=(java python go node)
 work=$(mktemp -d)
 
 ensure_kubectl
+pull_images "$MAVEN_IMAGE" "$PYTHON_IMAGE" "$GO_IMAGE" "$NODE_IMAGE"
 pg() { kubectl -n source-postgres exec -i deploy/postgres -- psql -U postgres -d app -v ON_ERROR_STOP=1 -qtA "$@"; }
 cdcsql() { go run ./cmd/cdcsql -source "$postgres_source" -id "$id" "$@"; }
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" --command-config /config/client.properties "${@:2}"; }
