@@ -3199,10 +3199,21 @@ components:
         creditsPerMonth:
           type: number
           description: About how many credits an extra-small warehouse of Changeport's own uses a month at the pace, for a destination of a few tables
+    DestinationMode:
+      type: string
+      enum: [Batch, Streaming]
+      description: Batch catches the tables up at the destination's pace; Streaming catches each up as its changes arrive
     DestinationOptions:
       type: object
-      required: [paces, defaultIntervalSeconds, maxTables, maxNameLength, egressAddresses]
+      required: [streaming, paces, defaultIntervalSeconds, maxTables, maxNameLength, egressAddresses]
       properties:
+        streaming:
+          type: object
+          required: [creditsPerMonth]
+          properties:
+            creditsPerMonth:
+              type: number
+              description: About how many credits an extra-small warehouse of Changeport's own uses a month for a streaming destination whose source is busy around the clock
         paces:
           type: array
           items:
@@ -3282,7 +3293,9 @@ components:
         intervalSeconds:
           type: integer
           format: int32
-          description: One of the paces; every 15 minutes if none
+          description: One of the paces; every 15 minutes if none. A streaming destination keeps it for when it is in batch
+        mode:
+          $ref: "#/components/schemas/DestinationMode"
     DestinationChange:
       type: object
       properties:
@@ -3301,6 +3314,8 @@ components:
         intervalSeconds:
           type: integer
           format: int32
+        mode:
+          $ref: "#/components/schemas/DestinationMode"
         state:
           type: string
           enum: [Running, Stopped]
@@ -3348,7 +3363,10 @@ components:
         state:
           type: string
           enum: [Late, Starting, SourceBehind, Unknown, Waiting, UpToDate]
-          description: Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+          description: Late has not caught up for longer than the destination's pace and the customer's threshold for its alert, or while it streams, has a change that waited for longer than the threshold of the streaming alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+        streaming:
+          type: boolean
+          description: Whether the table catches up as its changes arrive, so that it has no next catch-up
         waiting:
           type: integer
           format: int64
@@ -3474,7 +3492,7 @@ components:
           description: The SQL to run in a Snowsight worksheet
     Destination:
       type: object
-      required: [name, id, source, sourceKind, account, database, schema, warehouse, user, role, tables, deletes, intervalSeconds, state, phase, ready, reason, message, checking, createdAt]
+      required: [name, id, source, sourceKind, account, database, schema, warehouse, user, role, tables, deletes, mode, intervalSeconds, state, phase, ready, reason, message, checking, createdAt]
       properties:
         name:
           type: string
@@ -3505,9 +3523,12 @@ components:
         deletes:
           type: string
           enum: [Mark]
+        mode:
+          $ref: "#/components/schemas/DestinationMode"
         intervalSeconds:
           type: integer
           format: int32
+          description: The destination's pace in batch, which it keeps while it streams
         state:
           type: string
           enum: [Running, Stopped]
@@ -3593,7 +3614,7 @@ components:
             $ref: "#/components/schemas/Alert"
     AlertThresholds:
       type: object
-      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, destinationBehind, destinationStopped]
+      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, destinationBehind, destinationStreamBehind, destinationStopped]
       properties:
         consumerLag:
           $ref: "#/components/schemas/SecondsThreshold"
@@ -3612,6 +3633,8 @@ components:
         sourceSchemaChange:
           $ref: "#/components/schemas/SwitchThreshold"
         destinationBehind:
+          $ref: "#/components/schemas/SecondsThreshold"
+        destinationStreamBehind:
           $ref: "#/components/schemas/SecondsThreshold"
         destinationStopped:
           $ref: "#/components/schemas/SwitchThreshold"

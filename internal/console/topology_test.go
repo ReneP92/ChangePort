@@ -443,3 +443,21 @@ func TestTheTopologyFollowsPipelines(t *testing.T) {
 		t.Errorf("the warehouse table of orders %+v", orders)
 	}
 }
+
+// The rates of a destination that keeps a slow pace while it streams are of
+// the last minutes, not of its pace.
+func TestTheWindowOfADestinationsRates(t *testing.T) {
+	for _, c := range []struct {
+		mode     string
+		interval int32
+		want     time.Duration
+	}{
+		{v1alpha1.ModeBatch, 300, 15 * time.Minute},
+		{v1alpha1.ModeBatch, 86400, 48 * time.Hour},
+		{v1alpha1.ModeStreaming, 86400, 15 * time.Minute},
+	} {
+		if got := mergeWindow(&v1alpha1.SnowflakeDestination{Spec: v1alpha1.SnowflakeDestinationSpec{Mode: c.mode, IntervalSeconds: c.interval}}); got != c.want {
+			t.Errorf("%s every %d s: %v, want %v", c.mode, c.interval, got, c.want)
+		}
+	}
+}

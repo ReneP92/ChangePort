@@ -1819,7 +1819,16 @@ export interface components {
             /** @description About how many credits an extra-small warehouse of Changeport's own uses a month at the pace, for a destination of a few tables */
             creditsPerMonth: number;
         };
+        /**
+         * @description Batch catches the tables up at the destination's pace; Streaming catches each up as its changes arrive
+         * @enum {string}
+         */
+        DestinationMode: "Batch" | "Streaming";
         DestinationOptions: {
+            streaming: {
+                /** @description About how many credits an extra-small warehouse of Changeport's own uses a month for a streaming destination whose source is busy around the clock */
+                creditsPerMonth: number;
+            };
             paces: components["schemas"]["Pace"][];
             /** Format: int32 */
             defaultIntervalSeconds: number;
@@ -1860,9 +1869,10 @@ export interface components {
             topics?: string[];
             /**
              * Format: int32
-             * @description One of the paces; every 15 minutes if none
+             * @description One of the paces; every 15 minutes if none. A streaming destination keeps it for when it is in batch
              */
             intervalSeconds?: number;
+            mode?: components["schemas"]["DestinationMode"];
         };
         DestinationChange: {
             /** @description A Postgres source's tables */
@@ -1872,6 +1882,7 @@ export interface components {
             warehouse?: string;
             /** Format: int32 */
             intervalSeconds?: number;
+            mode?: components["schemas"]["DestinationMode"];
             /** @enum {string} */
             state?: "Running" | "Stopped";
         };
@@ -1902,10 +1913,12 @@ export interface components {
         /** @description Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so */
         TableDelivery: {
             /**
-             * @description Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+             * @description Late has not caught up for longer than the destination's pace and the customer's threshold for its alert, or while it streams, has a change that waited for longer than the threshold of the streaming alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
              * @enum {string}
              */
             state: "Late" | "Starting" | "SourceBehind" | "Unknown" | "Waiting" | "UpToDate";
+            /** @description Whether the table catches up as its changes arrive, so that it has no next catch-up */
+            streaming?: boolean;
             /**
              * Format: int64
              * @description About how many messages wait in Kafka for the table, if measured lately; a deleted row is two
@@ -2024,7 +2037,11 @@ export interface components {
             tables: components["schemas"]["DestinationTableStatus"][];
             /** @enum {string} */
             deletes: "Mark";
-            /** Format: int32 */
+            mode: components["schemas"]["DestinationMode"];
+            /**
+             * Format: int32
+             * @description The destination's pace in batch, which it keeps while it streams
+             */
             intervalSeconds: number;
             /** @enum {string} */
             state: "Running" | "Stopped";
@@ -2082,6 +2099,7 @@ export interface components {
             sourceSlotFilling: components["schemas"]["PercentThreshold"];
             sourceSchemaChange: components["schemas"]["SwitchThreshold"];
             destinationBehind: components["schemas"]["SecondsThreshold"];
+            destinationStreamBehind: components["schemas"]["SecondsThreshold"];
             destinationStopped: components["schemas"]["SwitchThreshold"];
         };
         GigabytesThreshold: {

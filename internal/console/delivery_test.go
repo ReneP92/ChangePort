@@ -79,6 +79,30 @@ func TestATablesDelivery(t *testing.T) {
 			t.Errorf("with nothing counted since its source read again, a table is %s, want Unknown", got.State)
 		}
 	})
+	t.Run("streaming", func(t *testing.T) {
+		in, destination, source := base()
+		destination.Spec.Mode = v1alpha1.ModeStreaming
+		in.values[metrics.SinkCaughtUp] = []metrics.Series{series(at(4*time.Second), "destination", "warehouse", "table", "public.orders")}
+		in.values[metrics.LagSeconds] = []metrics.Series{series(8, "consumer_group", group, "topic", topic)}
+		in.values[metrics.LagCapped], in.values[metrics.SinkFailingSince] = nil, nil
+		equalDelivery(t, in.table(destination, source, orders), api.TableDelivery{
+			State: api.TableDeliveryStateWaiting, Streaming: ptr.To(true), Waiting: ptr.To(int64(240)), OldestSeconds: ptr.To(float32(8)),
+			CaughtUpAt: moment(4 * time.Second), LandingSince: moment(2 * time.Hour),
+		})
+		in.values[metrics.LagSeconds] = []metrics.Series{series(90, "consumer_group", group, "topic", topic)}
+		if got := in.table(destination, source, orders); got.State != api.TableDeliveryStateLate {
+			t.Errorf("with a change that waits for 90 seconds, a table is %s, want Late", got.State)
+		}
+		in.thresholds.DestinationStreamBehind.Seconds = 120
+		if got := in.table(destination, source, orders); got.State != api.TableDeliveryStateWaiting {
+			t.Errorf("with a threshold of 2 minutes, a table is %s, want Waiting", got.State)
+		}
+		in.thresholds.DestinationStreamBehind.Seconds = 60
+		destination.Status.Tables[0].Resync = &v1alpha1.TableResync{RequestedAt: "2026-12-25T11:00:00Z", State: v1alpha1.ResyncCopying}
+		if got := in.table(destination, source, orders); got.State != api.TableDeliveryStateWaiting {
+			t.Errorf("being resynced, a table is %s, want Waiting", got.State)
+		}
+	})
 	t.Run("nothing measured", func(t *testing.T) {
 		in, destination, source := base()
 		in.values = nil

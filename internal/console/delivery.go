@@ -81,10 +81,15 @@ func (in deliveryInputs) table(destination *v1alpha1.SnowflakeDestination, sourc
 		CaughtUpAt:   in.timeOf(destination, metrics.SinkCaughtUp, landed),
 		LandingSince: in.timeOf(destination, metrics.SinkLandingSince, landed),
 		Loading:      delivery.Loading(status, source, table),
+		Resyncing:    status.Resync != nil && status.Resync.State == v1alpha1.ResyncCopying,
+
+		Streaming:       destination.Streaming(),
+		StreamThreshold: time.Duration(in.thresholds.DestinationStreamBehind.Seconds) * time.Second,
 	}
 	if measuredAt := in.timeOf(destination, metrics.LagMeasured, read); !measuredAt.IsZero() {
 		if messages, ok := in.value(metrics.LagMessages, read); ok {
-			judged.Lag = &delivery.Lag{Messages: int64(messages), MeasuredAt: measuredAt}
+			oldest, _ := in.value(metrics.LagSeconds, read)
+			judged.Lag = &delivery.Lag{Messages: int64(messages), Oldest: time.Duration(oldest * float64(time.Second)), MeasuredAt: measuredAt}
 		}
 	}
 	if !destination.Custom() {
@@ -106,6 +111,9 @@ func (in deliveryInputs) table(destination *v1alpha1.SnowflakeDestination, sourc
 		LandingSince:  optionalTime(judged.LandingSince),
 		NextCatchUpAt: optionalTime(in.timeOf(destination, metrics.SinkNextCatchUp, map[string]string{"destination": destination.Name})),
 		FailingSince:  optionalTime(in.timeOf(destination, metrics.SinkFailingSince, landed)),
+	}
+	if judged.Streaming {
+		out.Streaming, out.NextCatchUpAt = ptr.To(true), nil
 	}
 	if judged.Source != nil {
 		out.SourceBehindSince = optionalTime(judged.Source.BehindSince)

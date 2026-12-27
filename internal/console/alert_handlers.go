@@ -184,10 +184,10 @@ func (s *Server) alertSettingsOf(ctx context.Context, caller *customerContext) (
 }
 
 // thresholdLimits are the limits of the thresholds, as the CRD has them.
-var thresholdLimits = struct{ lag, stuck, throttling, percent, sourceBehind, sourceWAL, sourceSlot, destinationBehind [2]int64 }{
+var thresholdLimits = struct{ lag, stuck, throttling, percent, sourceBehind, sourceWAL, sourceSlot, destinationBehind, destinationStreamBehind [2]int64 }{
 	lag: [2]int64{60, 86400}, stuck: [2]int64{300, 86400}, throttling: [2]int64{10, 60000}, percent: [2]int64{1, 100},
 	sourceBehind: [2]int64{60, 86400}, sourceWAL: [2]int64{1, 10000}, sourceSlot: [2]int64{10, 95},
-	destinationBehind: [2]int64{60, 86400},
+	destinationBehind: [2]int64{60, 86400}, destinationStreamBehind: [2]int64{60, 86400},
 }
 
 // thresholdsProblem says what is wrong with thresholds, if anything.
@@ -209,6 +209,7 @@ func thresholdsProblem(t api.AlertThresholds) *api.Problem {
 		check("retained WAL", t.SourceRetainedWAL.Gigabytes, thresholdLimits.sourceWAL, "GB"),
 		check("slot filling", t.SourceSlotFilling.Percent, thresholdLimits.sourceSlot, "percent"),
 		check("destination behind", t.DestinationBehind.Seconds, thresholdLimits.destinationBehind, "seconds"),
+		check("streaming destination behind", t.DestinationStreamBehind.Seconds, thresholdLimits.destinationStreamBehind, "seconds"),
 	} {
 		if p != nil {
 			return p
@@ -248,6 +249,7 @@ func (s *Server) ChangeAlertSettings(ctx context.Context, request api.ChangeAler
 	settings.Spec.SourceSlotFilling = v1alpha1.SourceSlotFillingAlert{Enabled: t.SourceSlotFilling.Enabled, Percent: t.SourceSlotFilling.Percent}
 	settings.Spec.SourceSchemaChange = v1alpha1.SourceSchemaChangeAlert{Enabled: t.SourceSchemaChange.Enabled}
 	settings.Spec.DestinationBehind = v1alpha1.DestinationBehindAlert{Enabled: t.DestinationBehind.Enabled, Seconds: t.DestinationBehind.Seconds}
+	settings.Spec.DestinationStreamBehind = v1alpha1.DestinationStreamBehindAlert{Enabled: t.DestinationStreamBehind.Enabled, Seconds: t.DestinationStreamBehind.Seconds}
 	settings.Spec.DestinationStopped = v1alpha1.DestinationStoppedAlert{Enabled: t.DestinationStopped.Enabled}
 	if err := s.alertSettings.Save(ctx, caller.id(), settings); errors.Is(err, ErrAlertSettingsChanged) {
 		return api.ChangeAlertSettings409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(alertSettingsChanged)}, nil
@@ -367,8 +369,9 @@ func toAPIThresholds(spec v1alpha1.AlertSettingsSpec) api.AlertThresholds {
 		SourceSlotFilling:  api.PercentThreshold{Enabled: spec.SourceSlotFilling.Enabled, Percent: spec.SourceSlotFilling.Percent},
 		SourceSchemaChange: api.SwitchThreshold{Enabled: spec.SourceSchemaChange.Enabled},
 
-		DestinationBehind:  api.SecondsThreshold{Enabled: spec.DestinationBehind.Enabled, Seconds: spec.DestinationBehind.Seconds},
-		DestinationStopped: api.SwitchThreshold{Enabled: spec.DestinationStopped.Enabled},
+		DestinationBehind:       api.SecondsThreshold{Enabled: spec.DestinationBehind.Enabled, Seconds: spec.DestinationBehind.Seconds},
+		DestinationStreamBehind: api.SecondsThreshold{Enabled: spec.DestinationStreamBehind.Enabled, Seconds: spec.DestinationStreamBehind.Seconds},
+		DestinationStopped:      api.SwitchThreshold{Enabled: spec.DestinationStopped.Enabled},
 	}
 }
 
