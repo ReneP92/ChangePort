@@ -34,9 +34,13 @@ destination_field() {
 # the sink runs. The test user reads the warehouse tables as the customer's
 # administrators do, through the destination's role. A source named
 # custom:<name> is a custom source, whose topics the destination delivers.
-# Usage: start_snowflake_destination <namespace> <destination> <id> <source> <schema> <interval-seconds> <schema.table,...|topic,...>
+# Usage: start_snowflake_destination <namespace> <destination> <id> <source> <schema> <interval-seconds|streaming> <schema.table,...|topic,...>
 start_snowflake_destination() {
   local namespace=$1 destination=$2 id=$3 source=$4 schema=$5 interval=$6 tables=$7
+  local mode=Batch
+  if [[ $interval == streaming ]]; then
+    mode=Streaming interval=900
+  fi
   local table delivers public_key="" address checked=""
   if [[ $source == custom:* ]]; then
     delivers="  customSource: ${source#custom:}"$'\n'"  topics:"$'\n'
@@ -61,7 +65,8 @@ spec:
   database: CHANGEPORT_TEST
   schema: $schema
   warehouse: CHANGEPORT_TEST_WH
-$delivers  intervalSeconds: $interval
+$delivers  mode: $mode
+  intervalSeconds: $interval
 DESTINATION
   for _ in $(seq 30); do
     public_key=$(destination_field "$namespace" "$destination" .status.publicKey)

@@ -42,6 +42,13 @@ type Destination struct {
 	// Requests are the tables' resync requests, by table (docs/snowflake.md,
 	// Resyncing a table).
 	Requests map[cdc.Table]string
+	// Streaming says each table catches up as its changes arrive, rather
+	// than at the destination's pace.
+	Streaming bool
+	// Attention changes when the destination's checks ran again because an
+	// admin asked, or changed the destination: what stopped its tables may
+	// be put right.
+	Attention string
 }
 
 // DestinationTable is one of a destination's tables.

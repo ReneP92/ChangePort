@@ -227,8 +227,8 @@ deleted, and a table's once the destination no longer lands it.
 | `changeport_sink_failing_since_timestamp_seconds` | When the table's catch-ups began failing on errors the sink tries again, including those of the destination's catch-up before any table's, such as Kafka not answering; absent while they do not, and once the table catches up or stops |
 | `changeport_sink_landing_since_timestamp_seconds` | When the sink began landing the table: its start, or when the destination added the table since; the alerts' stand-in for a table that has yet to catch up |
 | `changeport_sink_table_topic` | 1 for each table the destination lands, with the `topic` its changes come from, which joins the sink's series with the agent's lag |
-| `changeport_sink_interval_seconds` | How often the destination's tables catch up, its pace, by `destination` only |
-| `changeport_sink_next_catch_up_timestamp_seconds` | When the destination's tables next catch up, by `destination` only; in the past while they catch up |
+| `changeport_sink_interval_seconds` | How often the destination's tables catch up, its pace, by `destination` only; 0 while they stream |
+| `changeport_sink_next_catch_up_timestamp_seconds` | When the destination's tables next catch up, by `destination` only; in the past while they catch up, and absent while they stream |
 | `process_start_time_seconds` | When the sink's process started, from Go's process collector with the rest of `process_*` and `go_*`; a change, or a new pod's series, is a restart |
 
 The provisioner exports `changeport_destination_lands`, by `tenant` and

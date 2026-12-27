@@ -125,9 +125,10 @@ spec:
               intervalSeconds:
                 default: 900
                 description: |-
-                  IntervalSeconds is how often the tables catch up, one of the paces
-                  from a minute to a day, which decide the warehouse's credits
-                  (docs/snowflake.md, Cost).
+                  IntervalSeconds is how often the tables catch up in batch, one of the
+                  paces from a minute to a day, which decide the warehouse's credits
+                  (docs/snowflake.md, Cost). A streaming destination keeps it for when
+                  it is in batch again.
                 enum:
                 - 60
                 - 300
@@ -137,6 +138,16 @@ spec:
                 - 86400
                 format: int32
                 type: integer
+              mode:
+                default: Batch
+                description: |-
+                  Mode is Batch, to catch the tables up every IntervalSeconds, or
+                  Streaming, to catch each up as its changes arrive, which keeps the
+                  warehouse running while its source is busy (docs/snowflake.md, Cost).
+                enum:
+                - Batch
+                - Streaming
+                type: string
               schema:
                 description: |-
                   Schema is the schema the tables land in, as snowflake.ObjectName

@@ -47,7 +47,8 @@ type running struct {
 	interval    time.Duration
 	// wake wakes the engine for its resyncs' work when what they wait for
 	// changes, as signature says it, and for its next catch-up when the pace
-	// does.
+	// or the mode does; and a streaming one for its stopped tables when the
+	// destination's Attention does.
 	wake      chan struct{}
 	signature string
 }
@@ -162,9 +163,20 @@ func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDesti
 			Identifier: d.Spec.Account, User: names.User, Key: key,
 			Role: names.Role, Warehouse: d.Spec.Warehouse, Database: d.Spec.Database, Schema: d.Spec.Schema,
 		},
-		Tables:   tables,
-		Requests: s.requests(d),
+		Tables:    tables,
+		Requests:  s.requests(d),
+		Streaming: d.Streaming(),
+		Attention: attention(d),
 	}, true, nil
+}
+
+// attention is what a destination's Attention is, by its last checks: they
+// run again once it changed, and when an admin asks.
+func attention(d *v1alpha1.SnowflakeDestination) string {
+	if d.Status.Checks == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d %s", d.Status.Checks.Generation, d.Status.Checks.RequestedAt)
 }
 
 // requests are a destination's resync requests, by table, from its
@@ -292,7 +304,8 @@ func (s *Supervisor) start(ctx context.Context, d Destination, interval time.Dur
 	}
 	signature := resyncSignature(d)
 	if r, ok := s.running[d.Name]; ok {
-		changed := signature != r.signature || interval != r.interval
+		changed := signature != r.signature || interval != r.interval || d.Streaming != r.destination.Streaming ||
+			d.Streaming && d.Attention != r.destination.Attention
 		r.destination, r.interval = d, interval
 		if changed {
 			r.signature = signature

@@ -376,6 +376,17 @@ func TestDestinationSumsUpItsTables(t *testing.T) {
 		}
 	}
 
+	destination = d.get(destinationName)
+	destination.Spec.Mode = v1alpha1.ModeStreaming
+	d.update(destination)
+	d.setTables(v1alpha1.TableMerging, v1alpha1.TableMerging)
+	d.reconcile(destinationName)
+	if got, want := destinationCondition(t, d.get(destinationName), v1alpha1.ConditionReady).Message, "The changes of 2 tables merge as they arrive."; got != want {
+		t.Errorf("streaming, Ready says %q, want %q", got, want)
+	}
+	d.setTables(v1alpha1.TableStopped, v1alpha1.TableStopped)
+	d.reconcile(destinationName)
+
 	// A stopped destination says so, and keeps its tables' progress. Its
 	// checks, which would resume the warehouse, wait until it runs again.
 	destination = d.get(destinationName)
@@ -568,7 +579,7 @@ func TestDestinationsShareNoSchema(t *testing.T) {
 
 func TestPace(t *testing.T) {
 	for seconds, want := range map[int32]string{60: "every minute", 300: "every 5 minutes", 900: "every 15 minutes", 3600: "every hour", 21600: "every 6 hours", 86400: "once a day"} {
-		if got := pace(seconds); got != want {
+		if got := pace(&v1alpha1.SnowflakeDestination{Spec: v1alpha1.SnowflakeDestinationSpec{IntervalSeconds: seconds}}); got != want {
 			t.Errorf("pace(%d) = %q, want %q", seconds, got, want)
 		}
 	}

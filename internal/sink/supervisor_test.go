@@ -307,6 +307,13 @@ changeport_sink_table_topic{destination="lake",table="public.orders",topic="shop
 	if n := testutil.CollectAndCount(m.landingSince); n != 2 {
 		t.Errorf("%d tables have when the sink began landing them, want lake's lines and notes", n)
 	}
+	m.streaming("warehouse")
+	if n := testutil.CollectAndCount(m.nextCatchUp); n != 1 {
+		t.Errorf("%d destinations say when they next catch up, want only lake, as warehouse streams", n)
+	}
+	if got := testutil.ToFloat64(m.interval.WithLabelValues("warehouse")); got != 0 {
+		t.Errorf("a streaming destination's pace is %v s, want 0", got)
+	}
 	m.forget("warehouse")
 	families, err := registry.Gather()
 	if err != nil {
@@ -391,6 +398,78 @@ func TestAChangedPaceWakesTheEngine(t *testing.T) {
 	syncOnce(t, s)
 	if !e.woken(t) {
 		t.Error("the changed pace did not wake the engine")
+	}
+}
+
+func TestAChangedModeWakesTheEngine(t *testing.T) {
+	source := &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace}}
+	destination := landingDestination()
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+	if e.latest(t).Streaming {
+		t.Error("a destination without a mode streams")
+	}
+	for _, mode := range []string{v1alpha1.ModeStreaming, v1alpha1.ModeBatch} {
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+			t.Fatal(err)
+		}
+		destination.Spec.Mode = mode
+		if err := c.Update(t.Context(), destination); err != nil {
+			t.Fatal(err)
+		}
+		syncOnce(t, s)
+		if !e.woken(t) {
+			t.Errorf("the mode %s did not wake the engine", mode)
+		}
+		if got := e.latest(t).Streaming; got != (mode == v1alpha1.ModeStreaming) {
+			t.Errorf("in the mode %s, streaming is %t", mode, got)
+		}
+	}
+}
+
+// Checks that ran again, as an admin asked or changed the destination, wake
+// a streaming engine, which then tries its stopped tables at once. A batch
+// one would only resume the warehouse for it.
+func TestACheckWakesAStreamingEngine(t *testing.T) {
+	for _, mode := range []string{v1alpha1.ModeStreaming, v1alpha1.ModeBatch} {
+		t.Run(mode, func(t *testing.T) {
+			source := &v1alpha1.PostgresSource{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace}}
+			destination := landingDestination()
+			destination.Spec.Mode = mode
+			destination.Status.Checks = &v1alpha1.DestinationChecks{Generation: 1}
+			s, e, c := newSupervisor(t, destination, source, keySecret(t))
+			syncOnce(t, s)
+			before := e.latest(t).Attention
+			update := func(change func(*v1alpha1.SnowflakeDestinationStatus)) {
+				if err := c.Get(t.Context(), client.ObjectKeyFromObject(destination), destination); err != nil {
+					t.Fatal(err)
+				}
+				change(&destination.Status)
+				if err := c.Status().Update(t.Context(), destination); err != nil {
+					t.Fatal(err)
+				}
+				syncOnce(t, s)
+			}
+			update(func(status *v1alpha1.SnowflakeDestinationStatus) {
+				status.Tables[0].State, status.Tables[0].RowsMerged = v1alpha1.TableStopped, 5
+				status.Checks.CheckedAt = metav1.Now()
+			})
+			if e.woken(t) || e.latest(t).Attention != before {
+				t.Error("the sink's report, or checks no admin asked for, woke the engine")
+			}
+			update(func(status *v1alpha1.SnowflakeDestinationStatus) { status.Checks.RequestedAt = "2026-12-27T10:00:00Z" })
+			if e.latest(t).Attention == before {
+				t.Error("the checks an admin asked for ask for no attention")
+			}
+			if woken := e.woken(t); woken != (mode == v1alpha1.ModeStreaming) {
+				t.Errorf("the checks an admin asked for woke the engine: %t", woken)
+			}
+			before = e.latest(t).Attention
+			update(func(status *v1alpha1.SnowflakeDestinationStatus) { status.Checks.Generation = 2 })
+			if e.latest(t).Attention == before {
+				t.Error("the checks of a changed destination ask for no attention")
+			}
+		})
 	}
 }
 

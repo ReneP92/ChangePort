@@ -678,7 +678,7 @@ func destinationReady(destination *v1alpha1.SnowflakeDestination, missing, refus
 			fmt.Sprintf("Landing the first rows of %d of %s, while the others merge their changes.%s", starting+loading, tables(landing), notLanding))
 	}
 	return ready(v1alpha1.DestinationPhaseMerging, metav1.ConditionTrue, v1alpha1.DestinationReasonMerging,
-		fmt.Sprintf("The changes of %s merge %s.%s", tables(landing), pace(destination.Spec.IntervalSeconds), notLanding))
+		fmt.Sprintf("The changes of %s merge %s.%s", tables(landing), pace(destination), notLanding))
 }
 
 // tables is "1 table" or "3 tables".
@@ -690,8 +690,11 @@ func tables(n int) string {
 }
 
 // pace says how often a destination's tables catch up.
-func pace(seconds int32) string {
+func pace(destination *v1alpha1.SnowflakeDestination) string {
+	seconds := destination.Spec.IntervalSeconds
 	switch {
+	case destination.Streaming():
+		return "as they arrive"
 	case seconds <= 60:
 		return "every minute"
 	case seconds < 3600:

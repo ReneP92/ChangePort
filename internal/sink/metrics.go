@@ -88,7 +88,7 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 		}, labels),
 		interval: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "changeport_sink_interval_seconds",
-			Help: "How often the destination's tables catch up, its pace.",
+			Help: "How often the destination's tables catch up, its pace; 0 while they stream.",
 		}, []string{"destination"}),
 		tableTopic: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "changeport_sink_table_topic",
@@ -96,7 +96,7 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 		}, []string{"destination", "table", "topic"}),
 		nextCatchUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "changeport_sink_next_catch_up_timestamp_seconds",
-			Help: "When the destination's tables next catch up, as set after the last time; in the past while they do.",
+			Help: "When the destination's tables next catch up, as set after the last time; in the past while they do, and absent while they stream.",
 		}, []string{"destination"}),
 		tables:  map[string]map[string]bool{},
 		failing: map[[2]string]bool{},
@@ -184,6 +184,16 @@ func (m *Metrics) due(destination string, next time.Time) {
 		return
 	}
 	m.nextCatchUp.WithLabelValues(destination).Set(float64(next.Unix()))
+}
+
+// streaming records that a destination's tables catch up as their changes
+// arrive, at no pace.
+func (m *Metrics) streaming(destination string) {
+	if m == nil {
+		return
+	}
+	m.interval.WithLabelValues(destination).Set(0)
+	m.nextCatchUp.DeleteLabelValues(destination)
 }
 
 func (m *Metrics) track(destination, table string) {

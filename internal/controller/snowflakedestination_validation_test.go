@@ -51,8 +51,8 @@ func TestSnowflakeDestinationDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := destination.Spec
-	if spec.Deletes != v1alpha1.DeletesMark || spec.IntervalSeconds != 900 || spec.State != v1alpha1.StateRunning {
-		t.Errorf("defaults: deletes %q, interval %ds, state %q; want Mark, 15 minutes and Running", spec.Deletes, spec.IntervalSeconds, spec.State)
+	if spec.Deletes != v1alpha1.DeletesMark || spec.Mode != v1alpha1.ModeBatch || spec.IntervalSeconds != 900 || spec.State != v1alpha1.StateRunning {
+		t.Errorf("defaults: deletes %q, mode %q, interval %ds, state %q; want Mark, Batch, 15 minutes and Running", spec.Deletes, spec.Mode, spec.IntervalSeconds, spec.State)
 	}
 }
 
@@ -140,6 +140,7 @@ func TestSnowflakeDestinationValidation(t *testing.T) {
 		}, "spec.tables[2]: Duplicate value"},
 		{"deletes removed", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Deletes = "Remove" }, `spec.deletes: Unsupported value: "Remove"`},
 		{"a pace that is no preset", func(d *v1alpha1.SnowflakeDestination) { d.Spec.IntervalSeconds = 120 }, "spec.intervalSeconds: Unsupported value: 120"},
+		{"an unknown mode", func(d *v1alpha1.SnowflakeDestination) { d.Spec.Mode = "Fast" }, `spec.mode: Unsupported value: "Fast"`},
 		{"an unknown state", func(d *v1alpha1.SnowflakeDestination) { d.Spec.State = "Paused" }, `spec.state: Unsupported value: "Paused"`},
 		{"a skip of no topic ID", func(d *v1alpha1.SnowflakeDestination) {
 			d.Spec.Skips = []v1alpha1.MessagePlace{{Topic: "app.public.orders", TopicID: "orders", Partition: 0, Offset: 4}}
@@ -218,13 +219,18 @@ func TestSnowflakeDestinationValidation(t *testing.T) {
 		if err := c.Create(t.Context(), destination); err != nil {
 			t.Fatal(err)
 		}
-		// The tables, the warehouse, the pace and the state may change.
+		// The tables, the warehouse, the mode, the pace and the state may
+		// change.
 		destination.Spec.Tables = append(destination.Spec.Tables, v1alpha1.PostgresTable{Schema: "billing", Name: "invoices"})
 		destination.Spec.Warehouse = "LOADING"
+		destination.Spec.Mode = v1alpha1.ModeStreaming
 		destination.Spec.IntervalSeconds = 3600
 		destination.Spec.State = v1alpha1.StateStopped
 		if err := c.Update(t.Context(), destination); err != nil {
 			t.Fatalf("Update() = %v, want allowed", err)
+		}
+		if destination.Spec.Mode != v1alpha1.ModeStreaming || destination.Spec.IntervalSeconds != 3600 {
+			t.Errorf("mode %q and pace %d s, want Streaming and the pace kept", destination.Spec.Mode, destination.Spec.IntervalSeconds)
 		}
 		for name, change := range map[string]func(*v1alpha1.SnowflakeDestination){
 			"the ID cannot change":       func(d *v1alpha1.SnowflakeDestination) { d.Spec.ID = "x9y8z7" },

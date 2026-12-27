@@ -13,6 +13,14 @@ const (
 	DeletesMark = "Mark"
 )
 
+// How a destination's tables catch up (SnowflakeDestinationSpec.Mode).
+const (
+	// ModeBatch catches them up at the destination's pace.
+	ModeBatch = "Batch"
+	// ModeStreaming catches each up as its changes arrive.
+	ModeStreaming = "Streaming"
+)
+
 // The phases of a SnowflakeDestination.
 const (
 	// DestinationPhaseLoading: the first rows of some tables are landing,
@@ -224,9 +232,18 @@ type SnowflakeDestinationSpec struct {
 	// +optional
 	Deletes string `json:"deletes,omitempty"`
 
-	// IntervalSeconds is how often the tables catch up, one of the paces
-	// from a minute to a day, which decide the warehouse's credits
-	// (docs/snowflake.md, Cost).
+	// Mode is Batch, to catch the tables up every IntervalSeconds, or
+	// Streaming, to catch each up as its changes arrive, which keeps the
+	// warehouse running while its source is busy (docs/snowflake.md, Cost).
+	// +kubebuilder:validation:Enum=Batch;Streaming
+	// +kubebuilder:default=Batch
+	// +optional
+	Mode string `json:"mode,omitempty"`
+
+	// IntervalSeconds is how often the tables catch up in batch, one of the
+	// paces from a minute to a day, which decide the warehouse's credits
+	// (docs/snowflake.md, Cost). A streaming destination keeps it for when
+	// it is in batch again.
 	// +kubebuilder:validation:Enum=60;300;900;3600;21600;86400
 	// +kubebuilder:default=900
 	// +optional
@@ -478,3 +495,7 @@ func (d *SnowflakeDestination) Lands() bool {
 	return ready.Reason != DestinationReasonRefused && ready.Reason != DestinationReasonWaitingForSource &&
 		ready.Reason != DestinationReasonNotChecked && ready.Reason != DestinationReasonStopped
 }
+
+// Streaming reports whether the destination's tables catch up as their
+// changes arrive.
+func (d *SnowflakeDestination) Streaming() bool { return d.Spec.Mode == ModeStreaming }
