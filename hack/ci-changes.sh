@@ -10,7 +10,8 @@
 # has 20 a month (README.md, Snowflake), and the debezium suite, which
 # compares the Connect image with the one before: on a push, those run for
 # the changes since the commit before it that need them, as on a pull
-# request.
+# request. SNOWFLAKE_TESTS=off leaves out those using credits whatever
+# changed, as when the month's are used up (README.md, Snowflake).
 #
 # Usage: hack/ci-changes.sh [base]       the files changed since base
 #                                        (default HEAD^1: the merge commit
@@ -58,6 +59,14 @@ mark() {
     why[$job]=${why[$job]:-$file}
   done
 }
+
+case ${SNOWFLAKE_TESTS:-on} in
+on | off) ;;
+*)
+  echo "SNOWFLAKE_TESTS is on or off, not $SNOWFLAKE_TESTS" >&2
+  exit 1
+  ;;
+esac
 
 all_but_credits=false
 case ${1:-} in
@@ -185,6 +194,10 @@ done <<<"$files"
 # files need them.
 if [[ $all_but_credits == true ]]; then
   mark --all "${pushed[@]}"
+fi
+
+if [[ ${SNOWFLAKE_TESTS:-on} == off ]]; then
+  for job in "${credits[@]}"; do need[$job]=false; done
 fi
 
 run=()
