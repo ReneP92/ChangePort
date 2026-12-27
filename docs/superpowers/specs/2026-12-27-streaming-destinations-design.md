@@ -123,7 +123,8 @@ the others: 1 minute by default, and at least that.
 ## Cost
 
 - **Warehouse:** a steady trickle keeps it awake, about 730 credits a month
-  on extra small. Calculated from Snowflake's price, not measured. Each wake
+  on extra small, without Snowflake's overhead, which can cost more than the
+  warehouse itself ([measured](#what-it-measured)). Each wake
   after a quiet spell costs about two minutes: its work and the minute before
   it suspends.
 - **Storage, new with this design.** A merge rewrites every micro-partition
@@ -167,6 +168,46 @@ measured besides.
 
 If the promise of a minute cannot hold for 20 tables at the reference load,
 the design comes back for a decision.
+
+### What it measured
+
+On 27 December 2026, on an extra-small warehouse of a Standard edition
+account, with the sink's own statements, an offsets table per warehouse table,
+at most 8 tables at once and 0 days of Time Travel. The seconds run from a
+change being ready to load to its commit, so the source and Kafka come on top.
+Each round took 5 minutes, and none of its merges failed.
+
+| Tables | Gathering | Median | 99% within | Slowest | Overhead credits an hour | Credits a month, calculated |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5 s | 7.1 s | 10.6 s | 12.3 s | 0.26 | 850 |
+| 1 of ten million rows | 5 s | 8.0 s | 13.0 s | 14.4 s | 0.25 | 840 |
+| 8 | 5 s | 7.1 s | 10.7 s | 12.9 s | 1.97 | 2,100 |
+| 8 | 15 s | 14.0 s | 21.9 s | 24.4 s | 0.77 | 1,220 |
+| 8 | 30 s | 21.9 s | 36.8 s | 39.1 s | 0.37 | 930 |
+| 20 | 5 s | 13.0 s | 24.1 s | 30.1 s | 1.83 | 1,990 |
+| 50 | 5 s | 26.1 s | 49.1 s | 53.8 s | 1.84 | 2,000 |
+
+- **Side by side:** nearly every MERGE overlapped another table's, and none
+  waited for another's transaction.
+- **The minute holds** for 20 tables, and for 50 with little to spare.
+- **Rewriting:** a MERGE wrote 0.7 to 1.3 MB in the median round, 2.2 MB at
+  most, of 5 sampled a round. Gathering longer did not change that.
+- **A stream and a dynamic table work** without Time Travel: a stream gave all
+  5,905 changed rows after ten minutes unread, and all again when read in
+  between; a dynamic table with a target lag of a minute refreshed
+  incrementally each time and ended with the table's rows.
+- **The overhead passes the free 10%.** A table's round costs about 0.00037
+  credits of cloud services, however few its changes. With 8 busy tables every
+  5 seconds that is twice what the warehouse costs. The month is 730 hours of
+  the warehouse's credit and the overhead above a tenth of it, for a source
+  busy around the clock. Snowflake's metering of the warehouse was not
+  readable by the test role, so the total is calculated; the account's monitor,
+  which counts all overhead, rose by 2.04 credits in the hour, in line with it.
+- **Where the overhead goes,** with 8 tables every 5 seconds: MERGE 23%,
+  COMMIT 21%, the lock 15%, the position 13%, the load 13%, the batch table
+  10%, the rest 5%. The lock, the load and the batch table may be avoidable.
+- **The cleanup needs plain statements:** any `EXECUTE IMMEDIATE` block runs
+  on a warehouse, and fails when a resource monitor keeps it off.
 
 ## Proof
 
