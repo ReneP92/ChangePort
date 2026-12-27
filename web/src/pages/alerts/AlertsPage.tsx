@@ -245,6 +245,24 @@ const thresholds: Threshold[] = [
     },
   },
   {
+    key: "destinationStreamBehind",
+    group: "destinations",
+    title: "A streaming table is behind",
+    description:
+      "When a table of a streaming destination, or the source it follows, is behind for longer than",
+    value: {
+      unit: "minutes",
+      min: 1,
+      max: 1440,
+      get: (t) => t.destinationStreamBehind.seconds / 60,
+      set: (t, value) => ({
+        ...t,
+        destinationStreamBehind: { ...t.destinationStreamBehind, seconds: value * 60 },
+      }),
+      format: (t) => formatDuration(t.destinationStreamBehind.seconds),
+    },
+  },
+  {
     key: "destinationStopped",
     group: "destinations",
     title: "A destination's table stopped",

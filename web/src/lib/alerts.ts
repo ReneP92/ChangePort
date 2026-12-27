@@ -8,6 +8,7 @@ const shortNames: Record<string, string> = {
   TopicRequestErrors: "Failing requests",
   ClientRecordErrors: "Failing records",
   SnowflakeTableBehind: "Behind",
+  SnowflakeStreamBehind: "Behind",
   SnowflakeTableStopped: "Stopped",
 };
 

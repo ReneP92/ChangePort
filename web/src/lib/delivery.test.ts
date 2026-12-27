@@ -29,6 +29,33 @@ describe("deliveryText", () => {
       { text: "About 240 changes waiting, oldest over 23 hours", tone: "ok" },
     ],
     [
+      "changes land as they arrive",
+      { state: "Waiting", streaming: true, waiting: 240, oldestSeconds: 8 },
+      { text: "About 240 changes landing, oldest 8 seconds", tone: "ok" },
+    ],
+    [
+      "one change lands as it arrives",
+      { state: "Waiting", streaming: true, waiting: 1, oldestSeconds: 2 },
+      { text: "1 change landing, oldest 2 seconds", tone: "ok" },
+    ],
+    [
+      "late while streaming",
+      {
+        state: "Late",
+        streaming: true,
+        waiting: 1900,
+        oldestSeconds: 180,
+        caughtUpAt: at(-3),
+        failingSince: at(-2),
+      },
+      {
+        text: "Late: about 1,900 changes waiting",
+        detail:
+          "Last caught up 3 minutes ago. Catch-ups have failed for 2 minutes; the next one tries again",
+        tone: "behind",
+      },
+    ],
+    [
       "late",
       { state: "Late", waiting: 1900, oldestSeconds: 3000, caughtUpAt: at(-52) },
       {
@@ -113,6 +140,8 @@ test("shortDeliveryText fits a column of the destinations", () => {
   expect(short({ state: "Waiting" })).toBe("Some waiting");
   expect(short({ state: "Waiting", waiting: 1 })).toBe("1 waiting");
   expect(short({ state: "Waiting", waiting: 1900 })).toBe("About 1,900 waiting");
+  expect(short({ state: "Waiting", streaming: true, waiting: 240 })).toBe("About 240 landing");
+  expect(short({ state: "Waiting", streaming: true, waiting: 1 })).toBe("1 landing");
   expect(short({ state: "Starting" })).toBe("Not caught up yet");
   expect(short({ state: "UpToDate", waiting: 0 })).toBe("Up to date");
 });

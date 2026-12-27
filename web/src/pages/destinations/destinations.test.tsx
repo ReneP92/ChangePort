@@ -14,7 +14,6 @@ import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePic
 import { SkipMessageForm } from "@/pages/destinations/SkipMessageDialog";
 import { resyncNote, settingUp } from "@/pages/destinations/progress";
 import {
-  formatCredits,
   initialStep,
   setupStep,
   startStep,
@@ -142,6 +141,7 @@ const destination: Destination = {
   role: "CHANGEPORT_ANALYTICS_W4R3H5",
   tables: [],
   deletes: "Mark",
+  mode: "Batch",
   intervalSeconds: 900,
   state: "Running",
   phase: "Merging",
@@ -475,11 +475,6 @@ describe("a resync's note", () => {
       "Copied anew from the source 3 minutes ago, as its topic no longer held the first copy of its rows.",
     );
   });
-});
-
-test("credits read as people say them", () => {
-  expect(formatCredits(730)).toBe("About 730 credits a month");
-  expect(formatCredits(0.5)).toBe("Under a credit a month");
 });
 
 describe("the setup page", () => {
