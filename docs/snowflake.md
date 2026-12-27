@@ -1086,7 +1086,9 @@ Against the Snowflake test account (CHA-90), with the tests in
   (`hack/ci-changes.sh`), on pull requests and pushes to main alike, and in
   CI's weekly run of every job, as it uses the test account's capped
   credits; without the test account, as in pull requests from forks, it
-  skips with a notice.
+  skips with a notice, and while the variable `SNOWFLAKE_TESTS` is off, as
+  when the month's credits are used up (README.md, Snowflake), it does not
+  run.
 
 What the destinations suite takes, measured on kind in December 2026:
 

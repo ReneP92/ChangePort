@@ -31,7 +31,8 @@ jobs:
   # started by hand run every job, so main is always checked in full, but
   # pushes run the jobs that use the Snowflake test account's credits only
   # for the changes that need them, as its credits are capped; the weekly
-  # run runs them all. A job
+  # run runs them all. With the variable SNOWFLAKE_TESTS set to off, no run
+  # uses them (README.md, Snowflake). A job
   # a pull request does not need shows as skipped, which counts as passed.
   # GitHub names each run of a matrix job after its matrix values, as in
   # "End to end on kind (core)"; a name that included them itself would show
@@ -62,7 +63,11 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          SNOWFLAKE_TESTS: ${{ vars.SNOWFLAKE_TESTS }}
         run: |
+          if [[ $SNOWFLAKE_TESTS == off ]]; then
+            echo "::warning title=Snowflake tests are off::The variable SNOWFLAKE_TESTS is off, so nothing in this run is tested against Snowflake (README.md, Snowflake)."
+          fi
           if [[ $EVENT == pull_request ]]; then
             hack/ci-changes.sh >>"$GITHUB_OUTPUT"
           elif [[ $EVENT == push ]]; then
@@ -389,13 +394,16 @@ jobs:
           SNOWFLAKE_TEST_USER: ${{ vars.SNOWFLAKE_TEST_USER }}
           SNOWFLAKE_TEST_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_TEST_PRIVATE_KEY }}
           DESTINATIONS: ${{ needs.changes.outputs.console_destinations }}
+          SNOWFLAKE_TESTS: ${{ vars.SNOWFLAKE_TESTS }}
         run: |
           if [ -z "$CLERK_SECRET_KEY" ] || [ -z "$CLERK_PUBLISHABLE_KEY" ] || [ -z "$CHANGEPORT_STAFF_ORG_ID" ]; then
             echo "::notice title=Console end to end skipped::The Clerk test instance is not available to this run, so the signed-in console tests did not run."
             echo "available=false" >> "$GITHUB_OUTPUT"
           else
             echo "available=true" >> "$GITHUB_OUTPUT"
-            if [ "$DESTINATIONS" != true ]; then
+            if [ "$SNOWFLAKE_TESTS" = off ]; then
+              echo "::notice title=Snowflake destinations skipped::The variable SNOWFLAKE_TESTS is off, so the console's destination tests skip (README.md, Snowflake)."
+            elif [ "$DESTINATIONS" != true ]; then
               echo "::notice title=Snowflake destinations skipped::This change cannot change what the console's destination tests check, which use the Snowflake test account's credits, so they skip (hack/ci-changes.sh)."
             elif [ -z "$SNOWFLAKE_ACCOUNT" ] || [ -z "$SNOWFLAKE_TEST_USER" ] || [ -z "$SNOWFLAKE_TEST_PRIVATE_KEY" ]; then
               echo "::notice title=Snowflake destinations skipped::The Snowflake test account is not available to this run, so the console's destination tests skip."

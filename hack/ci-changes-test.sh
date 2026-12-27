@@ -193,5 +193,30 @@ got=$(pushed site/index.html 0000000000000000000000000000000000000000)
   failed=1
 }
 
+# SNOWFLAKE_TESTS=off leaves out what uses credits, whatever changed, and
+# nothing else.
+without_credits=$(tr ' ' '\n' <<<"$every" | grep -vxE 'snowflake|e2e_destinations|console_destinations' | xargs)
+off=$(SNOWFLAKE_TESTS=off "$changes" --all 2>/dev/null)
+got=$(awk -F= '$2 == "true" { print $1 }' <<<"$off" | sort | xargs)
+[[ $got == "$without_credits" ]] || {
+  printf -- '--all with SNOWFLAKE_TESTS=off runs [%s], not [%s]\n' "$got" "$without_credits" >&2
+  failed=1
+}
+[[ $off != *'"destinations"'* ]] || {
+  echo "--all with SNOWFLAKE_TESTS=off runs the destinations suite" >&2
+  failed=1
+}
+base=$(git -C "$scratch" rev-parse HEAD)
+got=$(SNOWFLAKE_TESTS=off pushed internal/sink/engine.go "$base")
+want=$(tr ' ' '\n' <<<"$without_credits" | grep -vx e2e_debezium | xargs)
+[[ $got == "$want" ]] || {
+  printf -- '--all after a push of internal/sink/engine.go with SNOWFLAKE_TESTS=off runs [%s], not [%s]\n' "$got" "$want" >&2
+  failed=1
+}
+if SNOWFLAKE_TESTS=false "$changes" --all >/dev/null 2>&1; then
+  echo "SNOWFLAKE_TESTS=false is taken for on or off" >&2
+  failed=1
+fi
+
 [[ $failed == 0 ]] && echo "hack/ci-changes.sh marks the jobs each kind of change needs"
 exit "$failed"

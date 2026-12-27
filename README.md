@@ -602,6 +602,15 @@ check can tell, as they go by the date: when you upgrade, run `ALTER
 RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 20;` as ACCOUNTADMIN
 too. From 27 December, the tests refuse to run with more.
 
+The cap counts from the 28th of each month, 00:00 UTC, when the monitor
+began. Once it is reached the warehouse no longer starts, and the tests that
+use it fail until the next 28th. Until then, `gh variable set SNOWFLAKE_TESTS
+--body off` has CI leave them out (`hack/ci-changes.sh`), with a warning on
+each run, so that nothing is tested against Snowflake; `gh variable delete
+SNOWFLAKE_TESTS` brings them back. A run reads the variable when its first
+job runs, so re-run all of a run's jobs after changing it, not only the
+failed ones.
+
 ### Local addresses
 
 | Address | What it is | Runs with | Changes when |
