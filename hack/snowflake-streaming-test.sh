@@ -13,8 +13,9 @@
 # With BACKLOG=1, the destination first catches up with 2 million rows of 4
 # more tables, while the sink's memory stays below its limit. With ALERTS=1,
 # the alert SnowflakeStreamBehind fires within 3 minutes of a change that
-# does not land, once as the sink is gone and once as the source cannot read
-# its database, and not for a sink that restarts or a source paused.
+# does not land, as the sink is gone, as the source cannot read its database
+# and as Kafka Connect is gone, and not for a sink that restarts or a source
+# paused.
 # Without the test account in the environment or .env, it skips.
 # Usage: [BACKLOG=1] [ALERTS=1] [MINUTES=n] hack/snowflake-streaming-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
@@ -328,6 +329,28 @@ if [[ -n ${ALERTS:-} ]]; then
   change "while the source cannot read"
   expect_fires "$changed"
   pg -c "ALTER ROLE \"$role\" REPLICATION" >/dev/null
+  wait_equal 5 "${steady[1]}"
+  expect_quiet_again
+
+  log "Kafka Connect is gone"
+  while true; do
+    kubectl -n "$namespace" delete pods -l strimzi.io/kind=KafkaConnect --force --grace-period=0 >/dev/null 2>&1 || true
+    sleep 2
+  done &
+  holder=$!
+  sleep 5
+  changed=$(date +%s)
+  change "while Kafka Connect is gone"
+  expect_fires "$changed"
+  # Longer than Strimzi takes to notice that no connector runs.
+  sleep 300
+  [[ -n $(firing max_over_time 60) ]] ||
+    die "SnowflakeStreamBehind stopped firing while Kafka Connect is gone, the source $(kubectl -n "$namespace" get postgressource "$source_name" -o jsonpath='{.status.phase}: {.status.conditions[?(@.type=="Ready")].message}')"
+  log "It still fires 5 minutes later"
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  holder=""
+  wait_source_streaming "$namespace" "$source_name"
   wait_equal 5 "${steady[1]}"
   expect_quiet_again
   kill "$METRICS_FORWARD" 2>/dev/null || true
