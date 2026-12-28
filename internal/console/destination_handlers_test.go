@@ -573,7 +573,7 @@ func TestAdminsDeleteDestinationsAndGetTheCleanupSQL(t *testing.T) {
 		t.Fatalf("deleting = %d %s", status, body)
 	}
 	cleanup := decode[api.DestinationDeleted](t, body).Cleanup
-	for _, want := range []string{`DROP USER IF EXISTS "CHANGEPORT_WAREHOUSE_W4R3H5";`, `DROP TABLE IF EXISTS "ACME_ANALYTICS"."APP"."_CHANGEPORT_OFFSETS_WAREHOUSE_W4R3H5";`} {
+	for _, want := range []string{`DROP USER IF EXISTS "CHANGEPORT_WAREHOUSE_W4R3H5";`, `DROP TABLE IF EXISTS "ACME_ANALYTICS"."APP"."_CHANGEPORT_OFFSETS_WAREHOUSE_W4R3H5_` + snowflake.TableKey("ORDERS") + `";`} {
 		if !strings.Contains(cleanup.Sql, want) {
 			t.Errorf("the cleanup SQL has no %s:\n%s", want, cleanup.Sql)
 		}

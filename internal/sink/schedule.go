@@ -12,8 +12,10 @@ const (
 	// streamingAtOnce is how many of a destination's tables run at once.
 	streamingAtOnce = 8
 	// gatherFor is how long after a table's start its next one waits, in
-	// which its changes gather into one merge.
-	gatherFor = 5 * time.Second
+	// which its changes gather into one merge. Each start costs Snowflake's
+	// cloud services as much whatever it lands, so that 8 tables starting
+	// every 5 seconds cost twice their warehouse.
+	gatherFor = 15 * time.Second
 	// retryFirst is how long a table waits after its first failure for a
 	// passing reason, and retryAtMost after its later ones, each waiting
 	// twice as long as the one before.

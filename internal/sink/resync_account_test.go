@@ -41,10 +41,13 @@ func withRequest(d Destination, request string, scan Scan) Destination {
 	return d
 }
 
-// copies counts the copies in the destination's schema.
+// testCopyPrefix starts the names of the copies of the warehouse table NOTES.
+var testCopyPrefix = copyPrefixOf(snowflake.TableKey("NOTES"))
+
+// copies counts the copies of the warehouse table.
 func copies(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	return query(t, db, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND STARTSWITH(TABLE_NAME, ?)", copyPrefix)
+	return query(t, db, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND STARTSWITH(TABLE_NAME, ?)", testCopyPrefix)
 }
 
 func TestAResyncReplacesTheTableWithTheSourcesRows(t *testing.T) {
@@ -255,10 +258,10 @@ func TestATableWhoseTopicLostItsFirstCopyStartsInPlace(t *testing.T) {
 func TestATakenOverTableWhoseTopicLostItsFirstCopyResyncs(t *testing.T) {
 	t.Parallel()
 	db, account := testAccount(t)
-	session := openSession(t, db)
+	session := openSession(t, db, "NOTES")
 	table := textTable(t)
 	mergeRows(t, session, "NOTES", table, fold(t, table, []Change{textChange(0, 9, OpCreate, "gone")}), 1)
-	exec(t, db, "DELETE FROM "+snowflake.Identifier(testNames.Offsets)+" WHERE TABLE_NAME = 'NOTES'")
+	exec(t, db, "DELETE FROM "+offsetsOf("NOTES")+" WHERE TABLE_NAME = 'NOTES'")
 	s := newSource(t)
 	s.poll(insert(1, "a"))
 	s.poll(insert(2, "b"))
@@ -288,13 +291,13 @@ func TestATakenOverTableWhoseTopicLostItsFirstCopyResyncs(t *testing.T) {
 func TestAReplacedTableTakesItsCopysColumns(t *testing.T) {
 	t.Parallel()
 	db, _ := testAccount(t)
-	session := openSession(t, db)
+	session := openSession(t, db, "NOTES")
 	metadata := ", _CHANGEPORT_DELETED BOOLEAN NOT NULL, _CHANGEPORT_OFFSET NUMBER(38,0) NOT NULL, _CHANGEPORT_CHANGED_AT TIMESTAMP_TZ(6), _CHANGEPORT_SYNCED_AT TIMESTAMP_TZ(6) NOT NULL"
 	exec(t, db, "CREATE TABLE NOTES (ID NUMBER(38,0) NOT NULL, AMOUNT NUMBER(10,2), SIZE NUMBER(5,0), BACK TEXT COMMENT "+quoteLiteral(droppedComment)+
 		", MINE TEXT COMMENT 'the customer''s'"+metadata+", PRIMARY KEY (ID))")
-	exec(t, db, "CREATE TABLE "+copyPrefix+"TEST0001 (ID NUMBER(38,0) NOT NULL, K NUMBER(38,0) NOT NULL, AMOUNT TEXT, SIZE NUMBER(10,0), BACK TEXT"+metadata+
+	exec(t, db, "CREATE TABLE "+testCopyPrefix+"TEST0001 (ID NUMBER(38,0) NOT NULL, K NUMBER(38,0) NOT NULL, AMOUNT TEXT, SIZE NUMBER(10,0), BACK TEXT"+metadata+
 		", "+columnUnseen+" ARRAY, PRIMARY KEY (ID, K))")
-	copied, found, err := session.shape(t.Context(), copyPrefix+"TEST0001")
+	copied, found, err := session.shape(t.Context(), testCopyPrefix+"TEST0001")
 	if err != nil || !found {
 		t.Fatal(found, err)
 	}
@@ -453,7 +456,7 @@ func TestNoResyncRunsTwiceOrAcrossMissedChanges(t *testing.T) {
 	if r.resync.State != v1alpha1.ResyncDone {
 		t.Fatalf("resync %+v", r.resync)
 	}
-	session := openSession(t, db)
+	session := openSession(t, db, "NOTES")
 	if err := session.startAttempt(t.Context(), "NOTES", request, newAttempt(), notesTopic, topicState{exists: true, id: "topic", partitions: []partitionState{{end: 9}}}, []int64{9}); err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ import (
 // positionOf is a warehouse table's position, as Snowflake has it.
 func positionOf(t *testing.T, db *sql.DB, warehouseTable string) Position {
 	t.Helper()
-	position, _, err := openSession(t, db).Position(t.Context(), warehouseTable)
+	position, _, err := openSession(t, db, warehouseTable).Position(t.Context(), warehouseTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func committedAll(t *testing.T, s *source) []int64 {
 // partition, with where each started.
 func offsetsRows(t *testing.T, db *sql.DB, name string) string {
 	t.Helper()
-	return query(t, db, "SELECT PARTITION, NEXT_OFFSET, RESYNC_FROM FROM "+snowflake.Identifier(testNames.Offsets)+" WHERE TABLE_NAME = ? ORDER BY PARTITION", name)
+	return query(t, db, "SELECT PARTITION, NEXT_OFFSET, RESYNC_FROM FROM "+offsetsOf("NOTES")+" WHERE TABLE_NAME = ? ORDER BY PARTITION", name)
 }
 
 // movedAt is the status of a table stopped by the change at at, of a key
@@ -459,7 +459,7 @@ func TestAResyncOfSeveralPartitionsReplacesTheTable(t *testing.T) {
 	if r.resync == nil || r.resync.State != v1alpha1.ResyncCopying {
 		t.Fatalf("resync %+v, want copying", r.resync)
 	}
-	copyTable := copyPrefix + r.resync.Attempt
+	copyTable := testCopyPrefix + r.resync.Attempt
 	key := "notes/" + r.resync.Attempt
 	from := ends(t, s)
 	if got, want := offsetsRows(t, db, copyTable), joinRows(from, from); got != want {
@@ -527,7 +527,7 @@ func TestAResyncWaitsForEveryPartitionsOffsets(t *testing.T) {
 	const request = "2026-12-02T10:00:00Z"
 	r := &reports{}
 	catchUp(t, newEngine(s, r), db, withRequest(d, request, Scan{}))
-	if got := query(t, db, "SELECT COUNT(*) FROM "+snowflake.Identifier(testNames.Offsets)+" WHERE RESYNC_OF = 'NOTES'"); got != "0" || r.resync != nil {
+	if got := query(t, db, "SELECT COUNT(*) FROM "+offsetsOf("NOTES")+" WHERE RESYNC_OF = 'NOTES'"); got != "0" || r.resync != nil {
 		t.Errorf("the resync %+v started, with %s rows, while partition 1's offsets were not listed", r.resync, got)
 	}
 	failing.Store(false)
@@ -535,7 +535,7 @@ func TestAResyncWaitsForEveryPartitionsOffsets(t *testing.T) {
 	if r.resync == nil || r.resync.State != v1alpha1.ResyncCopying {
 		t.Fatalf("resync %+v, want copying once the offsets list", r.resync)
 	}
-	if got, want := offsetsRows(t, db, copyPrefix+r.resync.Attempt), joinRows(listed, listed); got != want {
+	if got, want := offsetsRows(t, db, testCopyPrefix+r.resync.Attempt), joinRows(listed, listed); got != want {
 		t.Errorf("the copy's rows\n%s\nwant one per partition from its end\n%s", got, want)
 	}
 }
@@ -564,7 +564,7 @@ func TestACopyMergedInOnePartitionThenDroppedFails(t *testing.T) {
 	key := "notes/" + r.resync.Attempt
 	s.poll(read(3, "c"))
 	catchUp(t, newEngine(s, r), db, withRequest(d, request, Scan{State: v1alpha1.SnapshotRunning, Resyncs: []string{key}}))
-	exec(t, db, "DROP TABLE "+copyPrefix+r.resync.Attempt)
+	exec(t, db, "DROP TABLE "+testCopyPrefix+r.resync.Attempt)
 	catchUp(t, newEngine(s, r), db, withRequest(d, request, Scan{State: v1alpha1.SnapshotDone, Resyncs: []string{key}}))
 	if r.resync.State != v1alpha1.ResyncFailed || !strings.Contains(r.resync.Message, "is gone, though rows merged into it") {
 		t.Errorf("resync %+v, want failed", r.resync)
@@ -716,7 +716,7 @@ func TestATableBehindOnePartitionStops(t *testing.T) {
 func TestAReplaceRefusesACopyBehindInAnyPartition(t *testing.T) {
 	t.Parallel()
 	db, _ := testAccount(t)
-	session := openSession(t, db)
+	session := openSession(t, db, "NOTES")
 	kafka := topicState{exists: true, id: "topic-1", partitions: []partitionState{{end: 10}, {end: 20}, {end: 30}}}
 	live := func(next ...int64) {
 		t.Helper()
@@ -747,11 +747,11 @@ func TestAReplaceRefusesACopyBehindInAnyPartition(t *testing.T) {
 
 	live(5, 21, 25)
 	replace("the table is ahead in partition 1", false)
-	exec(t, db, "DELETE FROM "+snowflake.Identifier(testNames.Offsets)+" WHERE TABLE_NAME = 'NOTES' AND PARTITION = 1")
+	exec(t, db, "DELETE FROM "+offsetsOf("NOTES")+" WHERE TABLE_NAME = 'NOTES' AND PARTITION = 1")
 	live(5, 15, 25)
-	exec(t, db, "DELETE FROM "+snowflake.Identifier(testNames.Offsets)+" WHERE TABLE_NAME = '"+attempt.Table+"' AND PARTITION = 2")
+	exec(t, db, "DELETE FROM "+offsetsOf("NOTES")+" WHERE TABLE_NAME = '"+attempt.Table+"' AND PARTITION = 2")
 	replace("the copy lacks partition 2", false)
-	exec(t, db, "INSERT INTO "+snowflake.Identifier(testNames.Offsets)+" (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, REQUEST, RESYNC_OF, RESYNC_FROM) VALUES ('"+attempt.Table+"', '"+notesTopic+"', 'topic-1', 2, 30, 'request', 'NOTES', 30)")
+	exec(t, db, "INSERT INTO "+offsetsOf("NOTES")+" (TABLE_NAME, TOPIC, TOPIC_ID, PARTITION, NEXT_OFFSET, REQUEST, RESYNC_OF, RESYNC_FROM) VALUES ('"+attempt.Table+"', '"+notesTopic+"', 'topic-1', 2, 30, 'request', 'NOTES', 30)")
 	replace("the copy is ahead in every partition", true)
 	if got, want := offsetsRows(t, db, "NOTES"), "0 10 -1\n1 20 -1\n2 30 -1"; got != want {
 		t.Errorf("the table's rows\n%s\nwant the copy's\n%s", got, want)

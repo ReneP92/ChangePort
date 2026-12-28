@@ -111,8 +111,12 @@ func (p Position) movedTo(next []int64) Position {
 // own, and go with it.
 type Session struct {
 	conn *sql.Conn
-	// offsets is the offsets table's quoted name, offsetsName its own.
-	offsets, offsetsName string
+	// table is the warehouse table the session works on, since take, and
+	// destination the name of its destination; offsets is the quoted name
+	// of the table's offsets table, copyPrefix starts the names of its
+	// resyncs' copies, and retentionDays is its Time Travel.
+	table, destination, offsets, copyPrefix string
+	retentionDays                           int
 	// arrayThreshold is how many values a batch binds as arrays at most;
 	// a larger batch is put on the stage as a file.
 	arrayThreshold int
@@ -120,13 +124,21 @@ type Session struct {
 
 // OpenSession opens a session as the destination's user, whose database and
 // schema are the account's.
-func OpenSession(ctx context.Context, db *sql.DB, names snowflake.Names) (*Session, error) {
+func OpenSession(ctx context.Context, db *sql.DB) (*Session, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{conn: conn, offsets: snowflake.Identifier(names.Offsets), offsetsName: names.Offsets, arrayThreshold: defaultArrayThreshold}
-	return s, nil
+	return &Session{conn: conn, arrayThreshold: defaultArrayThreshold}, nil
+}
+
+// take has the session work on one of a destination's warehouse tables:
+// every statement after uses the table's offsets table, and the tables it
+// makes for it keep retentionDays of Time Travel.
+func (s *Session) take(names snowflake.Names, warehouseTable string, retentionDays int) {
+	s.table, s.destination, s.retentionDays = warehouseTable, names.Destination, retentionDays
+	s.offsets = snowflake.Identifier(names.OffsetsTable(warehouseTable))
+	s.copyPrefix = copyPrefixOf(snowflake.TableKey(warehouseTable))
 }
 
 // Close ends the session.
@@ -180,45 +192,67 @@ func (s *Session) AbortOthers(ctx context.Context) error {
 	return nil
 }
 
-// CreateOffsets creates the destination's offsets table, if there is none,
-// with its lock row.
-func (s *Session) CreateOffsets(ctx context.Context) error {
-	if _, err := s.conn.ExecContext(ctx, snowflake.CreateOffsetsSQL(s.offsets)); err != nil {
-		return err
-	}
-	// The checks made the tables of earlier destinations without the
-	// columns added since. Snowflake refuses ADD COLUMN IF NOT EXISTS of a
-	// column the table has, so the sink looks first; two sinks adding one
-	// at once, the second fails, and its catch-up is tried again.
-	rows, err := s.conn.QueryContext(ctx, `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-  WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ?`, s.offsetsName)
-	if err != nil {
-		return err
-	}
-	has := map[string]bool{}
-	for rows.Next() {
-		var column string
-		if err := rows.Scan(&column); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		has[column] = true
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	for _, c := range snowflake.OffsetsColumns {
-		if has[c.Name] {
-			continue
-		}
-		if _, err := s.conn.ExecContext(ctx, "ALTER TABLE "+s.offsets+" ADD COLUMN "+c.Name+" "+c.Definition); err != nil {
-			return fmt.Errorf("add the column %s to the offsets table: %w", c.Name, err)
-		}
+// prepare makes the session's table ready to be caught up: it creates the
+// table's offsets table, if there is none, with its lock row, sets its Time
+// Travel, and returns the columns the sink added to it after creating it.
+func (s *Session) prepare(ctx context.Context) (added []string, err error) {
+	if _, err := s.conn.ExecContext(ctx, s.offsetsTableSQL()); err != nil {
+		return nil, fmt.Errorf("create the offsets table of %s: %w", s.table, err)
 	}
 	// Two sinks starting at once may both add it, which does no harm: the
 	// lock updates every lock row.
-	_, err = s.conn.ExecContext(ctx, lockRowSQL(s.offsets))
-	return err
+	if _, err := s.conn.ExecContext(ctx, lockRowSQL(s.offsets)); err != nil {
+		return nil, fmt.Errorf("add the lock of %s: %w", s.table, err)
+	}
+	var days int
+	err = s.conn.QueryRowContext(ctx, "SELECT RETENTION_TIME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ?", s.table).Scan(&days)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Time Travel of %s: %w", s.table, err)
+	}
+	if changesRetention(days, s.retentionDays) {
+		if _, err := s.conn.ExecContext(ctx, "ALTER TABLE "+snowflake.Identifier(s.table)+" SET"+retentionSQL(s.retentionDays)); err != nil {
+			return nil, fmt.Errorf("set the Time Travel of %s: %w", s.table, err)
+		}
+	}
+	return s.addedColumns(ctx)
+}
+
+// changesRetention reports whether a table of has days of Time Travel gets
+// want: none while it streams, and in batch some, but never fewer than the
+// table has, as lowering them would delete history the customer keeps.
+func changesRetention(has, want int) bool { return (has == 0) != (want == 0) }
+
+// retentionSQL is the Time Travel of a table Changeport makes or changes. A
+// table made LIKE another does not take the other's.
+func retentionSQL(days int) string { return " DATA_RETENTION_TIME_IN_DAYS = " + strconv.Itoa(days) }
+
+// offsetsTableSQL creates the offsets table of the session's table: the next
+// offset of each of its topic's partitions, by the topic's ID, so that a
+// topic made again under the same name is told from the old one. A resync's
+// copy has rows too (docs/snowflake.md, Resyncing a table), and the sink
+// adds one without a table, its lock:
+//   - TRUNCATED_AT, the offset of the table's latest truncate, before which
+//     no change lands;
+//   - REQUEST, of a table's row the resync it last had, or ResyncStart, and
+//     of a copy's row the request its attempt serves;
+//   - RESYNC_OF, of a copy's row the warehouse table it replaces;
+//   - RESYNC_FROM, the offset a resync started from, -1 once a table's
+//     start in place is done;
+//   - RESYNC_MERGED, whether a copy merged into its table;
+//   - RESYNC_FAILED, why a resync failed;
+//   - RESYNCED_AT, when a table's last resync was done.
+//
+// Every merge rewrites it, so it keeps no history, which would be billed.
+func (s *Session) offsetsTableSQL() string {
+	return "CREATE TRANSIENT TABLE IF NOT EXISTS " + s.offsets + ` (
+  TABLE_NAME TEXT NOT NULL, TOPIC TEXT NOT NULL, TOPIC_ID TEXT NOT NULL, PARTITION NUMBER(10,0) NOT NULL, NEXT_OFFSET NUMBER(38,0) NOT NULL,
+  TRUNCATED_AT NUMBER(38,0) NOT NULL DEFAULT -1, REQUEST TEXT NOT NULL DEFAULT '', RESYNC_OF TEXT NOT NULL DEFAULT '',
+  RESYNC_FROM NUMBER(38,0) NOT NULL DEFAULT -1, RESYNC_MERGED BOOLEAN NOT NULL DEFAULT FALSE, RESYNC_FAILED TEXT NOT NULL DEFAULT '',
+  RESYNCED_AT TIMESTAMP_TZ(6), PRIMARY KEY (TABLE_NAME, PARTITION))` + retentionSQL(0) +
+		" COMMENT = " + quoteLiteral("How far Changeport's destination "+s.destination+" has got in the warehouse table "+s.table+", which it goes on from: do not change or drop it.")
 }
 
 // lockRowSQL adds the offsets table's lock row, if it has none.
@@ -227,8 +261,8 @@ func lockRowSQL(offsets string) string {
   SELECT '', '', '', -1, 0 WHERE NOT EXISTS (SELECT 1 FROM ` + offsets + " WHERE TABLE_NAME = '')"
 }
 
-// lockSQL updates the offsets table's lock row, which every transaction of
-// the destination's does first. Snowflake enforces no primary key, and a
+// lockSQL updates the offsets table's lock row, which every transaction on
+// its warehouse table does first. Snowflake enforces no primary key, and a
 // MERGE reads its table as the statement began, though it may then wait
 // for another's lock: two sinks merging one batch at once would both insert
 // its rows. An UPDATE of a row locks the whole table until the transaction
@@ -271,7 +305,9 @@ func (s *Session) Position(ctx context.Context, warehouseTable string) (Position
 
 // CreateTable creates a warehouse table for a table's columns, with the
 // columns Changeport adds, if there is none, and a resync's copy with the
-// column of those its rows never had a value in. Every column is nullable
+// column of those its rows never had a value in. It is transient: Fail-safe
+// would bill a week of what each merge replaced, and a resync makes the
+// table anew from its source. Every column is nullable
 // but the key's, whatever Postgres's constraints, as a deleted row keeps
 // only its key's values when it was never seen.
 func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table *Table, copy bool) error {
@@ -293,7 +329,11 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 		columns = append(columns, columnUnseen+" ARRAY")
 	}
 	columns = append(columns, "PRIMARY KEY ("+strings.Join(key, ", ")+")")
-	_, err := s.conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+snowflake.Identifier(warehouseTable)+" (\n  "+strings.Join(columns, ",\n  ")+")")
+	days := s.retentionDays
+	if copy {
+		days = 0
+	}
+	_, err := s.conn.ExecContext(ctx, "CREATE TRANSIENT TABLE IF NOT EXISTS "+snowflake.Identifier(warehouseTable)+" (\n  "+strings.Join(columns, ",\n  ")+")"+retentionSQL(days))
 	return err
 }
 
@@ -309,7 +349,7 @@ func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
 		columns = append(columns, batchColumn(i)+" TEXT")
 	}
 	columns = append(columns, "_NULLS TEXT", "_UNCHANGED TEXT", "_OFFSET TEXT", "_DELETED TEXT", "_CHANGED_AT TEXT", "_PARTITION TEXT")
-	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, ", ")+")"); err != nil {
+	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, ", ")+")"+retentionSQL(0)); err != nil {
 		return fmt.Errorf("create the batch table: %w", err)
 	}
 	values, err := batchValues(table, rows)

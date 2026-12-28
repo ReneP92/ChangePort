@@ -93,6 +93,16 @@ func (t DestinationTable) skips(topicID string, partition int32, offset int64) b
 	})
 }
 
+// retentionDays is the Time Travel of the destination's warehouse tables: a
+// day in batch, and none while streaming, whose many merges would each keep
+// what they replaced.
+func (d Destination) retentionDays() int {
+	if d.Streaming {
+		return 0
+	}
+	return 1
+}
+
 // topic is a table's topic.
 func (d Destination) topic(t DestinationTable) string { return cdc.SourceTopic(d.Source, t.Table) }
 
@@ -172,10 +182,16 @@ type Engine struct {
 	// slots holds a token for each table catching up.
 	slots     chan struct{}
 	slotsOnce sync.Once
-	// verified are the columns each warehouse table was made sure to take,
-	// by destination and warehouse table.
-	verifiedMu sync.Mutex
-	verified   map[[2]string]*Table
+	// knownMu guards what the engine knows of Snowflake's side, which saves
+	// asking at every catch-up, by destination and warehouse table: verified
+	// are the columns each warehouse table was made sure to take, prepared
+	// the tables Session.prepare made ready; and by destination, delivered
+	// are the warehouse tables it had when the others' resyncs were
+	// forgotten.
+	knownMu   sync.Mutex
+	verified  map[[2]string]*Table
+	prepared  map[[2]string]preparedTable
+	delivered map[string][]string
 
 	// step, in tests, runs after each step of a batch; its error stops the
 	// catch-up there, as a sink killed there would stop.
@@ -192,14 +208,14 @@ type Engine struct {
 const DefaultConcurrent = 2
 
 func (e *Engine) verifiedColumns(d Destination, warehouseTable string) *Table {
-	e.verifiedMu.Lock()
-	defer e.verifiedMu.Unlock()
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
 	return e.verified[[2]string{d.Name, warehouseTable}]
 }
 
 func (e *Engine) verify(d Destination, warehouseTable string, columns *Table) {
-	e.verifiedMu.Lock()
-	defer e.verifiedMu.Unlock()
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
 	if e.verified == nil {
 		e.verified = map[[2]string]*Table{}
 	}
@@ -207,9 +223,79 @@ func (e *Engine) verify(d Destination, warehouseTable string, columns *Table) {
 }
 
 func (e *Engine) forgetColumns(d Destination, warehouseTable string) {
-	e.verifiedMu.Lock()
-	defer e.verifiedMu.Unlock()
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
 	delete(e.verified, [2]string{d.Name, warehouseTable})
+}
+
+// preparedTable is a warehouse table made ready: the Time Travel it was
+// given, and the columns the sink added to it after creating it.
+type preparedTable struct {
+	retentionDays int
+	added         []string
+}
+
+// prepare has the session work on one of the destination's warehouse
+// tables, which it makes ready unless it is, and returns the columns the
+// sink added to it after creating it.
+func (e *Engine) prepare(ctx context.Context, session *Session, d Destination, warehouseTable string) ([]string, error) {
+	session.take(d.Names, warehouseTable, d.retentionDays())
+	key := [2]string{d.Name, warehouseTable}
+	e.knownMu.Lock()
+	known, ok := e.prepared[key]
+	e.knownMu.Unlock()
+	if ok && known.retentionDays == d.retentionDays() {
+		return known.added, nil
+	}
+	added, err := session.prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.remember(d, warehouseTable, added)
+	return added, nil
+}
+
+func (e *Engine) remember(d Destination, warehouseTable string, added []string) {
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	if e.prepared == nil {
+		e.prepared = map[[2]string]preparedTable{}
+	}
+	e.prepared[[2]string{d.Name, warehouseTable}] = preparedTable{retentionDays: d.retentionDays(), added: added}
+}
+
+// forgetPrepared has the next catch-up make a warehouse table ready anew,
+// as after one that failed: the table may not be as the engine thought.
+func (e *Engine) forgetPrepared(d Destination, warehouseTable string) {
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	delete(e.prepared, [2]string{d.Name, warehouseTable})
+}
+
+// forgetUndelivered forgets the resyncs of the warehouse tables the
+// destination no longer delivers, once for each set of tables it has.
+func (e *Engine) forgetUndelivered(ctx context.Context, session *Session, d Destination) error {
+	tables := make([]string, len(d.Tables))
+	for i, t := range d.Tables {
+		tables[i] = t.Warehouse
+	}
+	slices.Sort(tables)
+	e.knownMu.Lock()
+	done, ok := e.delivered[d.Name]
+	e.knownMu.Unlock()
+	if ok && slices.Equal(done, tables) {
+		return nil
+	}
+	if err := session.forgetUndelivered(ctx, d.Names, tables); err != nil {
+		return err
+	}
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	if e.delivered == nil {
+		e.delivered = map[string][]string{}
+	}
+	e.delivered[d.Name] = tables
+	return nil
 }
 
 // acquire waits for a table's turn to catch up, and returns its release.
@@ -297,7 +383,7 @@ func sameAccount(a, b snowflake.Account) bool {
 // abortOthers aborts the transactions of the destination user's other
 // sessions, and reports whether it did.
 func (e *Engine) abortOthers(ctx context.Context, db *sql.DB, d Destination) bool {
-	session, err := OpenSession(ctx, db, d.Names)
+	session, err := OpenSession(ctx, db)
 	if err == nil {
 		defer func() { _ = session.Close() }()
 		err = session.AbortOthers(ctx)
@@ -324,8 +410,6 @@ func (e *Engine) Resync(ctx context.Context, db *sql.DB, d Destination) error {
 	return e.catchUp(ctx, db, d, false)
 }
 
-// resyncing reports whether a table may have a resync's work to do: it has
-// a request, the source copies it again for one, or only its resync runs.
 // failedAll counts a failure of a destination's catch-up before any of its
 // tables', which each table's catch-up failed with, and is tried again, and
 // returns it; one of the sink stopping is none.
@@ -338,33 +422,18 @@ func (e *Engine) failedAll(ctx context.Context, d Destination, err error) error 
 	return err
 }
 
+// resyncing reports whether a table may have a resync's work to do: it has
+// a request, the source copies it again for one, or only its resync runs.
 func resyncing(d Destination, t DestinationTable) bool {
 	return d.Requests[t.Table] != "" || len(t.Scan.Resyncs) > 0 || t.CopyOnly
 }
 
 func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bool) error {
-	session, err := OpenSession(ctx, db, d.Names)
-	if err == nil {
-		defer func() { _ = session.Close() }()
-		err = session.CreateOffsets(ctx)
-	}
+	session, err := OpenSession(ctx, db)
 	if err != nil {
-		fault, reason := snowflake.Classify(err)
-		for _, t := range d.Tables {
-			if t.CopyOnly {
-				continue
-			}
-			progress := Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason}
-			e.Metrics.failed(d.Name, t.Table.String(), snowflake.Kind(err), fault != snowflake.Transient)
-			if fault != snowflake.Transient {
-				e.report(ctx, d, progress)
-			}
-		}
-		if fault != snowflake.Transient {
-			return nil
-		}
-		return err
+		return e.notStarted(ctx, d, d.Tables, err)
 	}
+	defer func() { _ = session.Close() }()
 	if len(d.Tables) == 0 {
 		// Listing no topics would list them all.
 		return nil
@@ -382,25 +451,12 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	if err != nil {
 		return e.failedAll(ctx, d, fmt.Errorf("list the topics: %w", err))
 	}
-	// The columns added to each warehouse table, which its status names,
-	// for all of them at once.
-	added, err := session.addedColumns(ctx)
-	if err != nil {
-		return e.failedAll(ctx, d, err)
-	}
 	if full {
-		delivered := make([]string, len(d.Tables))
-		for i, t := range d.Tables {
-			delivered[i] = t.Warehouse
-		}
-		if forgot, err := session.forgetAttempts(ctx, delivered); err != nil {
-			return e.failedAll(ctx, d, err)
-		} else if forgot {
-			if err := session.dropOrphanCopies(ctx); err != nil {
-				return e.failedAll(ctx, d, err)
-			}
+		if err := e.forgetUndelivered(ctx, session, d); err != nil {
+			return e.notStarted(ctx, d, d.Tables, err)
 		}
 	}
+	var transient []error
 	for i, t := range d.Tables {
 		if !resyncing(d, t) && (!full || t.CopyOnly) && !t.Resume {
 			continue
@@ -409,14 +465,44 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 		if err != nil {
 			return err
 		}
-		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added[t.Warehouse]}
+		added, err := e.prepare(ctx, session, d, t.Warehouse)
+		if err != nil {
+			release()
+			transient = append(transient, e.notStarted(ctx, d, []DestinationTable{t}, err))
+			continue
+		}
+		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added}
 		err = tc.run(ctx, full || t.Resume)
 		release()
 		if err != nil {
+			e.forgetPrepared(d, t.Warehouse)
 			e.logger().Warn("a table's resync failed for now", "destination", d.Name, "table", t.Table.String(), "error", err.Error())
 		}
 	}
-	return nil
+	return errors.Join(transient...)
+}
+
+// notStarted takes why tables' catch-up could not start: one the customer
+// must put right stops them, with what to do; a transient one is returned,
+// to be tried again.
+func (e *Engine) notStarted(ctx context.Context, d Destination, tables []DestinationTable, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	fault, reason := snowflake.Classify(err)
+	for _, t := range tables {
+		if t.CopyOnly {
+			continue
+		}
+		e.Metrics.failed(d.Name, t.Table.String(), snowflake.Kind(err), fault != snowflake.Transient)
+		if fault != snowflake.Transient {
+			e.report(ctx, d, Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason})
+		}
+	}
+	if fault != snowflake.Transient {
+		return nil
+	}
+	return err
 }
 
 // topicState is what the catch-up needs of a table's topic.
@@ -538,6 +624,7 @@ func (r *tableRun) catchUp(ctx context.Context) {
 			// The warehouse table may not be as the sink thought.
 			r.columns = nil
 			r.engine.forgetColumns(r.destination, r.target)
+			r.engine.forgetPrepared(r.destination, r.table.Warehouse)
 		}
 		if err == nil || ctx.Err() != nil || errors.Is(err, errStepped) {
 			return
@@ -1107,6 +1194,9 @@ func (r *tableRun) takeColumns(ctx context.Context, table *Table) error {
 	r.added, r.columns = warehouse.added, table
 	r.progress.Message = addedNote(r.added)
 	r.engine.verify(r.destination, r.target, table)
+	if r.copy == nil {
+		r.engine.remember(r.destination, r.target, r.added)
+	}
 	return nil
 }
 

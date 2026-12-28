@@ -66,7 +66,7 @@ func setUpDestination(t *testing.T, db *sql.DB, schema string) destination {
 		key:     key,
 		address: netip.PrefixFrom(netip.MustParseAddr(ip), 32),
 	}
-	cleanup, err := CleanupSQL(d.names, d.place)
+	cleanup, err := CleanupSQL(d.names, d.place, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +156,55 @@ func TestTheSetupSQLLetsTheDestinationIn(t *testing.T) {
 	}
 	runScript(t, db, setup, t.Context())
 	expect(t, d.target(t), allPassing()...)
+}
+
+func TestTheCleanupSQLLeavesOnlyTheWarehouseTables(t *testing.T) {
+	db, schema := testAccount(t)
+	d := setUpDestination(t, db, schema)
+	own := Open(d.target(t).Account)
+	defer func() { _ = own.Close() }()
+	tables := []string{"ORDERS", "order-items"}
+	for _, table := range tables {
+		for _, name := range []string{table, d.names.OffsetsTable(table)} {
+			execute(t, own, "CREATE TRANSIENT TABLE "+Identifier(name)+" (ID NUMBER)")
+		}
+	}
+	cleanup, err := CleanupSQL(d.names, d.place, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runScript(t, db, cleanup, t.Context())
+
+	count := func(statement string) int {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		n := 0
+		for rows.Next() {
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for what, c := range map[string]struct {
+		statement string
+		want      int
+	}{
+		"roles":            {"SHOW ROLES LIKE '" + d.names.Role + "'", 0},
+		"network policies": {"SHOW NETWORK POLICIES LIKE '" + d.names.NetworkPolicy + "'", 0},
+		"offsets tables":   {"SHOW TABLES IN SCHEMA " + d.place.schema() + " STARTS WITH '" + d.names.OffsetsPrefix + "'", 0},
+		"tables":           {"SHOW TABLES IN SCHEMA " + d.place.schema(), len(tables)},
+	} {
+		if got := count(c.statement); got != c.want {
+			t.Errorf("%d %s are left, want %d", got, what, c.want)
+		}
+	}
+	expect(t, d.target(t), failing(Authentication)...)
 }
 
 func TestTheChecksSayWhatStopsTheDestination(t *testing.T) {

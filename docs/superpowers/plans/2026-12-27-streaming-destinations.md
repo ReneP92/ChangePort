@@ -89,7 +89,7 @@ The checks create and drop a transient `_CHANGEPORT_CHECK_TABLE` instead of the 
 ```go
 const (
 	streamingAtOnce   = 8
-	gatherFor         = 5 * time.Second
+	gatherFor         = 15 * time.Second // 5 until Task 1 measured its cost
 	retryFirst        = 5 * time.Second
 	retryAtMost       = time.Minute
 	retryStoppedEvery = 5 * time.Minute

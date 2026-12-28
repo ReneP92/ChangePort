@@ -208,6 +208,8 @@ func (c *tableCatchUp) finish(ctx context.Context) error {
 			return err
 		}
 	}
+	// The warehouse table takes the copy's columns, with their comments.
+	c.engine.forgetPrepared(c.destination, t.Warehouse)
 	var from *warehouseTable
 	var remade []string
 	switch {

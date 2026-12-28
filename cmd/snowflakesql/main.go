@@ -6,7 +6,7 @@
 // Usage:
 //
 //	go run ./cmd/snowflakesql -step setup|cleanup -destination warehouse -id x1y2z3 -schema RUN_X \
-//	    [-public-key <the destination's status.publicKey>] [-address 203.0.113.7]
+//	    [-public-key <the destination's status.publicKey>] [-address 203.0.113.7] [-tables ORDERS,CUSTOMERS]
 //	go run ./cmd/snowflakesql -step run < statements.sql
 //	go run ./cmd/snowflakesql -step quota
 //
@@ -61,6 +61,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	schema := fs.String("schema", "", "the destination's schema in the test account's database")
 	publicKey := fs.String("public-key", "", "the public half of the destination's key, from its status, for the setup step")
 	address := fs.String("address", "", "the address Changeport signs in from, for the setup step")
+	tables := fs.String("tables", "", "the destination's warehouse tables, comma-separated, for the cleanup step")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -91,7 +92,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return err
 		}
 	case "cleanup":
-		script, err = snowflake.CleanupSQL(names, place)
+		var warehouseTables []string
+		if *tables != "" {
+			warehouseTables = strings.Split(*tables, ",")
+		}
+		script, err = snowflake.CleanupSQL(names, place, warehouseTables)
 	default:
 		return fmt.Errorf("unknown step %q; use setup, cleanup, run or quota", *step)
 	}

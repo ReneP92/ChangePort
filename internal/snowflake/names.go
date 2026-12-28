@@ -2,6 +2,8 @@ package snowflake
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -75,14 +77,15 @@ type Names struct {
 	// NetworkPolicy the policy that lets only Changeport's addresses sign
 	// in as it. The three share one name.
 	User, Role, NetworkPolicy string
-	// Offsets is the table, in the destination's schema, of the offsets
-	// the destination's tables have merged up to.
-	Offsets string
+	// OffsetsPrefix starts the names of the tables, in the destination's
+	// schema, of the offsets its tables have merged up to: each warehouse
+	// table has one of its own, OffsetsTable.
+	OffsetsPrefix string
 }
 
 // NamesFor returns the names of the destination with the given name and ID:
 // CHANGEPORT_<NAME>_<ID> for the user, the role and the network policy, and
-// _CHANGEPORT_OFFSETS_<NAME>_<ID> for the offsets table, with the name's
+// _CHANGEPORT_OFFSETS_<NAME>_<ID>_ before its offsets tables' keys, with the name's
 // dashes as underscores, in upper case as Snowflake keeps unquoted names.
 func NamesFor(name, id string) (Names, error) {
 	if err := ValidateName(name); err != nil {
@@ -97,8 +100,23 @@ func NamesFor(name, id string) (Names, error) {
 		User:          "CHANGEPORT_" + suffix,
 		Role:          "CHANGEPORT_" + suffix,
 		NetworkPolicy: "CHANGEPORT_" + suffix,
-		Offsets:       metadataPrefix + "OFFSETS_" + suffix,
+		OffsetsPrefix: metadataPrefix + "OFFSETS_" + suffix + "_",
 	}, nil
+}
+
+// OffsetsTable is the name of a warehouse table's offsets table. Tables of
+// their own let the merges of a destination's tables run side by side, as
+// each locks its own.
+func (n Names) OffsetsTable(warehouseTable string) string {
+	return n.OffsetsPrefix + TableKey(warehouseTable)
+}
+
+// TableKey stands for a warehouse table in the names of the tables
+// Changeport keeps for it, which its own name may be too long for: the first
+// 12 hex digits of its SHA-256.
+func TableKey(warehouseTable string) string {
+	sum := sha256.Sum256([]byte(warehouseTable))
+	return strings.ToUpper(hex.EncodeToString(sum[:6]))
 }
 
 // metadataPrefix starts the names of the columns Changeport adds to every

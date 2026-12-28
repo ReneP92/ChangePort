@@ -351,5 +351,5 @@ resumes, for as long as its source's topics still hold the changes.
 
 Deleting a destination stops its tables and deletes its key. Its warehouse
 tables stay, with their rows. The console then shows the SQL that removes
-its user, network policy and role, and the table that kept its place,
+its user, network policy and role, and the tables that kept its place,
 from your account; copy it then, as the console cannot show it again.

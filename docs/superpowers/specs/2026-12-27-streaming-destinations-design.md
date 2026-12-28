@@ -65,7 +65,7 @@ A table's status:
    its API refuses it.
 2. **What starts a table.** While streaming, the sink asks Kafka once a
    second, in one request, where the destination's topics end. A table starts
-   when it has something new and last started at least 5 seconds ago; the one
+   when it has something new and last started at least 15 seconds ago; the one
    whose changes have waited longest goes first. The first change after a
    quiet spell starts at once.
 3. **What a start does.** Today's catch-up of one table: read from the
@@ -206,6 +206,11 @@ Each round took 5 minutes, and none of its merges failed.
 - **Where the overhead goes,** with 8 tables every 5 seconds: MERGE 23%,
   COMMIT 21%, the lock 15%, the position 13%, the load 13%, the batch table
   10%, the rest 5%. The lock, the load and the batch table may be avoidable.
+- **Decided:** tables gather for 15 seconds, not the 5 first planned, which
+  costs 8 busy tables about 40% less. Artie's own
+  [benchmark](https://www.artie.com/blogs/artie-vs-aws-dms) reports 29.7
+  seconds on average, from Postgres to Snowflake, at a far higher rate and on
+  a large warehouse.
 - **The cleanup needs plain statements:** any `EXECUTE IMMEDIATE` block runs
   on a warehouse, and fails when a resource monitor keeps it off.
 

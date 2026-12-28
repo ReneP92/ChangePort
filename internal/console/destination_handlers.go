@@ -643,7 +643,11 @@ func (s *Server) DeleteDestination(ctx context.Context, request api.DeleteDestin
 	if err != nil {
 		return nil, err
 	}
-	cleanup, err := snowflake.CleanupSQL(names, placeOf(destination))
+	var tables []string
+	for _, name := range snowflake.TableNames(deliveredTables(destination)) {
+		tables = append(tables, name.Name)
+	}
+	cleanup, err := snowflake.CleanupSQL(names, placeOf(destination), tables)
 	if err != nil {
 		return nil, err
 	}

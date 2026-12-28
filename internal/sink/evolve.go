@@ -102,23 +102,22 @@ func (s *Session) exists(ctx context.Context, name string) (bool, error) {
 	return n > 0, err
 }
 
-// addedColumns returns the columns the sink added to each of the
-// destination's warehouse tables after creating it, by table, in one query
-// for all of them.
-func (s *Session) addedColumns(ctx context.Context) (map[string][]string, error) {
-	rows, err := s.conn.QueryContext(ctx, `SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND STARTSWITH(COMMENT, ?) ORDER BY TABLE_NAME, ORDINAL_POSITION`, addedPrefix)
+// addedColumns returns the columns the sink added to the session's table
+// after creating it.
+func (s *Session) addedColumns(ctx context.Context) ([]string, error) {
+	rows, err := s.conn.QueryContext(ctx, `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ? AND STARTSWITH(COMMENT, ?) ORDER BY ORDINAL_POSITION`, s.table, addedPrefix)
 	if err != nil {
-		return nil, fmt.Errorf("read the added columns: %w", err)
+		return nil, fmt.Errorf("read the added columns of %s: %w", s.table, err)
 	}
 	defer func() { _ = rows.Close() }()
-	added := map[string][]string{}
+	var added []string
 	for rows.Next() {
-		var table, column string
-		if err := rows.Scan(&table, &column); err != nil {
+		var column string
+		if err := rows.Scan(&column); err != nil {
 			return nil, err
 		}
-		added[table] = append(added[table], column)
+		added = append(added, column)
 	}
 	return added, rows.Err()
 }

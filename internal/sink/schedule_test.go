@@ -114,11 +114,11 @@ func TestScheduleGathersABusyTablesChanges(t *testing.T) {
 	}
 	t.Run("a quick start", func(t *testing.T) {
 		s := busy(t, 2)
-		s.wantDue(4.9)
-		s.wantDue(5, "orders")
+		s.wantDue(14.9)
+		s.wantDue(15, "orders")
 	})
 	t.Run("one longer than the gathering", func(t *testing.T) {
-		busy(t, 9).wantDue(9, "orders")
+		busy(t, 19).wantDue(19, "orders")
 	})
 }
 
@@ -129,7 +129,7 @@ func TestScheduleIgnoresEndsAStartHasPassed(t *testing.T) {
 	s.wantDue(0, "orders")
 	s.observe(1, map[string][]int64{"orders": {9}})
 	s.finish(2, "orders", toEnd(12))
-	s.wantDue(10)
+	s.wantDue(60)
 }
 
 func TestScheduleTriesAFailedTableLaterEachTime(t *testing.T) {
@@ -143,11 +143,12 @@ func TestScheduleTriesAFailedTableLaterEachTime(t *testing.T) {
 		s.wantDue(now, "orders")
 	}
 	s.finish(now, "orders", toEnd(10))
-	s.observe(now+10, map[string][]int64{"orders": {11}})
-	s.wantDue(now+10, "orders")
-	s.finish(now+10, "orders", outcome{kind: failed})
-	s.wantDue(now + 14.9)
-	s.wantDue(now+15, "orders")
+	now += 20
+	s.observe(now, map[string][]int64{"orders": {11}})
+	s.wantDue(now, "orders")
+	s.finish(now, "orders", outcome{kind: failed})
+	s.wantDue(now + 4.9)
+	s.wantDue(now+5, "orders")
 }
 
 func TestScheduleTriesAStoppedTableEveryFiveMinutes(t *testing.T) {
@@ -190,20 +191,20 @@ func TestScheduleSeesATopicChange(t *testing.T) {
 	for name, ends := range map[string][]int64{"made again": {3}, "partitions added": {10, 0}} {
 		t.Run(name, func(t *testing.T) {
 			s := startedAndCaughtUp(t)
-			s.observe(10, map[string][]int64{"orders": ends})
-			s.wantDue(10, "orders")
+			s.observe(20, map[string][]int64{"orders": ends})
+			s.wantDue(20, "orders")
 		})
 	}
 	t.Run("not there yet", func(t *testing.T) {
 		s := newScheduleTest(t, "orders")
 		s.wantDue(0, "orders")
 		s.finish(1, "orders", toEnd())
-		if got := s.observe(10, nil); got != nil {
+		if got := s.observe(20, nil); got != nil {
 			t.Errorf("%q without a topic are up to date", got)
 		}
-		s.wantDue(10)
-		s.observe(20, map[string][]int64{"orders": {0}})
-		s.wantDue(20, "orders")
+		s.wantDue(20)
+		s.observe(30, map[string][]int64{"orders": {0}})
+		s.wantDue(30, "orders")
 	})
 }
 

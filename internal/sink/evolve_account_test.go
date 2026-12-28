@@ -328,7 +328,7 @@ func TestTwoSinksAddingAColumnAtOnceBothGoOn(t *testing.T) {
 	errs := make([]error, 2)
 	for n := range errs {
 		wg.Go(func() {
-			session, err := OpenSession(t.Context(), db, testNames)
+			session, err := OpenSession(t.Context(), db)
 			if err != nil {
 				errs[n] = err
 				return

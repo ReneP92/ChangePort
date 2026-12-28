@@ -145,8 +145,8 @@ const SnowflakePrivateKeyKey = "private-key.pem"
 type SnowflakeDestinationSpec struct {
 	// ID makes the names the destination leaves in the customer's account
 	// unique to it: its user, role and network policy are
-	// CHANGEPORT_<NAME>_<ID>, and its offsets table
-	// _CHANGEPORT_OFFSETS_<NAME>_<ID>. The console chooses it, and it
+	// CHANGEPORT_<NAME>_<ID>, and its offsets tables start with
+	// _CHANGEPORT_OFFSETS_<NAME>_<ID>_. The console chooses it, and it
 	// cannot change.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]{6}$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the ID cannot change"
@@ -186,7 +186,7 @@ type SnowflakeDestinationSpec struct {
 	Database string `json:"database"`
 
 	// Schema is the schema the tables land in, as snowflake.ObjectName
-	// writes it. It cannot change: the destination's offsets table is in it.
+	// writes it. It cannot change: the destination's offsets tables are in it.
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:Pattern=`^[A-Z_][A-Z0-9_$]*$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the schema cannot change"
@@ -355,7 +355,7 @@ type DestinationTableStatus struct {
 }
 
 // TableResync is how far a table's latest resync is, as the sink reports it
-// from the destination's offsets table in Snowflake, which holds its truth.
+// from the table's offsets table in Snowflake, which holds its truth.
 type TableResync struct {
 	// RequestedAt is the request it answers: the table's value in
 	// ResyncRequestAnnotation, or ResyncStart.

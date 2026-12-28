@@ -108,10 +108,14 @@ drops them. A destination that is deleted leaves them in place.
      offset of its first record after the batch, change or marker, so that
      a topic ending in a transaction's marker is not read again:
      `BEGIN; UPDATE <offsets> ... ; MERGE ...; MERGE INTO <offsets> ...; COMMIT;`,
-     where `<offsets>` is `_CHANGEPORT_OFFSETS_<NAME>_<ID>` and the first
-     UPDATE takes the lock (see below).
-     The destination's offsets table, one per destination, has a row per
-     table and partition, with the topic's ID: a topic deleted and made
+     where `<offsets>` is the warehouse table's offsets table,
+     `_CHANGEPORT_OFFSETS_<NAME>_<ID>_<KEY>`, and the first UPDATE takes the
+     lock (see below). `<KEY>` is the first 12 hex digits of the SHA-256 of
+     the warehouse table's name (`snowflake.TableKey`), which may be too long
+     to append; the offsets table's comment names it.
+     Each warehouse table has an offsets table of its own, so that the merges
+     of different tables run side by side (CHA-141 measured it). It has a row
+     per partition, with the topic's ID: a topic deleted and made
      again under the same name, as when the customer deletes a table's
      topic, starts again at offset 0, so a new ID stops the table for a resync
      rather than comparing its offsets with the old topic's. Each transaction
@@ -144,6 +148,9 @@ drops them. A destination that is deleted leaves them in place.
     MERGE begins once the first's has committed, and finds its rows. An
     INSERT takes no such lock, so the sink adds the lock row before any
     transaction.
+  - The sink creates a table's offsets table and lock row, sets its Time
+    Travel and reads the columns it added once, and again after a catch-up
+    of the table failed (`Session.prepare`).
   - A statement that fails leaves its transaction open in the session,
     holding its locks, so the sink rolls back after any failure.
   - On start, the sink aborts the open transactions of each destination
@@ -159,6 +166,14 @@ drops them. A destination that is deleted leaves them in place.
     reason, and the console offers to resync it. So does the source's
     recovery from a lost replication slot, which copies every table again
     (cdc.md).
+- **Transient tables:** every table the sink creates is transient, without
+  Fail-safe, whose 7 days of every merge's replaced data Snowflake would
+  bill; a resync makes a table anew from its source. In batch a warehouse
+  table keeps 1 day of Time Travel, and while streaming none, for the same
+  reason. The sink sets it as the mode changes, but in batch never lowers a
+  longer one the customer set. A table taken over from an earlier
+  destination, or made before CHA-141, stays permanent. The offsets tables
+  and a resync's copies never keep any.
 - **Partitions:** a Postgres source's topics have one partition; a custom
   source's may have several ([custom-sources.md](custom-sources.md#landing-in-snowflake)).
   A key's changes stay in order because every writer sends a key to the same
@@ -353,8 +368,11 @@ provisioner readies it for the sink (`internal/controller`):
   warehouse's check resumes it for a billed minute.
 - **Deleting a destination** stops it and deletes its key. The warehouse
   tables stay, with their data, and so do the user, the role, the network
-  policy and the offsets table, which the console's cleanup SQL drops
-  (`snowflake.CleanupSQL`); dropping the warehouse tables too is the
+  policy and the offsets tables, which the console's cleanup SQL drops
+  (`snowflake.CleanupSQL`), a plain statement each: a block that finds the
+  offsets tables itself needs a running warehouse, which a resource monitor
+  may keep off. The offsets tables of tables removed from the destination
+  before are not in it, so its steps name their prefix; dropping the warehouse tables too is the
   customer's choice, with `DROP TABLE`.
 
 ### Custom sources' topics
@@ -486,7 +504,9 @@ another.
   table then deleted unseen, so the sink fails such an attempt of a table
   that missed changes, and starts none.
 - A table removed from the destination is no longer landed. Its warehouse
-  table and its row in the offsets table stay.
+  table and its offsets table stay, so that one added back goes on from its
+  position, or learns from it what the topic's retention dropped meanwhile.
+  Its resync, if one ran, is forgotten, and the copy dropped.
 
 ### Resyncing a table
 
@@ -513,9 +533,8 @@ the table, and rows the customer changed by hand.
   annotation holds a request the sink has not reported, then the sink's
   `Copying`, `Done` or `Failed`, with the source's rows copied and its
   estimate while it copies the table again for the attempt.
-- **Snowflake holds the truth.** The offsets table gains six columns,
-  added to older offsets tables as `TRUNCATED_AT` was
-  (`snowflake.OffsetsColumns`): `REQUEST`, the request a table's row last
+- **Snowflake holds the truth.** The table's offsets table has six columns
+  for it: `REQUEST`, the request a table's row last
   had or an attempt's row serves; `RESYNC_OF`, the warehouse table an
   attempt replaces; `RESYNC_FROM`, the offset it started from;
   `RESYNC_MERGED`, whether its copy merged into its table; `RESYNC_FAILED`,
@@ -529,7 +548,8 @@ the table, and rows the customer changed by hand.
   decided from the status.
 - **An attempt** has an ID of its own, 8 random characters, so that a
   restarted attempt never counts the scan of an earlier one. Its copy is the
-  table `_CHANGEPORT_RESYNC_<ATTEMPT>` (names starting `_CHANGEPORT_` are
+  table `_CHANGEPORT_RESYNC_<KEY>_<ATTEMPT>`, with the key of the table's
+  offsets table (names starting `_CHANGEPORT_` are
   Changeport's), and its rows in the offsets table are the copy's position:
   `TABLE_NAME` the copy's name, `RESYNC_OF` the warehouse table, `REQUEST`
   the request, `RESYNC_FROM` and `NEXT_OFFSET` the end `E` of what the
@@ -538,7 +558,7 @@ the table, and rows the customer changed by hand.
   so that two sinks start one, and deletes the table's other attempts'
   rows. It inserts nothing either when the table's row holds the request,
   so that a sink that read the rows before another finished the request
-  does not run it again. The sink then drops the copies with no row,
+  does not run it again. The sink then drops the table's copies with no row,
   listing the copies
   before reading the rows, so that a copy made after its row was read is
   spared.
@@ -927,8 +947,9 @@ Each with a plain-language reason when it fails (CHA-91):
 - **Authentication:** Changeport's key signs in as the user.
 - **Role:** the user has the destination's role.
 - **Schema:** the role may use the database and the schema.
-- **Privileges:** the role may create the destination's offsets table there,
-  and temporary tables and stages.
+- **Privileges:** the role may create tables there, which the check does
+  with one of the destination's own that it drops at once, and temporary
+  tables and stages.
 - **Tables:** no table of another role that the destination's role sees
   takes a warehouse table's name. Snowflake lists a table to no role without
   a privilege on it, yet creating one of its name fails: the sink finds such
