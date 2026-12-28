@@ -33,10 +33,12 @@ This document is the design; the decisions behind it are in
    policy of its own that allows only Changeport's outbound IP addresses. A
    user's network policy takes the place of the account's for that user, so
    the account's, if it has one, stays as it is.
-4. **Choose how often:** picks how often the tables catch up, from about a
-   minute to once a day, with the credits each choice uses a month.
+4. **Choose how often:** picks streaming, which lands changes as they arrive,
+   or how often the tables catch up, from every five minutes to once a day,
+   with the credits each choice uses a month.
 5. **Verify and start:** the console checks everything below, then starts.
-   Each table's rows arrive first, then every change, at the chosen pace.
+   Each table's rows arrive first, then every change, as they arrive or at
+   the chosen pace.
 
 The warehouse tables are the customer's: Changeport creates them, adds
 columns as the source's tables gain them, and merges into them, but never
@@ -98,9 +100,13 @@ drops them. A destination that is deleted leaves them in place.
      while it has fewer values (rows times columns) than gosnowflake's
      threshold for binding through a stage of its own
      (`CLIENT_STAGE_ARRAY_BINDING_THRESHOLD`, 65,280 by default), and from it
-     on as a file
+     on as files
      the sink writes, PUT on a temporary stage and COPYed, which the spike
-     found faster than the driver's own stage at 100,000 rows.
+     found faster than the driver's own stage at 100,000 rows. The sink
+     compresses each file as it writes it, to about 8 MiB, and uploads one
+     after the other, as the driver holds several copies of a file while it
+     uploads it: catching up with 2 million rows of text that hardly
+     compresses held 746 MiB with a file a batch, and 445 MiB so (CHA-141).
   2. Any change to the warehouse table's columns comes first, on its own,
      as Snowflake commits DDL at once (see [Changing tables](#changing-tables)).
   3. One request, one transaction, MERGEs the batch into the warehouse table
@@ -129,6 +135,38 @@ drops them. A destination that is deleted leaves them in place.
   4. Once it commits, the sink commits the same offsets to its consumer
      group, as a copy, so that the agent's lag and the alerts see how far
      behind the destination is.
+- **Streaming** (CHA-141, `spec.mode: Streaming`; `internal/sink/stream.go`,
+  `schedule.go`, `streaming.go`): the same batches, started by the changes
+  rather than by the clock, so that a change is in Snowflake within a minute
+  of its commit.
+  - Every second the sink asks Kafka once where all of the destination's
+    partitions end, and starts each table that has something new. Nothing
+    new, and it sends Snowflake nothing, so the warehouse suspends.
+  - A table starts at most every 15 seconds, gathering what arrives
+    meanwhile; one that was quiet starts at once. Shorter would land changes
+    sooner and cost more: the design's measurements are in
+    [its spec](superpowers/specs/2026-12-27-streaming-destinations-design.md#what-it-measured).
+  - At most 8 tables of the destination are under way at once, the one that
+    has waited the longest first. Each has an offsets table of its own, so
+    their merges do not wait for each other.
+  - A table that fails is tried again after 5 seconds, then twice as long
+    each time up to a minute; one that stopped, every 5 minutes, and at once
+    when its request changes or an admin has the destination checked. The
+    others go on.
+  - The changes of all streaming tables share 128 MiB
+    (`DefaultStreamingBytes`): a batch holds 8 MiB of them, and one of a table
+    far behind up to 64 MiB while that much is free. A table gives its part
+    back after each batch and waits its turn, so that one with hours to catch
+    up holds up the others for a batch at most.
+  - What a table has reached is copied to its consumer group and the
+    metrics as it lands; the destination's status is written every 15 seconds
+    at most, for all of its tables at once, and at once for a stop or another
+    change of state.
+- **Small batches need no table of their own:** one of up to 256 KiB, in
+  either mode, goes inside the MERGE as one bound JSON text, read with
+  `FLATTEN(PARSE_JSON(?))`, which leaves out the temporary table and its load:
+  about a quarter of the statements' overhead (measured: 499 to 377
+  millionths of a credit a merge).
 - **Exactly once:**
   - The MERGE keeps each key's latest change in the batch, by its offset,
     and applies it only if the row holds an older one. A batch applied twice
@@ -788,11 +826,30 @@ pace decides the bill:
 
 | Pace | Warehouse awake | Credits a month, extra small |
 |---|---|---|
-| About a minute | Always | about 730 |
+| Streaming, 5 tables busy around the clock | Always | about 900 |
+| Streaming, a change every 10 minutes | about 6 minutes an hour | about 80 |
 | Every 5 minutes | about 13 minutes an hour | about 150 |
 | Every 15 minutes | about 4 minutes an hour | about 50 |
 | Every hour | about a minute an hour | about 13 |
 | Every 6 hours | about 4 minutes a day | about 2 |
+
+Streaming was measured for an hour on 27 December 2026 (CHA-141), two
+destinations side by side:
+
+| | 5 tables, a change a second in each | 1 table, a change every 10 minutes |
+|---|---|---|
+| Warehouse awake | the whole hour: 1 credit | 6.3 minutes: 0.1 credits |
+| Merges | 1,165 | 6 |
+| Cloud services | 0.34 credits | 0.002 credits |
+
+A busy source keeps the warehouse awake, 730 credits a month, and each merge
+uses about 0.0003 credits of Snowflake's cloud services besides, whatever it
+lands. Snowflake bills those only past a tenth of the day's warehouse
+credits, over the whole account, so 5 busy tables come to about
+730 + 249 - 73 = 900. Each table more that changes all the time adds about 50
+a month, at 4 merges a minute, which is why a table gathers its changes for
+15 seconds. The bill follows the hours in which a source changes: one busy
+for 10 hours a day costs less than half.
 
 A destination of many or large tables keeps the warehouse awake longer
 each catch-up: about 3 seconds for each table that changed. The console
@@ -804,7 +861,7 @@ MERGE's time grows with the micro-partitions it reads, and CHA-93 measures
 them. The console shows this when the pace is chosen, and the default is
 every 15 minutes. A warehouse the customer runs for other work anyway costs only the
 seconds of each batch. Snowflake's serverless loading (Snowpipe Streaming)
-would cost less at a minute's pace, but lands rows rather than merging them,
+would cost less than streaming, but lands rows rather than merging them,
 so it would need a merge of its own after it, with its own way of keeping
 results exactly once; it is a later option for customers who want minutes
 cheaply.
@@ -991,7 +1048,8 @@ guardrails' to refuse, as the destination's resource knows the others.
   `auth.users`, are refused: one of them goes to another destination, in
   another schema. So are names starting with `_CHANGEPORT_`, Changeport's
   own. Columns follow the same rules.
-- A pace from about a minute to once a day.
+- Streaming, or a pace from every five minutes to once a day. A destination
+  made with a pace of a minute, before streaming, keeps it.
 
 ## What the spike proved
 
@@ -1074,7 +1132,8 @@ Against the Snowflake test account (CHA-90), with the tests in
   `just snowflake-exactly-once-test`, in the destinations suite): a writer
   in the stand-in database inserts, updates and deletes rows of two tables
   throughout, in small transactions, from before the source's snapshot on,
-  deleting rows and inserting some of them again. Meanwhile the sink is
+  deleting rows and inserting some of them again, while the destination
+  switches between batch and streaming five times. Meanwhile the sink is
   killed outright twice, once while a batch loads and once while one
   commits inside its transaction, each confirmed by Snowflake's query
   history; the Kafka Connect worker and then the customer's broker crash,
@@ -1083,9 +1142,23 @@ Against the Snowflake test account (CHA-90), with the tests in
   with a transaction whose sink was killed, so the sink that starts again
   must find it committed rather than merge its batch twice; and the
   Snowflake driver tries refused requests again for minutes, so a minute's
-  refusal slows the catch-ups without failing them. Once the writer stops, each warehouse table must equal its
-  source table row by row, hold no row twice, and mark deleted every row
-  deleted while the source streamed and no row Postgres kept.
+  refusal slows the catch-ups without failing them. Once the writer stops,
+  each warehouse table must equal its source table row by row, hold no row
+  twice, and mark deleted every row deleted while the source streamed and no
+  row Postgres kept.
+- **What streaming promises** (`hack/snowflake-streaming-test.sh`,
+  `just snowflake-streaming-test`, in the destinations suite): under a
+  change a second in each of 5 tables for 5 minutes, a query every 2 seconds
+  sees every change within 60 seconds of its commit in Postgres; with
+  nothing new, Snowflake's query history holds no statement of the
+  destination for 2 minutes; and a table that stops leaves the others
+  landing, and goes on once an admin has the destination checked.
+  By hand, `BACKLOG=1` has it catch up with 2 million rows of 4 more tables
+  with the sink's memory under 850 MiB, and `ALERTS=1` has
+  `SnowflakeStreamBehind` fire within 3 minutes of a change that does not
+  land, with the sink gone, with the source unable to read its database and
+  with Kafka Connect gone, and stay silent as the sink restarts and the
+  source is paused.
 - **A custom source's topics** (`hack/snowflake-custom-sink-test.sh`, in
   the destinations suite): the customer writes a topic of 3 partitions
   before it joins a custom source, then the source's program
@@ -1102,7 +1175,7 @@ Against the Snowflake test account (CHA-90), with the tests in
   back, the topic joins again and its table stops, asking for a resync,
   whose copy waits at a message that breaks the rules until skipped, and
   then holds only what was written since.
-- **The destinations suite** (`just e2e destinations`) runs all three on a kind
+- **The destinations suite** (`just e2e destinations`) runs all four on a kind
   cluster of its own in CI, for the changes that can change their results
   (`hack/ci-changes.sh`), on pull requests and pushes to main alike, and in
   CI's weekly run of every job, as it uses the test account's capped

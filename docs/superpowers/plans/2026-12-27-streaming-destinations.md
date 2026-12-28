@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- A table starts when it has something new and last started 5 s ago or more; Kafka is asked every second; at most 8 tables of a streaming destination at once, 2 in batch over all destinations, neither taking the other's turns.
+- A table starts when it has something new and last started 15 s ago or more; Kafka is asked every second; at most 8 tables of a streaming destination at once, 2 in batch over all destinations, neither taking the other's turns.
 - Passing failures: again after 5 s, doubling to a minute. Stopped tables: every 5 minutes, and at once after an admin's check, skip or change.
 - Warehouse tables are transient, with 0 days of Time Travel while streaming and 1 in batch.
 - While nothing changed, the sink sends Snowflake nothing.
@@ -21,7 +21,7 @@
 - The setup SQL's privileges do not grow. One sink per customer, from the one template.
 - No em dashes (`just check-text`); no comments that narrate code; no hand edits of generated files (`just generate`, `just golden`).
 - New metrics are described in `docs/metrics-labels.md`, in the task that adds them. Commits carry no agent attribution.
-- The Snowflake test account has 20 credits a month: run its tests by name while working, and the whole suite once per task.
+- The Snowflake test account has 50 credits a month: run its tests by name while working, and the whole suite once per task.
 
 ## Review Focus
 
@@ -129,8 +129,8 @@ A table waits when an end differs from its `next`, in either direction, or their
 | new table, no ends yet | due at 0 s |
 | caught up to 10, end 10 for an hour | never due, in `upToDate` each time |
 | quiet for an hour, end 11 | due at once |
-| end moves every second, started at 0 s and finished at 2 s | next due at 5 s |
-| the same, finished at 9 s | due at 9 s |
+| end moves every second, started at 0 s and finished at 2 s | next due at 15 s |
+| the same, finished at 20 s | due at 20 s |
 | failed 6 times | waits 5, 10, 20, 40, 60, 60 s; a caught-up start resets it |
 | stopped, end moves | due after 5 minutes, not before |
 | stopped, then `startNow` | due at once |
@@ -139,7 +139,7 @@ A table waits when an end differs from its `next`, in either direction, or their
 | 2 partitions after 1 | due |
 | 12 tables waiting since 1 to 12 s ago | the 8 oldest; each finish lets the next one in |
 | `signInRefused` with 200 waiting | 1 due after 5 minutes; when it catches up, 8 at once |
-| `again` | due at once, whatever the 5 s |
+| `again` | due at once, whatever the 15 s |
 | removed by `keep` while running, then finished | gone |
 
 - [ ] **Step 2: Implement** until `go test ./internal/sink -run Schedule` passes; commit: `Decide when a streaming table starts (CHA-141)`.

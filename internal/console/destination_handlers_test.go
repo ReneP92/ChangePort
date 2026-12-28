@@ -226,7 +226,7 @@ func TestDestinationOptions(t *testing.T) {
 	}
 	options := decode[api.DestinationOptions](t, body)
 	if strings.Join(options.EgressAddresses, ",") != "203.0.113.10,203.0.113.11" || options.DefaultIntervalSeconds != 900 ||
-		options.MaxTables != 200 || options.MaxNameLength != 40 || len(options.Paces) != 5 || options.Streaming.CreditsPerMonth != 730 {
+		options.MaxTables != 200 || options.MaxNameLength != 40 || len(options.Paces) != 5 || options.Streaming.CreditsPerMonth != 900 {
 		t.Errorf("options %+v", options)
 	}
 	if first := options.Paces[0]; first.IntervalSeconds != 300 || first.Label != "Every 5 minutes" || first.CreditsPerMonth != 150 {

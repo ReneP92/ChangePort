@@ -3,7 +3,7 @@ import type { Destination, DestinationOptions } from "@/api/client";
 import { paceChange, paceChoices, paceValue } from "@/pages/destinations/pace";
 
 const options: DestinationOptions = {
-  streaming: { creditsPerMonth: 730 },
+  streaming: { creditsPerMonth: 900 },
   paces: [
     { intervalSeconds: 300, label: "Every 5 minutes", creditsPerMonth: 150 },
     { intervalSeconds: 86400, label: "Once a day", creditsPerMonth: 0.5 },
@@ -23,7 +23,7 @@ describe("the choices of how often tables catch up", () => {
       {
         value: "streaming",
         label: "Streaming",
-        cost: "About 730 credits a month",
+        cost: "About 900 credits a month",
         costDepends: "for a source busy around the clock, less if it has quiet hours",
       },
       { value: "300", label: "Every 5 minutes", cost: "About 150 credits a month" },

@@ -12,7 +12,7 @@ import { PaceSetting } from "@/pages/destinations/PaceSetting";
 import { newDestination, type Draft } from "@/pages/destinations/wizard";
 
 const options: DestinationOptions = {
-  streaming: { creditsPerMonth: 730 },
+  streaming: { creditsPerMonth: 900 },
   paces: [
     { intervalSeconds: 300, label: "Every 5 minutes", creditsPerMonth: 150 },
     { intervalSeconds: 900, label: "Every 15 minutes", creditsPerMonth: 50 },
@@ -92,7 +92,7 @@ describe("a destination's pace", () => {
     choose("Streaming");
     const dialog = screen.getByRole("dialog", { name: "Switch lake to streaming?" });
     expect(dialog.textContent).toMatch(noEarlierVersions);
-    expect(dialog.textContent).toContain("About 730 credits a month");
+    expect(dialog.textContent).toContain("About 900 credits a month");
     expect(sent).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Switch to streaming" }));
     await waitFor(() => {
@@ -178,7 +178,7 @@ describe("the wizard's choice", () => {
     expect(screen.getByRole("radio", { name: /^Every 15 minutes/ }).dataset.state).toBe("checked");
     expect(screen.queryByText(noEarlierVersions)).toBeNull();
     const choice = screen.getByRole("radio", {
-      name: /^Streaming ?Changes land as they arrive\. About 730 credits a month for a source busy/,
+      name: /^Streaming ?Changes land as they arrive\. About 900 credits a month for a source busy/,
     });
     fireEvent.click(choice);
     expect(onChange).toHaveBeenLastCalledWith("streaming");

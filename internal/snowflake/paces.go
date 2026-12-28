@@ -29,9 +29,11 @@ var Paces = []Pace{
 }
 
 // StreamingCreditsPerMonth is about what an extra-small warehouse of the
-// destination's own uses a month for a streaming destination whose source is
-// busy around the clock, which keeps it running.
-const StreamingCreditsPerMonth = 730
+// destination's own uses a month for a streaming destination of a few tables
+// whose source is busy around the clock: 730 as it never suspends, and what
+// its merges use of Snowflake's cloud services past the tenth of that which
+// is free, as measured with 5 tables (docs/snowflake.md, Cost).
+const StreamingCreditsPerMonth = 900
 
 // DefaultIntervalSeconds is a destination's pace unless it chooses one.
 const DefaultIntervalSeconds = 900
