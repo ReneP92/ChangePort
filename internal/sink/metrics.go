@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 )
 
 // Metrics are the sink's metrics (docs/metrics-labels.md), each of a
@@ -126,6 +127,18 @@ func (m *Metrics) observe(destination string, progress Progress) {
 	if progress.caughtUp {
 		m.caughtUp.WithLabelValues(destination, table).SetToCurrentTime()
 		m.recovered(destination, table)
+	}
+}
+
+// upToDate records that tables have everything their topics hold, though
+// they did not catch up just now, as nothing arrived.
+func (m *Metrics) upToDate(destination string, tables []cdc.Table) {
+	if m == nil {
+		return
+	}
+	for _, table := range tables {
+		m.track(destination, table.String())
+		m.caughtUp.WithLabelValues(destination, table.String()).SetToCurrentTime()
 	}
 }
 

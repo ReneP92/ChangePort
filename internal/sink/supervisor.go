@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -279,18 +280,22 @@ func withSkips(table DestinationTable, d *v1alpha1.SnowflakeDestination, t v1alp
 // message skipped, and the skips a resync's copy waits for, but not its own
 // progress, so that its reports do not wake it.
 func resyncSignature(d Destination) string {
-	type table struct {
+	var tables []string
+	for _, t := range d.Tables {
+		tables = append(tables, tableSignature(d, t))
+	}
+	return strings.Join(tables, "\n")
+}
+
+// tableSignature is a table's part of the resyncSignature.
+func tableSignature(d Destination, t DestinationTable) string {
+	signature, _ := json.Marshal(struct {
 		Table   string
 		Request string
 		Scan    Scan
 		Resume  bool
 		Skips   int
-	}
-	var tables []table
-	for _, t := range d.Tables {
-		tables = append(tables, table{t.Table.String(), d.Requests[t.Table], t.Scan, t.Resume, len(t.Skips)})
-	}
-	signature, _ := json.Marshal(tables)
+	}{t.Table.String(), d.Requests[t.Table], t.Scan, t.Resume, len(t.Skips)})
 	return string(signature)
 }
 

@@ -321,3 +321,36 @@ func TestScheduleStaysRefusedWhenAnEarlierStartEndsWell(t *testing.T) {
 	s.finish(302, "orders", toEnd(10))
 	s.wantDue(302, "customers", "items")
 }
+
+// A topic made again can be as long as the old one was before its table's
+// next start.
+func TestATopicThatStartsOverStartsItsTable(t *testing.T) {
+	orders, now := tableNamed("orders"), time.Now()
+	s := schedule{}
+	s.keep([]cdc.Table{orders})
+	s.due(now)
+	s.finished(orders, toEnd(5), now)
+	s.observe(map[cdc.Table][]int64{orders: {0}}, now.Add(time.Second))
+	if upToDate := s.observe(map[cdc.Table][]int64{orders: {5}}, now.Add(2*time.Second)); len(upToDate) > 0 {
+		t.Error("the table was found up to date with a topic it has not read")
+	}
+	if due := s.due(now.Add(gatherFor)); len(due) != 1 {
+		t.Errorf("%v starts, want the table", due)
+	}
+}
+
+func TestATableWaitingForItsResyncIsNotUpToDate(t *testing.T) {
+	orders, now := tableNamed("orders"), time.Now()
+	s := schedule{}
+	s.keep([]cdc.Table{orders})
+	s.due(now)
+	copied := toEnd(5)
+	copied.copyOnly = true
+	s.finished(orders, copied, now)
+	if upToDate := s.observe(map[cdc.Table][]int64{orders: {5}}, now.Add(time.Second)); len(upToDate) > 0 {
+		t.Error("the table was found up to date, though only its resync's copy is")
+	}
+	if due := s.due(now.Add(time.Hour)); len(due) > 0 {
+		t.Errorf("%v starts with nothing new", due)
+	}
+}

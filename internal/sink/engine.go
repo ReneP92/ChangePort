@@ -17,6 +17,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -178,6 +179,16 @@ type Engine struct {
 	// each holding a batch; DefaultConcurrent by default. It bounds the
 	// sink's memory however many destinations it runs.
 	Concurrent int
+	// StreamingBytes bounds the changes the tables of all streaming
+	// destinations hold at once; DefaultStreamingBytes by default.
+	StreamingBytes int64
+
+	// streamingMemory hands StreamingBytes out.
+	streamingMemory     *semaphore.Weighted
+	streamingMemoryOnce sync.Once
+	// paced are the streaming destinations' reporters, by destination.
+	pacedMu sync.Mutex
+	paced   map[string]*pacedReporter
 
 	// slots holds a token for each table catching up.
 	slots     chan struct{}
@@ -309,23 +320,38 @@ func (e *Engine) acquire(ctx context.Context) (func(), error) {
 	}
 }
 
-// Run catches a destination's tables up every interval, until ctx ends,
-// each time as latest has the destination then, so that the tables it has
-// and their snapshots' progress take effect without a restart. Woken, it
-// does only its tables' resyncs' work, between its catch-ups, so that a
-// resync does not wait for a destination's pace, which can be a day, and
-// sets the next catch-up by the pace as it is then.
+// Run catches a destination's tables up until ctx ends, at its pace or, while
+// it streams, as their changes arrive. Each mode finishes what is under way
+// before the other begins. Woken, it takes the destination as latest then
+// has it.
+func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
+	d, _ := latest()
+	defer e.Metrics.forget(d.Name)
+	for ctx.Err() == nil {
+		if d, _ := latest(); d.Streaming {
+			e.runStreaming(ctx, latest, wake)
+		} else {
+			e.runBatch(ctx, latest, wake)
+		}
+	}
+}
+
+// runBatch catches a destination's tables up at once and then every
+// interval, until ctx ends or the destination streams, each time as latest
+// has the destination then, so that the tables it has and their snapshots'
+// progress take effect without a restart. Woken, it does only its tables'
+// resyncs' work, between its catch-ups, so that a resync does not wait for a
+// destination's pace, which can be a day, and sets the next catch-up by the
+// pace as it is then.
 // Whenever it signs in anew, it first aborts the open transactions a killed
 // sink of the destination left.
-func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
+func (e *Engine) runBatch(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
 	var db *sql.DB
 	var account snowflake.Account
-	name := ""
 	defer func() {
 		if db != nil {
 			_ = db.Close()
 		}
-		e.Metrics.forget(name)
 	}()
 	aborted := false
 	next := time.Now()
@@ -343,7 +369,9 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		}
 		timer.Stop()
 		d, interval := latest()
-		name = d.Name
+		if d.Streaming {
+			return
+		}
 		e.Metrics.keep(d)
 		e.Metrics.pace(d.Name, interval)
 		if db == nil || !sameAccount(account, d.Account) {
@@ -472,7 +500,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 			continue
 		}
 		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added}
-		err = tc.run(ctx, full || t.Resume)
+		_, err = tc.run(ctx, full || t.Resume)
 		release()
 		if err != nil {
 			e.forgetPrepared(d, t.Warehouse)
@@ -589,6 +617,12 @@ type tableRun struct {
 	// target is the table the run merges into: the warehouse table, or a
 	// resync's copy.
 	target string
+	// rows are the warehouse table's in the offsets table, or nil if it has
+	// none, once rowsRead: the first attempt goes on from them.
+	rows     *offsetsRow
+	rowsRead bool
+	// memory is what a streaming table's batches may hold; nil in batch.
+	memory *memory
 	// copy is the resync attempt's row, for a run of its copy: it writes
 	// neither the table's status nor its metrics nor the consumer group's
 	// offsets, and fails its attempt where a table would stop.
@@ -614,9 +648,13 @@ type tableRun struct {
 }
 
 // catchUp catches the table up, trying again after a transient failure,
-// and reports how far it got.
-func (r *tableRun) catchUp(ctx context.Context) {
-	backoff := cmp.Or(r.engine.Backoff, time.Second)
+// and reports how far it got. A streaming table tries once, as its schedule
+// has it tried again.
+func (r *tableRun) catchUp(ctx context.Context) outcome {
+	backoff, tries := cmp.Or(r.engine.Backoff, time.Second), attempts
+	if r.destination.Streaming {
+		tries = 1
+	}
 	for attempt := 1; ; attempt++ {
 		r.progress, r.stopped = Progress{Table: r.table.Table}, nil
 		err := r.attempt(ctx)
@@ -626,8 +664,13 @@ func (r *tableRun) catchUp(ctx context.Context) {
 			r.engine.forgetColumns(r.destination, r.target)
 			r.engine.forgetPrepared(r.destination, r.table.Warehouse)
 		}
-		if err == nil || ctx.Err() != nil || errors.Is(err, errStepped) {
-			return
+		switch {
+		case err == nil && (r.caughtUp || !r.kafka.exists):
+			return outcome{next: r.kafka.ends()}
+		case err == nil:
+			return outcome{kind: stopped}
+		case ctx.Err() != nil || errors.Is(err, errStepped):
+			return outcome{kind: failed}
 		}
 		fault, reason := snowflake.Classify(err)
 		kind := snowflake.Kind(err)
@@ -654,27 +697,36 @@ func (r *tableRun) catchUp(ctx context.Context) {
 				r.failCopy(ctx, reason)
 			}
 			if fault != snowflake.Transient {
-				return
+				return stoppedBy(err)
 			}
 		} else {
 			r.engine.Metrics.failed(r.destination.Name, r.table.Table.String(), kind, fault != snowflake.Transient)
 			if fault != snowflake.Transient {
 				r.progress.State, r.progress.Message, r.progress.StoppedAt = v1alpha1.TableStopped, reason, skip
 				r.engine.report(ctx, r.destination, r.progress)
-				return
+				return stoppedBy(err)
 			}
 		}
 		r.engine.logger().Warn("catching a table up failed", "destination", r.destination.Name, "table", r.table.Table.String(), "attempt", attempt, "error", err.Error())
-		if attempt == attempts {
-			return
+		if attempt == tries {
+			return outcome{kind: failed}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return outcome{kind: failed}
 		case <-time.After(backoff):
 		}
 		backoff *= 4
 	}
+}
+
+// stoppedBy is how a start ended that an error stopped, which only someone
+// putting it right helps: every table's, if the account refused the sign-in.
+func stoppedBy(err error) outcome {
+	if kind := snowflake.Kind(err); kind == snowflake.KindAuthentication || kind == snowflake.KindAccount {
+		return outcome{kind: signInRefused, err: err}
+	}
+	return outcome{kind: stopped}
 }
 
 // errStepped stops a catch-up at a test's step.
@@ -734,7 +786,7 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	if r.kafka.err != nil {
 		return r.kafka.err
 	}
-	position, found, err := r.session.Position(ctx, r.target)
+	position, found, err := r.lastPosition(ctx)
 	if err != nil {
 		return err
 	}
@@ -783,6 +835,20 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	}
 	r.report(ctx, r.progress)
 	return nil
+}
+
+// lastPosition returns where the target's merges have got to, or false if
+// none has merged yet.
+func (r *tableRun) lastPosition(ctx context.Context) (Position, bool, error) {
+	if !r.rowsRead {
+		return r.session.Position(ctx, r.target)
+	}
+	// Another attempt may find it further on.
+	r.rowsRead = false
+	if r.rows == nil {
+		return Position{}, false, nil
+	}
+	return r.rows.Position, true, nil
 }
 
 // failCopy fails a copy's attempt, with why.
@@ -905,9 +971,13 @@ func (r *tableRun) read(ctx context.Context) error {
 	// An offset retention dropped meanwhile fails the read, which the next
 	// attempt finds behind its partition's start, rather than going on from
 	// the partition's start.
-	client, err := kgo.NewClient(append(append([]kgo.Opt{}, r.engine.Kafka...),
+	opts := append(append([]kgo.Opt{}, r.engine.Kafka...),
 		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{r.topic: consume}), kgo.ConsumeResetOffset(kgo.NoResetOffset()),
-		kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.KeepControlRecords())...)
+		kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.KeepControlRecords())
+	if r.memory != nil {
+		opts = append(opts, kgo.FetchMaxBytes(streamingBatch))
+	}
+	client, err := kgo.NewClient(opts...)
 	if err != nil {
 		return err
 	}
@@ -924,6 +994,7 @@ func (r *tableRun) read(ctx context.Context) error {
 		r.engine.Decoder.ForgetSubjects(r.topic)
 	}
 	maxChanges, maxBytes := cmp.Or(r.engine.BatchChanges, DefaultBatchChanges), cmp.Or(r.engine.BatchBytes, DefaultBatchBytes)
+	maxBytes = r.memory.batchBytes(maxBytes)
 	pollTimeout := cmp.Or(r.engine.PollTimeout, 30*time.Second)
 	var batch []Change
 	size := 0
@@ -995,6 +1066,10 @@ func (r *tableRun) read(ctx context.Context) error {
 			if len(batch) > 0 && (len(batch) >= maxChanges || size >= maxBytes || !batch[0].Table.SameColumns(change.Table)) {
 				if err := r.flush(ctx, batch, next); err != nil {
 					return err
+				}
+				if size >= maxBytes {
+					r.memory.grow()
+					maxBytes = r.memory.batchBytes(cmp.Or(r.engine.BatchBytes, DefaultBatchBytes))
 				}
 				batch, size = nil, 0
 			}
@@ -1293,10 +1368,11 @@ func (e *Engine) report(ctx context.Context, d Destination, progress Progress) {
 	if !progress.resyncOnly {
 		e.Metrics.observe(d.Name, progress)
 	}
-	if e.Reporter == nil {
+	reporter := e.reporter(d)
+	if reporter == nil {
 		return
 	}
-	if err := e.Reporter.Report(ctx, d.Name, progress); err != nil {
+	if err := reporter.Report(ctx, d.Name, progress); err != nil {
 		e.logger().Info("could not report a table's progress", "destination", d.Name, "table", progress.Table.String(), "error", err.Error())
 	}
 }

@@ -27,27 +27,38 @@ type tableCatchUp struct {
 	topic       string
 	kafka       topicState
 	added       []string
+	// memory is what a streaming table's batches may hold; nil in batch.
+	memory *memory
 }
 
 // run runs the catch-up; resyncs only, all but the warehouse table's own
 // catch-up, unless it starts in place. The warehouse table catches up even
 // when the resync's first steps fail, which the next catch-up tries again.
-func (c *tableCatchUp) run(ctx context.Context, full bool) error {
+// It returns how the catch-up ended, and why a step of the resync failed.
+func (c *tableCatchUp) run(ctx context.Context, full bool) (outcome, error) {
 	t := c.table
-	var stopped *copyStop
+	var stoppedAt *copyStop
+	ended := outcome{next: c.kafka.ends(), copyOnly: t.CopyOnly}
+	resyncFailed := func(err error) (outcome, error) {
+		if ended.kind == caughtUp {
+			ended = outcome{kind: failed}
+		}
+		return ended, err
+	}
 	live, attempt, err := c.prepare(ctx)
 	if err != nil {
 		if full && !t.CopyOnly {
-			c.tableRun().catchUp(ctx)
+			ended = c.tableRun().catchUp(ctx)
 		}
-		return err
+		return resyncFailed(err)
 	}
 
 	if !t.CopyOnly && (full || live.startingInPlace()) {
 		run := c.tableRun()
+		run.rows, run.rowsRead = live, true
 		run.inPlace = live.startingInPlace()
 		run.resyncing = attempt != nil && attempt.Failed == ""
-		run.catchUp(ctx)
+		ended = run.catchUp(ctx)
 		if live.startingInPlace() {
 			key := resyncKey(c.destination.Name, startKey(live.from()))
 			switch reason := t.Scan.failed(key); {
@@ -57,44 +68,67 @@ func (c *tableCatchUp) run(ctx context.Context, full bool) error {
 				err = c.session.finishInPlace(ctx, t.Warehouse, live.from())
 			}
 			if err != nil {
-				return err
+				return resyncFailed(err)
 			}
 		}
 	}
 
+	resyncs := live.startingInPlace() || attempt != nil && attempt.Failed == ""
+	finishing := ""
 	if attempt != nil && attempt.Failed == "" {
 		key := resyncKey(c.destination.Name, attempt.attempt())
 		if t.CopyOnly && !requestedSince(attempt.Request, t.MissedChangesSince) {
 			if err := c.session.failResync(ctx, attempt.Table, "The source stopped syncing the table while the resync ran, so its copy misses the changes made meanwhile, such as deletes: resync the table again."); err != nil {
-				return err
+				return resyncFailed(err)
 			}
 		} else if reason := t.Scan.failed(key); reason != "" {
 			if err := c.session.failResync(ctx, attempt.Table, reason); err != nil {
-				return err
+				return resyncFailed(err)
 			}
 		} else {
 			run := c.tableRun()
 			run.target, run.copy = attempt.Table, attempt
-			run.catchUp(ctx)
-			stopped = run.stopped
-			if r := t.Resync; stopped == nil && !run.caughtUp && r != nil && r.State == v1alpha1.ResyncCopying && r.Attempt == attempt.attempt() && r.StoppedAt != nil {
-				stopped = &copyStop{reason: r.Message, at: r.StoppedAt}
+			ended = withCopy(ended, run.catchUp(ctx), t.CopyOnly)
+			stoppedAt = run.stopped
+			if r := t.Resync; stoppedAt == nil && !run.caughtUp && r != nil && r.State == v1alpha1.ResyncCopying && r.Attempt == attempt.attempt() && r.StoppedAt != nil {
+				stoppedAt = &copyStop{reason: r.Message, at: r.StoppedAt}
 			}
 			if run.caughtUp && t.Scan.done(key) {
 				if err := c.finish(ctx); err != nil {
-					return err
+					return resyncFailed(err)
 				}
+				finishing = attempt.Table
 			}
 		}
 	}
 
-	if live, attempt, err = c.session.resyncRows(ctx, t.Warehouse); err != nil {
-		return err
+	if resyncs {
+		if live, attempt, err = c.session.resyncRows(ctx, t.Warehouse); err != nil {
+			return resyncFailed(err)
+		}
+		// Another sink moved the table on past the copy meanwhile.
+		ended.again = attempt != nil && attempt.Failed == "" && attempt.Table == finishing
 	}
-	if status := resyncStatus(live, attempt, t.Scan, c.destination.Name, stopped); status != nil {
+	if status := resyncStatus(live, attempt, t.Scan, c.destination.Name, stoppedAt); status != nil {
 		c.engine.report(ctx, c.destination, Progress{Table: t.Table, Resync: status, resyncOnly: true})
 	}
-	return nil
+	return ended, nil
+}
+
+// withCopy is how a table's catch-up ended whose resync's copy caught up
+// too: as the table's, but for a copy to try again soon, and as the copy's
+// where the table waits for it.
+func withCopy(table, copied outcome, copyOnly bool) outcome {
+	switch {
+	case table.kind == signInRefused:
+		return table
+	case copied.kind == failed || copied.kind == signInRefused:
+		return copied
+	case copyOnly || table.kind == stopped && copied.kind == caughtUp:
+		copied.copyOnly = true
+		return copied
+	}
+	return table
 }
 
 // prepare starts a resync asked for, and returns the table's rows and its
@@ -103,8 +137,8 @@ func (c *tableCatchUp) prepare(ctx context.Context) (live, attempt *offsetsRow, 
 	if live, attempt, err = c.session.resyncRows(ctx, c.table.Warehouse); err != nil {
 		return nil, nil, err
 	}
-	if err := c.start(ctx, live, attempt); err != nil {
-		return nil, nil, err
+	if started, err := c.start(ctx, live, attempt); err != nil || !started {
+		return live, attempt, err
 	}
 	return c.session.resyncRows(ctx, c.table.Warehouse)
 }
@@ -122,22 +156,22 @@ func requestedSince(request string, since time.Time) bool {
 func (c *tableCatchUp) tableRun() *tableRun {
 	return &tableRun{
 		engine: c.engine, session: c.session, admin: c.admin, destination: c.destination, table: c.table,
-		topic: c.topic, kafka: c.kafka, added: c.added, target: c.table.Warehouse,
+		topic: c.topic, kafka: c.kafka, added: c.added, target: c.table.Warehouse, memory: c.memory,
 	}
 }
 
 // start starts a resync attempt asked for and not yet started, done or
-// failed. A Postgres table with no position whose topic no longer holds the
+// failed, and reports whether it did. A Postgres table with no position whose topic no longer holds the
 // source's first copy of its rows starts in place, or, its warehouse table
 // existing, as one taken over from an earlier destination, resyncs into a
 // copy. A Postgres table's attempt starts at the topic's end, where the
 // source copies the table again; a custom source's topic's where its first
 // load does, as its copy reads the topic again.
-func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) error {
+func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) (bool, error) {
 	t := c.table
 	if !c.kafka.exists || c.kafka.err != nil {
 		// A partition whose offsets were not listed would start at none.
-		return c.kafka.err
+		return false, c.kafka.err
 	}
 	request := c.destination.Requests[t.Table]
 	if request == "" || (live != nil && live.Request == request) || (attempt != nil && attempt.Request == request) ||
@@ -147,16 +181,16 @@ func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) err
 	if request == "" && live == nil && attempt == nil && c.kafka.started() && !t.CopyOnly && !c.destination.Custom {
 		exists, err := c.session.exists(ctx, t.Warehouse)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !exists {
 			c.engine.logger().Info("a table starts in place, as its topic no longer holds its first copy", "destination", c.destination.Name, "table", t.Table.String())
-			return c.session.startInPlace(ctx, t.Warehouse, c.topic, c.kafka)
+			return true, c.session.startInPlace(ctx, t.Warehouse, c.topic, c.kafka)
 		}
 		request = v1alpha1.ResyncStart
 	}
 	if request == "" {
-		return nil
+		return false, nil
 	}
 	id := newAttempt()
 	from := c.kafka.ends()
@@ -165,9 +199,9 @@ func (c *tableCatchUp) start(ctx context.Context, live, attempt *offsetsRow) err
 	}
 	c.engine.logger().Info("a resync starts", "destination", c.destination.Name, "table", t.Table.String(), "request", request, "attempt", id, "from", from)
 	if err := c.session.startAttempt(ctx, t.Warehouse, request, id, c.topic, c.kafka, from); err != nil {
-		return fmt.Errorf("start the resync: %w", err)
+		return false, fmt.Errorf("start the resync: %w", err)
 	}
-	return c.session.dropOrphanCopies(ctx)
+	return true, c.session.dropOrphanCopies(ctx)
 }
 
 // failReplace fails the attempt whose replace failed with a fault of the

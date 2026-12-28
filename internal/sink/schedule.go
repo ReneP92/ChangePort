@@ -45,8 +45,13 @@ type outcome struct {
 	// next is, of a table that caught up, the end it read to in each of its
 	// topic's partitions.
 	next []int64
+	// copyOnly says only the table's resync's copy caught up, while the
+	// table itself waits for it.
+	copyOnly bool
 	// again says the table's resync has more to do now.
 	again bool
+	// err is why the account refused the sign-in.
+	err error
 }
 
 // schedule decides when a streaming destination's tables start. It does no
@@ -73,6 +78,7 @@ type scheduled struct {
 	// got.
 	reaches   bool
 	reached   []int64
+	copyOnly  bool
 	notBefore time.Time
 	failures  int
 	// ends are where the topic's partitions last ended, and waitingSince is
@@ -114,6 +120,11 @@ func (s *schedule) observe(ends map[cdc.Table][]int64, now time.Time) (upToDate 
 		}
 		moved := !slices.Equal(seen, t.ends)
 		t.ends = seen
+		if t.reaches && !t.running && passes(t.reached, seen) {
+			// The topic was made again: were it as long as before by the
+			// table's next start, the table would seem to have it all.
+			t.reached = nil
+		}
 		switch {
 		case t.running:
 			if moved && t.waitingSince.IsZero() {
@@ -122,7 +133,9 @@ func (s *schedule) observe(ends map[cdc.Table][]int64, now time.Time) (upToDate 
 		case !t.reaches:
 		case slices.Equal(seen, t.reached):
 			t.waitingSince = time.Time{}
-			upToDate = append(upToDate, t.table)
+			if !t.copyOnly {
+				upToDate = append(upToDate, t.table)
+			}
 		case t.waitingSince.IsZero():
 			t.waitingSince = now
 		}
@@ -174,7 +187,7 @@ func (s *schedule) finished(table cdc.Table, o outcome, now time.Time) {
 		s.tables = slices.DeleteFunc(s.tables, func(other *scheduled) bool { return other == t })
 	}
 	t.now = t.now || o.again
-	t.reaches, t.reached = o.kind == caughtUp, o.next
+	t.reaches, t.reached, t.copyOnly = o.kind == caughtUp, o.next, o.copyOnly
 	switch o.kind {
 	case caughtUp:
 		t.failures = 0
@@ -211,8 +224,8 @@ func (s *schedule) finished(table cdc.Table, o outcome, now time.Time) {
 	s.refused = false
 }
 
-// passes reports whether a partition ends after where a table got to in it,
-// or is one the table has not read.
+// passes reports whether a partition ends after where another list of the
+// topic's partitions has it, as where a table got to, or is not in it.
 func passes(ends, reached []int64) bool {
 	for p, end := range ends {
 		if p >= len(reached) || end > reached[p] {
@@ -231,6 +244,24 @@ func (s *schedule) startNow(tables ...cdc.Table) {
 		}
 	}
 	s.refusedUntil = time.Time{}
+}
+
+// saysWhy reports whether a refused sign-in says why the account refuses
+// the destination: the first one does, and later its trials', whose reason
+// may be another.
+func (s *schedule) saysWhy(table cdc.Table) bool {
+	return !s.refused || s.trial != nil && s.trial.table == table
+}
+
+// behind returns the tables whose last start failed or stopped.
+func (s *schedule) behind() []cdc.Table {
+	var tables []cdc.Table
+	for _, t := range s.tables {
+		if !t.reaches && !t.running {
+			tables = append(tables, t.table)
+		}
+	}
+	return tables
 }
 
 // running is how many tables' starts are under way.
