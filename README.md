@@ -565,8 +565,8 @@ matter, as CI's runners are not in AWS. It holds nothing but the tests'
 objects, set up by `hack/snowflake-test-account.sql`, which an account admin
 runs in a Snowsight worksheet:
 
-- **A cap:** the resource monitor `CHANGEPORT_MONTHLY` stops the account at 20
-  credits a month (about $40 to $60), warning the account admins at 75%.
+- **A cap:** the resource monitor `CHANGEPORT_MONTHLY` stops the account at 50
+  credits a month (about $100 to $150), warning the account admins at 75%.
   During its trial, until 27 December 2026, it stops it at 130 instead, as
   the trial's free usage pays for them. The test role may see the monitor,
   and the tests that use the account check it first (`go run
@@ -599,7 +599,7 @@ it needs a card and Upgrade in Snowsight, as a card alone does not end the
 trial, or it suspends and the tests fail. Upgrading ends the trial, and the
 credits beyond its free usage are paid for, but neither the script nor the
 check can tell, as they go by the date: when you upgrade, run `ALTER
-RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 20;` as ACCOUNTADMIN
+RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 50;` as ACCOUNTADMIN
 too. From 27 December, the tests refuse to run with more.
 
 The cap counts from the 28th of each month, 00:00 UTC, when the monitor

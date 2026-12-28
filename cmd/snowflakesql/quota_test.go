@@ -19,7 +19,7 @@ func TestQuotaDuringAndAfterTheTrial(t *testing.T) {
 		"the paid quota during the trial":    {monitor: &monitor{quota: paidQuota, level: "ACCOUNT"}, now: during},
 		"the paid quota after the trial":     {monitor: &monitor{quota: paidQuota, level: "ACCOUNT"}, now: after},
 		"less than the paid quota after it":  {monitor: &monitor{quota: 5, level: "ACCOUNT"}, now: after},
-		"the trial's quota after the trial":  {monitor: &monitor{quota: trialQuota, level: "ACCOUNT"}, now: after, want: "SET CREDIT_QUOTA = 20"},
+		"the trial's quota after the trial":  {monitor: &monitor{quota: trialQuota, level: "ACCOUNT"}, now: after, want: "SET CREDIT_QUOTA = 50"},
 		"more than the trial's quota":        {monitor: &monitor{quota: trialQuota + 1, level: "ACCOUNT"}, now: during, want: "SET CREDIT_QUOTA = 130"},
 		"a monitor of warehouses only":       {monitor: &monitor{quota: paidQuota, level: "WAREHOUSE"}, now: after, want: "does not cap the Snowflake test account"},
 		"a monitor assigned to nothing":      {monitor: &monitor{quota: paidQuota}, now: after, want: "is not assigned to the Snowflake test account"},
