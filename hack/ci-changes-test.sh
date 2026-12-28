@@ -65,6 +65,7 @@ expect "hack/custom-source-examples-test.sh" e2e_sources
 expect "hack/reading-sources-test.sh" e2e_cdc
 expect "hack/snowflake-sink-test.sh" e2e_destinations console_destinations
 expect "hack/snowflake-exactly-once-test.sh" e2e_destinations console_destinations
+expect "hack/snowflake-streaming-test.sh" e2e_destinations console_destinations
 expect "hack/snowflake-custom-sink-test.sh" e2e_destinations console_destinations
 expect "hack/custom-writer.sh" console console_destinations
 # What lands a source's tables in Snowflake runs the destinations suite,

@@ -37,6 +37,9 @@
 # then proves that every row lands exactly once, from topics of three
 # partitions, while the sink, the Connect worker and a broker are killed and
 # Snowflake refuses for a minute (hack/snowflake-exactly-once-test.sh), then
+# that a streaming destination lands every change within a minute, sends
+# Snowflake nothing while quiet and stops tables one by one
+# (hack/snowflake-streaming-test.sh), then
 # lands a custom source's topics from where they joined, exactly once
 # through a sink killed mid-merge, stopping at messages that break the
 # source's rules until they are skipped (hack/snowflake-custom-sink-test.sh);
@@ -141,6 +144,7 @@ fi
 if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"
   PARTITIONS=3 "$ROOT/hack/snowflake-exactly-once-test.sh" "$DEMO_CUSTOMER"
+  "$ROOT/hack/snowflake-streaming-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/snowflake-custom-sink-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then

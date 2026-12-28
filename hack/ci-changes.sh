@@ -157,7 +157,7 @@ while IFS= read -r file; do
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
     cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh | reading-sources-test.sh) mark "$file" e2e_cdc ;;
     custom-source-test.sh | custom-source-examples-test.sh) mark "$file" e2e_sources ;;
-    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
+    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-streaming-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh | custom-schema-test.sh) mark "$file" e2e_alerts ;;
     debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;
     # The core suite's lag test and the console's signed-in tests run

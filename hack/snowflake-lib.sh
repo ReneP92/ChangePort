@@ -83,7 +83,7 @@ DESTINATION
     go run ./cmd/snowflakesql -step run >/dev/null
   # The setup SQL grants the destination's role to the customer's
   # administrators' (SYSADMIN).
-  echo "GRANT ROLE CHANGEPORT_RUN_$(tr '[:lower:]' '[:upper:]' <<<"$id") TO ROLE CHANGEPORT_TEST;" | go run ./cmd/snowflakesql -step run >/dev/null
+  echo "GRANT ROLE CHANGEPORT_$(tr '[:lower:]-' '[:upper:]_' <<<"${destination}_$id") TO ROLE CHANGEPORT_TEST;" | go run ./cmd/snowflakesql -step run >/dev/null
   # The console's Check again, rather than waiting a minute for the retry.
   kubectl -n "$namespace" annotate snowflakedestination "$destination" --overwrite "changeport.io/check-requested=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
   for _ in $(seq 60); do
@@ -103,11 +103,22 @@ DESTINATION
     die "the sink is not ready: $(kubectl -n "$namespace" describe pods -l app.kubernetes.io/name=changeport-sink | tail -20)"
 }
 
-# The helpers below kill a destination's sink while it lands a batch. They
-# take the script's namespace, the destination's Snowflake user in user,
-# whose queries the test role sees as the setup SQL grants it the
-# destination's role, and a snowflake function that runs SQL from stdin as
-# the test user.
+# The helpers below take the script's namespace, the destination's Snowflake
+# user in user, whose queries the test role sees as the setup SQL grants it
+# the destination's role, and a snowflake function that runs SQL from stdin
+# as the test user. All but the first kill the destination's sink while it
+# lands a batch.
+
+# Prints how many of the last minutes the destination kept the warehouse
+# awake: its queries on the warehouse, each keeping it up for the minute it
+# waits before it suspends (README.md, Snowflake), joined where they
+# overlap. An extra-small warehouse uses a credit an hour awake; a test's
+# own queries mostly fall within these.
+# Usage: awake_minutes <minutes>
+awake_minutes() {
+  # shellcheck disable=SC2154 # the sourcing script's user
+  echo "WITH Q AS (SELECT START_TIME AS S, DATEADD('second', 60, END_TIME) AS E FROM TABLE(CHANGEPORT_TEST.INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(USER_NAME => '$user', END_TIME_RANGE_START => DATEADD('minute', -$1, CURRENT_TIMESTAMP()), RESULT_LIMIT => 10000)) WHERE WAREHOUSE_SIZE IS NOT NULL), M AS (SELECT S, E, MAX(E) OVER (ORDER BY S ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS P FROM Q), G AS (SELECT S, E, SUM(IFF(P IS NULL OR S > P, 1, 0)) OVER (ORDER BY S ROWS UNBOUNDED PRECEDING) AS I FROM M) SELECT ROUND(SUM(D) / 60) FROM (SELECT DATEDIFF('second', MIN(S), MAX(E)) AS D FROM G GROUP BY I);" | snowflake
+}
 
 sink_pod() { kubectl -n "$namespace" get pods -l app.kubernetes.io/name=changeport-sink -o jsonpath='{.items[0].metadata.name}'; }
 
