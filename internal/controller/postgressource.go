@@ -345,7 +345,10 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		return t.Snapshot == v1alpha1.SnapshotRunning || t.SignalledAt != nil
 	}) {
 		notifications, next, err := r.Snapshots.Notifications(ctx, source, names, status.NotificationsOffset)
-		applyNotifications(status.Tables, notifications, r.now())
+		for _, table := range applyNotifications(status.Tables, notifications, r.now()) {
+			log.Info("asking again for a snapshot that failed", "source", source.Name, "table", table.String())
+			r.forget(source, table)
+		}
 		status.NotificationsOffset = next
 		if err != nil {
 			read = false
@@ -510,7 +513,7 @@ func (r *PostgresSourceReconciler) resnapshot(ctx context.Context, source *v1alp
 	syncTables(source, status)
 	for i := range status.Tables {
 		t := &status.Tables[i]
-		t.Snapshot, t.RowsCopied, t.RowsEstimated, t.AskedAt = v1alpha1.SnapshotPending, 0, 0, nil
+		t.Snapshot, t.RowsCopied, t.RowsEstimated, t.AskedAt, t.FailedScans = v1alpha1.SnapshotPending, 0, 0, nil, 0
 		t.Message = "Copying the table again, as asked."
 		r.forget(source, cdc.Table{Schema: t.Schema, Name: t.Name})
 	}

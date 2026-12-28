@@ -261,12 +261,18 @@ include, so `Ready` keeps meaning that clients can connect.
         time, 45 of 45 copies finished at either interval, without an
         exception, in 95 to 135 seconds a round at 60 seconds and 83 to 135
         at 10. That few copies rules out frequent losses, not rare ones.
+    - Both threads starting on a table can end its copy instead: Debezium
+      skips the table with a `NullPointerException`, seen in December 2026
+      on kind, and notifies it as `SQL_EXCEPTION`, as it does whatever
+      breaks a scan. The controller asks for such a table again at once,
+      after the database checks, and says the copy failed after the third
+      time (`failedScans`).
     - It follows the progress in the notification topic, decoding the
       notifications' Avro with their schemas from the registry.
     - Each table's status shows its snapshot, Pending, Running, Done or
       Failed, and the rows copied of its rows when the snapshot started.
-    - Each notification sets a state rather than adding to one, so reading
-      notifications again changes nothing.
+    - The status keeps how far the notifications were read together with
+      the states they set, so none counts twice.
   - Snapshot rows arrive at least once, unlike changes. While transactions
     commit during a read-only snapshot, Debezium reads the current chunk
     again, so a row may arrive twice. Consumers that upsert by key, as a

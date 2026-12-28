@@ -328,6 +328,11 @@ type TableStatus struct {
 	// +optional
 	AskedAgain bool `json:"askedAgain,omitempty"`
 
+	// FailedScans is how many scans of the table's current snapshot failed
+	// so far, each of which was asked for again.
+	// +optional
+	FailedScans int32 `json:"failedScans,omitempty"`
+
 	// Resyncs are the keys of the Snowflake destinations' resyncs,
 	// <destination>/<attempt>, that the table's current or last snapshot
 	// copies it again for (docs/cdc.md, Snapshots).

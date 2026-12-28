@@ -80,14 +80,14 @@ func TestApplyNotificationsOfFailures(t *testing.T) {
 	applyNotifications(tables, []Notification{
 		note("STARTED", map[string]string{"data_collections": "public.a,public.b,public.c"}),
 		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.a", "status": "EMPTY", "total_rows_scanned": "0"}),
-		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.b", "status": "SQL_EXCEPTION"}),
+		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.b", "status": "NO_PRIMARY_KEY"}),
 		note("ABORTED", map[string]string{"data_collections": "public.c"}),
 		// Another aggregate's notifications are ignored.
 		{Type: "TABLE_SCAN_COMPLETED", AggregateType: "Initial Snapshot", Data: map[string]string{"scanned_collection": "public.c", "status": "SUCCEEDED"}},
 	}, testNow)
 	for i, want := range []struct{ state, message string }{
 		{v1alpha1.SnapshotDone, ""},
-		{v1alpha1.SnapshotFailed, "The database refused to read the table. Check that the role may read it."},
+		{v1alpha1.SnapshotFailed, "The table has no primary key, which the snapshot copies by."},
 		{v1alpha1.SnapshotFailed, "The snapshot was aborted."},
 	} {
 		if tables[i].Snapshot != want.state || tables[i].Message != want.message {
@@ -154,7 +154,7 @@ func TestATableStaysCopiedOnceASnapshotSucceeded(t *testing.T) {
 	status := v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotPending}}}
 	table := &status.Tables[0]
 
-	applyNotifications(status.Tables, scanned("SQL_EXCEPTION"), time.Now())
+	applyNotifications(status.Tables, scanned("SKIPPED"), time.Now())
 	if table.Snapshot != v1alpha1.SnapshotFailed || table.Copied {
 		t.Errorf("after its first copy failed, the table is %+v, want it not copied", *table)
 	}
@@ -169,7 +169,7 @@ func TestATableStaysCopiedOnceASnapshotSucceeded(t *testing.T) {
 	if table.Snapshot != v1alpha1.SnapshotPending || !table.Copied {
 		t.Errorf("as a resync copies it again, the table is %+v, want it copied still", *table)
 	}
-	applyNotifications(status.Tables, scanned("SQL_EXCEPTION"), time.Now())
+	applyNotifications(status.Tables, scanned("SKIPPED"), time.Now())
 	if table.Snapshot != v1alpha1.SnapshotFailed || !table.Copied {
 		t.Errorf("after the resync's copy failed, the table is %+v, want it copied still", *table)
 	}

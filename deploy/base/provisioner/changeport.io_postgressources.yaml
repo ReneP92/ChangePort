@@ -461,6 +461,12 @@ spec:
                         Copied says a snapshot has copied the table's existing rows in full
                         once, which one that copies them again, for a resync, does not undo.
                       type: boolean
+                    failedScans:
+                      description: |-
+                        FailedScans is how many scans of the table's current snapshot failed
+                        so far, each of which was asked for again.
+                      format: int32
+                      type: integer
                     message:
                       description: Message says why the snapshot waits or failed.
                       type: string

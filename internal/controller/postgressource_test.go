@@ -937,6 +937,54 @@ func TestSourceAsksAgainForAnUnansweredSnapshot(t *testing.T) {
 	}
 }
 
+// A scan Debezium gives up on, as when its own threads race over the table,
+// is asked for again at once, and failed only when that does not help.
+func TestSourceAsksAgainForASnapshotThatFailed(t *testing.T) {
+	source := handedOver()
+	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
+	snapshots := &fakeSnapshots{}
+	r.Snapshots = snapshots
+	reconcileSource(t, r)
+	scanned := func(status string) v1alpha1.TableStatus {
+		snapshots.notifications = append(snapshots.notifications, note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "status": status}))
+		reconcileSource(t, r)
+		return getSource(t, c).Status.Tables[0]
+	}
+	asked := func() int {
+		n := 0
+		for _, signal := range snapshots.signals {
+			if slices.Contains(signal, "public.orders") {
+				n++
+			}
+		}
+		return n
+	}
+	for try := 2; try <= 3; try++ {
+		if orders := scanned("SQL_EXCEPTION"); asked() != try || orders.Snapshot != v1alpha1.SnapshotRunning {
+			t.Fatalf("after %d failures, asked %d times and orders = %+v, want it asked for again", try-1, asked(), orders)
+		}
+	}
+	const message = "The connector could not read the table in 3 tries. Check that the role may read it."
+	if orders := scanned("SQL_EXCEPTION"); asked() != 3 || orders.Snapshot != v1alpha1.SnapshotFailed || orders.Message != message {
+		t.Errorf("after 3 failures, asked %d times and orders = %+v, want it failed", asked(), orders)
+	}
+
+	// Copied again on request, it has its tries anew.
+	source = getSource(t, c)
+	source.Annotations = map[string]string{v1alpha1.ResnapshotAnnotation: "1"}
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSource(t, r)
+	if orders := scanned("SQL_EXCEPTION"); asked() != 5 || orders.Snapshot != v1alpha1.SnapshotRunning {
+		t.Errorf("after a new copy's first failure, asked %d times and orders = %+v, want it asked for again", asked(), orders)
+	}
+	if orders := scanned("SUCCEEDED"); orders.Snapshot != v1alpha1.SnapshotDone || orders.FailedScans != 0 {
+		t.Errorf("after a copy succeeded, orders = %+v, want it done", orders)
+	}
+}
+
 // A table that fails its checks waits, and does not hold up the others.
 func TestSourceSnapshotOfATableThatFailsItsChecks(t *testing.T) {
 	source := handedOver()
