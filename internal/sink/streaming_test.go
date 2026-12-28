@@ -12,6 +12,7 @@ import (
 
 	sf "github.com/snowflakedb/gosnowflake"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -224,5 +225,32 @@ func TestWithCopy(t *testing.T) {
 		if got := withCopy(c.table, c.copied, c.copyOnly); got.kind != c.want.kind || !slices.Equal(got.next, c.want.next) || got.copyOnly != c.want.copyOnly {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+// Its new topic may be as long as the old one, so that only its ID tells
+// that the table has not read it. The Kafka client answers with metadata up
+// to 5 seconds old unless it is asked not to.
+func TestATopicMadeAgainIsListedAsItIsNow(t *testing.T) {
+	s := newSource(t)
+	s.poll(insert(1, "a"))
+	client, err := kgo.NewClient(s.kafka()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	list := func() topicState {
+		t.Helper()
+		states, err := listTopics(t.Context(), client, []string{notesTopic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return states[notesTopic]
+	}
+	before := list()
+	s.remake()
+	s.poll(insert(2, "b"))
+	if now := list(); now.id == before.id || !slices.Equal(now.ends(), before.ends()) {
+		t.Errorf("made again as long as before, the topic is %+v, and was %+v: want another ID", now, before)
 	}
 }

@@ -39,7 +39,7 @@ func (e *Engine) runStreaming(ctx context.Context, latest func() (Destination, t
 	defer e.pace(ctx, first)()
 	e.Metrics.streaming(first.Name)
 
-	starter := &starter{engine: e, open: func(ctx context.Context) (*Session, error) { return OpenSession(ctx, db) }, admin: kadm.NewClient(client)}
+	starter := &starter{engine: e, open: func(ctx context.Context) (*Session, error) { return OpenSession(ctx, db) }, client: client, admin: kadm.NewClient(client)}
 	stream := stream{
 		every: lookEvery,
 		wake:  wake,
@@ -150,6 +150,7 @@ func listEnds(ctx context.Context, admin *kadm.Client, topics []string) (map[str
 type starter struct {
 	engine *Engine
 	open   func(context.Context) (*Session, error)
+	client *kgo.Client
 	admin  *kadm.Client
 
 	// mu guards what the first start does for all: aborted says the open
@@ -185,7 +186,7 @@ func (s *starter) run(ctx context.Context, session *Session, d Destination, t De
 	if err := s.ready(ctx, session, d); err != nil {
 		return s.notStarted(ctx, d, t, err)
 	}
-	kafka, err := listTopics(ctx, s.admin, []string{topic})
+	kafka, err := listTopics(ctx, s.client, []string{topic})
 	if err != nil {
 		return s.notStarted(ctx, d, t, fmt.Errorf("list the topic: %w", err))
 	}

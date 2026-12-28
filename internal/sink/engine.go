@@ -16,7 +16,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
@@ -479,7 +481,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	for i, t := range d.Tables {
 		topics[i] = d.topic(t)
 	}
-	kafka, err := listTopics(ctx, kadm.NewClient(client), topics)
+	kafka, err := listTopics(ctx, client, topics)
 	if err != nil {
 		return e.failedAll(ctx, d, fmt.Errorf("list the topics: %w", err))
 	}
@@ -569,12 +571,11 @@ func (k topicState) started() bool {
 }
 
 // listTopics returns the topics' IDs, and their partitions' first offsets
-// and the ends of what the source committed.
-func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[string]topicState, error) {
-	metadata, err := admin.Metadata(ctx, topics...)
-	if err != nil {
-		return nil, err
-	}
+// and the ends of what the source committed. The IDs are asked for last: a
+// topic made again meanwhile then has its new ID with its old offsets, which
+// stops its table, and not its old ID with offsets of other changes.
+func listTopics(ctx context.Context, client *kgo.Client, topics []string) (map[string]topicState, error) {
+	admin := kadm.NewClient(client)
 	starts, err := admin.ListStartOffsets(ctx, topics...)
 	if err != nil {
 		return nil, err
@@ -583,13 +584,17 @@ func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	details, err := describeTopics(ctx, client, topics)
+	if err != nil {
+		return nil, err
+	}
 	states := map[string]topicState{}
 	for _, topic := range topics {
-		detail, ok := metadata.Topics[topic]
-		if !ok || detail.Err != nil || len(detail.Partitions) == 0 {
+		detail, ok := details[topic]
+		if !ok || detail.ErrorCode != 0 || len(detail.Partitions) == 0 {
 			continue
 		}
-		state := topicState{exists: true, id: hex.EncodeToString(detail.ID[:]), partitions: make([]partitionState, len(detail.Partitions))}
+		state := topicState{exists: true, id: hex.EncodeToString(detail.TopicID[:]), partitions: make([]partitionState, len(detail.Partitions))}
 		for p := range state.partitions {
 			start, okStart := starts.Lookup(topic, int32(p))
 			end, okEnd := ends.Lookup(topic, int32(p))
@@ -606,6 +611,32 @@ func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[s
 		states[topic] = state
 	}
 	return states, nil
+}
+
+// describeTopics returns the topics as Kafka has them now: kadm answers from
+// the client's cache, up to 5 seconds old, which would give a topic made
+// again its old ID.
+func describeTopics(ctx context.Context, client *kgo.Client, topics []string) (map[string]kmsg.MetadataResponseTopic, error) {
+	request := kmsg.NewPtrMetadataRequest()
+	for _, topic := range topics {
+		asked := kmsg.NewMetadataRequestTopic()
+		asked.Topic = &topic
+		request.Topics = append(request.Topics, asked)
+	}
+	response, err := request.RequestWith(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	details := map[string]kmsg.MetadataResponseTopic{}
+	for _, detail := range response.Topics {
+		if detail.ErrorCode == kerr.TopicAuthorizationFailed.Code {
+			return nil, kerr.TopicAuthorizationFailed
+		}
+		if detail.Topic != nil {
+			details[*detail.Topic] = detail
+		}
+	}
+	return details, nil
 }
 
 // tableRun is one catch-up of one table.
