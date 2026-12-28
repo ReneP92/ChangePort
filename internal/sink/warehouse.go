@@ -33,7 +33,8 @@ const (
 const partitionColumnSQL = columnPartition + " NUMBER(10,0) NOT NULL DEFAULT 0"
 
 // batchTable and batchStage are a session's own: the temporary table a
-// batch loads into and the stage its file is put on, when it has one.
+// batch too large for its MERGE loads into, and the stage its file is put
+// on, when it has one.
 const (
 	batchTable = `"_CHANGEPORT_BATCH"`
 	batchStage = `"_CHANGEPORT_BATCH"`
@@ -52,6 +53,12 @@ const (
 // itself; were it lower, the driver's stage would take the arrays, which
 // lands them alike, if slower than the sink's file.
 const defaultArrayThreshold = 65280
+
+// defaultInlineBytes is the largest batch, as JSON, that its MERGE takes as
+// one bound value by default. It saves the two statements that load the
+// batch table, a fifth of what a small batch costs in Snowflake's cloud
+// services, which cost as much for one row as for thousands.
+const defaultInlineBytes = 256 << 10
 
 // Position is where a table's merges have got to in its topic, partition
 // by partition: the offsets table has a row of each.
@@ -117,9 +124,19 @@ type Session struct {
 	// resyncs' copies, and retentionDays is its Time Travel.
 	table, destination, offsets, copyPrefix string
 	retentionDays                           int
-	// arrayThreshold is how many values a batch binds as arrays at most;
-	// a larger batch is put on the stage as a file.
-	arrayThreshold int
+	// inlineBytes is the largest batch its MERGE takes itself, and
+	// arrayThreshold how many values a larger one binds as arrays at most;
+	// one larger still is put on the stage as a file.
+	inlineBytes, arrayThreshold int
+	// batch is the loaded batch.
+	batch batchSource
+}
+
+// batchSource is where a statement reads the loaded batch from: the batch
+// table, or the statement's own bound value.
+type batchSource struct {
+	from string
+	args []any
 }
 
 // OpenSession opens a session as the destination's user, whose database and
@@ -129,7 +146,7 @@ func OpenSession(ctx context.Context, db *sql.DB) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Session{conn: conn, arrayThreshold: defaultArrayThreshold}, nil
+	return &Session{conn: conn, inlineBytes: defaultInlineBytes, arrayThreshold: defaultArrayThreshold}, nil
 }
 
 // take has the session work on one of a destination's warehouse tables:
@@ -337,24 +354,30 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 	return err
 }
 
-// Load puts a folded batch into the session's batch table, which it makes
-// anew: a text column for each of the table's columns, with a mask of their
-// nulls, as bound arrays of text cannot hold nulls, and the rows' offsets,
-// deletes, commit times, unchanged columns and partitions. A batch of more values than
-// gosnowflake binds as arrays itself goes as a file, put on the session's
-// stage and copied, which CHA-89's spike found faster.
+// Load has the session's next merges take a folded batch: a text for each of
+// the table's columns, with a mask of their nulls, as bound arrays of text
+// cannot hold nulls, and the rows' offsets, deletes, commit times, unchanged
+// columns and partitions. A small batch goes with the MERGE. Another is put
+// into the session's batch table, made anew; one of more values than
+// gosnowflake binds as arrays itself as a file, put on the session's stage
+// and copied, which CHA-89's spike found faster.
 func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
-	var columns []string
-	for i := range table.Columns {
-		columns = append(columns, batchColumn(i)+" TEXT")
-	}
-	columns = append(columns, "_NULLS TEXT", "_UNCHANGED TEXT", "_OFFSET TEXT", "_DELETED TEXT", "_CHANGED_AT TEXT", "_PARTITION TEXT")
-	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, ", ")+")"+retentionSQL(0)); err != nil {
-		return fmt.Errorf("create the batch table: %w", err)
-	}
 	values, err := batchValues(table, rows)
 	if err != nil {
 		return err
+	}
+	columns := batchColumns(table)
+	inline, ok, err := inlineBatch(columns, values, len(rows), s.inlineBytes)
+	if err != nil {
+		return err
+	}
+	if ok {
+		s.batch = inline
+		return nil
+	}
+	s.batch = batchSource{from: batchTable}
+	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, " TEXT, ")+" TEXT)"+retentionSQL(0)); err != nil {
+		return fmt.Errorf("create the batch table: %w", err)
 	}
 	// gosnowflake binds through its own stage from the threshold on.
 	if len(rows)*len(values) < s.arrayThreshold {
@@ -370,6 +393,44 @@ func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
 		return nil
 	}
 	return s.loadFile(ctx, values, len(rows))
+}
+
+// batchColumns are a batch's columns, in the order of batchValues.
+func batchColumns(table *Table) []string {
+	var columns []string
+	for i := range table.Columns {
+		columns = append(columns, batchColumn(i))
+	}
+	return append(columns, "_NULLS", "_UNCHANGED", "_OFFSET", "_DELETED", "_CHANGED_AT", "_PARTITION")
+}
+
+// inlineBatch is a batch of n rows as one bound value, a JSON array of each
+// row's values, or false if it takes more than most bytes.
+func inlineBatch(columns []string, values [][]string, n, most int) (batchSource, bool, error) {
+	size := 0
+	for _, column := range values {
+		for _, value := range column {
+			size += len(value)
+		}
+	}
+	if size > most {
+		return batchSource{}, false, nil
+	}
+	rows := make([][]string, n)
+	for r := range rows {
+		for i := range values {
+			rows[r] = append(rows[r], values[i][r])
+		}
+	}
+	text, err := json.Marshal(rows)
+	if err != nil || len(text) > most {
+		return batchSource{}, false, err
+	}
+	selected := make([]string, len(columns))
+	for i, column := range columns {
+		selected[i] = fmt.Sprintf("VALUE[%d]::TEXT AS %s", i, column)
+	}
+	return batchSource{from: "(SELECT " + strings.Join(selected, ", ") + " FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?))))", args: []any{string(text)}}, true, nil
 }
 
 // loadFile puts the batch's values on the session's stage as a CSV file and
@@ -439,7 +500,7 @@ func batchValues(table *Table, rows []Row) ([][]string, error) {
 	return values, nil
 }
 
-// batchSelect selects the batch table's rows as a warehouse table's columns
+// batchSelect selects a batch's rows as a warehouse table's columns
 // take them, with each row's partition: every column, or the key's alone.
 func batchSelect(table *Table, keyOnly bool) []string {
 	var selected []string
@@ -468,7 +529,7 @@ func keyJoin(table *Table) string {
 	return strings.Join(on, " AND ")
 }
 
-// mergeSQL MERGEs the batch table into a warehouse table: each row of the
+// mergeSQL MERGEs a batch, read from batch, into a warehouse table: each row of the
 // batch, one per key, lands unless the warehouse's row holds a later change,
 // so that a batch merged twice changes nothing, or its partition was
 // truncated after it. A column the batch did not change keeps the
@@ -476,7 +537,7 @@ func keyJoin(table *Table) string {
 // had a value in, those its first change did not change, until a later
 // change gives them. Guarded, it merges nothing unless no key of the batch
 // moved partitions, as movedSQL counts them.
-func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded bool) string {
+func mergeSQL(warehouseTable string, table *Table, batch, offsets string, copy, guarded bool) string {
 	var set, insert, values []string
 	for i, column := range table.Columns {
 		name := snowflake.Identifier(column.Name)
@@ -500,7 +561,7 @@ func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded
 		where += " AND $MOVED = 0"
 	}
 	return "MERGE INTO " + snowflake.Identifier(warehouseTable) + " T USING (SELECT B.* FROM (SELECT " + strings.Join(batchSelect(table, false), ", ") +
-		" FROM " + batchTable + ") B LEFT JOIN " + offsets + " O ON O.TABLE_NAME = ? AND O.PARTITION = B._PARTITION WHERE " + where +
+		" FROM " + batch + ") B LEFT JOIN " + offsets + " O ON O.TABLE_NAME = ? AND O.PARTITION = B._PARTITION WHERE " + where +
 		") S ON " + keyJoin(table) +
 		" WHEN MATCHED AND S._OFFSET > T." + columnOffset + " THEN UPDATE SET " + strings.Join(set, ", ") +
 		" WHEN NOT MATCHED THEN INSERT (" + strings.Join(insert, ", ") + ") VALUES (" + strings.Join(values, ", ") + ")"
@@ -510,14 +571,14 @@ func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded
 // holds from another partition than the batch's change of them, which a
 // topic's writers hashing keys alike never makes: the key's changes are no
 // longer in one partition's order.
-func movedSQL(warehouseTable string, table *Table) string {
-	return "SET MOVED = (SELECT COUNT(*) FROM (" + movedRowsSQL(warehouseTable, table, "1") + "))"
+func movedSQL(warehouseTable string, table *Table, batch string) string {
+	return "SET MOVED = (SELECT COUNT(*) FROM (" + movedRowsSQL(warehouseTable, table, batch, "1") + "))"
 }
 
 // movedRowsSQL selects, of the batch's rows whose key moved partitions, the
 // columns given.
-func movedRowsSQL(warehouseTable string, table *Table, columns string) string {
-	return "SELECT " + columns + " FROM (SELECT " + strings.Join(batchSelect(table, true), ", ") + " FROM " + batchTable + ") S JOIN " +
+func movedRowsSQL(warehouseTable string, table *Table, batch, columns string) string {
+	return "SELECT " + columns + " FROM (SELECT " + strings.Join(batchSelect(table, true), ", ") + " FROM " + batch + ") S JOIN " +
 		snowflake.Identifier(warehouseTable) + " T ON " + keyJoin(table) + " WHERE T." + columnPartition + " IS DISTINCT FROM S._PARTITION"
 }
 
@@ -559,10 +620,12 @@ func positionSQL(offsets string, w write, partitions int) string {
 
 // write is where a transaction writes: a warehouse table, or a resync's
 // copy, and whether into its table; and for a merge whose keys may have
-// moved partitions, the statement that counts them first.
+// moved partitions, the statement that counts them first, with its bound
+// values.
 type write struct {
 	copy, merged bool
 	moved        string
+	movedArgs    []any
 }
 
 // Merge MERGEs the loaded batch into the warehouse table and records the
@@ -574,16 +637,17 @@ type write struct {
 func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position, copy bool) (merged int64, moved bool, err error) {
 	w := write{copy: copy, merged: true}
 	if len(to.Partitions) > 1 {
-		w.moved = movedSQL(warehouseTable, table)
+		w.moved, w.movedArgs = movedSQL(warehouseTable, table, s.batch.from), s.batch.args
 	}
-	changed, movedKeys, err := s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets, copy, w.moved != ""), []any{warehouseTable}, warehouseTable, to, w)
+	args := append(slices.Clone(s.batch.args), warehouseTable)
+	changed, movedKeys, err := s.commit(ctx, mergeSQL(warehouseTable, table, s.batch.from, s.offsets, copy, w.moved != ""), args, warehouseTable, to, w)
 	return changed, movedKeys > 0, err
 }
 
 // MovedRows returns the partitions and offsets of the loaded batch's rows
 // whose keys the warehouse table holds from another partition.
 func (s *Session) MovedRows(ctx context.Context, warehouseTable string, table *Table) ([]Row, error) {
-	rows, err := s.conn.QueryContext(ctx, movedRowsSQL(warehouseTable, table, "S._PARTITION, S._OFFSET"))
+	rows, err := s.conn.QueryContext(ctx, movedRowsSQL(warehouseTable, table, s.batch.from, "S._PARTITION, S._OFFSET"), s.batch.args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the keys that moved partitions: %w", err)
 	}
@@ -643,6 +707,7 @@ func (s *Session) commit(ctx context.Context, statement string, args []any, ware
 	if err != nil {
 		return 0, 0, err
 	}
+	args = append(slices.Clone(w.movedArgs), args...)
 	for partition, at := range to.Partitions {
 		args = append(args, warehouseTable, to.Topic, to.TopicID, partition, at.Next, at.TruncatedAt)
 	}

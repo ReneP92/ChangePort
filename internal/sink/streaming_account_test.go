@@ -90,7 +90,7 @@ func TestAStreamLandsTheSourcesRows(t *testing.T) {
 	e.BatchChanges = 0
 	d := streamingDestination(account)
 	d.Tables = append(d.Tables, DestinationTable{Table: copiesTable, Warehouse: "COPIES"})
-	run := runEngine(t, e, d)
+	runEngine(t, e, d)
 
 	for i, until := int64(0), time.Now().Add(time.Minute); time.Now().Before(until); i++ {
 		sent := len(s.sent)
@@ -115,10 +115,7 @@ func TestAStreamLandsTheSourcesRows(t *testing.T) {
 	eventually(t, "every change of both tables", func() bool {
 		return landed(t, db) == want && query(t, db, "SELECT ID, IFF("+columnDeleted+", 'deleted', NOTE) FROM COPIES ORDER BY ID") == want
 	})
-	run.stop()
-	if next := end(t, s); committed(t, s) != next {
-		t.Errorf("the group's offset %d is not the topic's end %d", committed(t, s), next)
-	}
+	eventually(t, "the group's offset at the topic's end", func() bool { return committed(t, s) == end(t, s) })
 }
 
 func TestAStreamKilledBetweenAnyTwoStepsLandsTheSame(t *testing.T) {

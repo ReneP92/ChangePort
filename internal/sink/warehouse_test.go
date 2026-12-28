@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -80,21 +81,22 @@ func fold(t *testing.T, table *Table, changes []Change) []Row {
 	return rows
 }
 
-func TestEveryTypeMergesAlikeFromArraysAndFiles(t *testing.T) {
+func TestEveryTypeMergesAlikeHoweverItLoads(t *testing.T) {
 	t.Parallel()
 	db, _ := testAccount(t)
 	table, changes := capturedRows(t)
 	rows := fold(t, table, changes)
-	arrays, files := openSession(t, db, "ARRAYS"), openSession(t, db, "FILES")
-	files.arrayThreshold = 0
+	inline, arrays, files := openSession(t, db, "INLINE"), openSession(t, db, "ARRAYS"), openSession(t, db, "FILES")
+	arrays.inlineBytes, files.inlineBytes, files.arrayThreshold = 0, 0, 0
 
 	if merged := mergeRows(t, arrays, "ARRAYS", table, rows, 10); merged != int64(len(rows)) {
 		t.Errorf("merged %d rows, want %d", merged, len(rows))
 	}
 	mergeRows(t, files, "FILES", table, rows, 10)
+	mergeRows(t, inline, "INLINE", table, rows, 10)
 
-	// Both land every column alike: neither table has a row the other lacks.
-	for _, pair := range [][2]string{{"ARRAYS", "FILES"}, {"FILES", "ARRAYS"}} {
+	// All land every column alike: no table has a row another lacks.
+	for _, pair := range [][2]string{{"ARRAYS", "FILES"}, {"FILES", "ARRAYS"}, {"ARRAYS", "INLINE"}, {"INLINE", "ARRAYS"}} {
 		if differ := query(t, db, "SELECT COUNT(*) FROM (SELECT * EXCLUDE ("+columnSyncedAt+") FROM "+pair[0]+
 			" MINUS SELECT * EXCLUDE ("+columnSyncedAt+") FROM "+pair[1]+")"); differ != "0" {
 			t.Errorf("%s has %s rows %s does not", pair[0], differ, pair[1])
@@ -176,14 +178,42 @@ func TestNullsAreNotEmptyTexts(t *testing.T) {
 		textChange(0, 1, OpCreate, ""), textChange(1, 2, OpCreate, nil), textChange(2, 3, OpCreate, `a "quoted", multi-line`+"\nnote, with \\ and '"),
 		textChange(3, 4, OpCreate, `\N`), textChange(4, 5, OpCreate, "NULL"),
 	})
-	arrays, files := openSession(t, db, "ARRAYS"), openSession(t, db, "FILES")
-	files.arrayThreshold = 0
+	inline, arrays, files := openSession(t, db, "INLINE"), openSession(t, db, "ARRAYS"), openSession(t, db, "FILES")
+	arrays.inlineBytes, files.inlineBytes, files.arrayThreshold = 0, 0, 0
+	mergeRows(t, inline, "INLINE", table, rows, 3)
 	mergeRows(t, arrays, "ARRAYS", table, rows, 3)
 	mergeRows(t, files, "FILES", table, rows, 3)
-	for _, name := range []string{"ARRAYS", "FILES"} {
+	for _, name := range []string{"INLINE", "ARRAYS", "FILES"} {
 		got := query(t, db, "SELECT ID, NOTE IS NULL, LENGTH(NOTE), NOTE = ? FROM "+name+" ORDER BY ID", `a "quoted", multi-line`+"\nnote, with \\ and '")
 		if want := "1 false 0 false\n2 true <null> <null>\n3 false 41 true\n4 false 2 false\n5 false 4 false"; got != want {
 			t.Errorf("%s:\n%s\nwant\n%s", name, got, want)
+		}
+	}
+}
+
+// Texts JSON escapes, or cannot hold, land as they are.
+func TestUnusualTextsLandAlikeHoweverTheyLoad(t *testing.T) {
+	t.Parallel()
+	db, _ := testAccount(t)
+	table := textTable(t)
+	texts := []string{
+		"<a href='x'>&amp;</a>", `\u0041 \x41 \`, "tab\tand\x01control\x1f\x7f", "line\u2028and\u2029paragraph",
+		"\U0001F600 caf\u00e9 cafe\u0301", "nul\x00inside", `{"a": [1, null]}`, " spaces ",
+	}
+	var changes []Change
+	for i, text := range texts {
+		changes = append(changes, textChange(int64(i), int64(i), OpCreate, text))
+	}
+	rows := fold(t, table, changes)
+	inline, arrays := openSession(t, db, "INLINE"), openSession(t, db, "ARRAYS")
+	arrays.inlineBytes = 0
+	mergeRows(t, inline, "INLINE", table, rows, 3)
+	mergeRows(t, arrays, "ARRAYS", table, rows, 3)
+	for i, text := range texts {
+		for _, name := range []string{"INLINE", "ARRAYS"} {
+			if got, want := query(t, db, "SELECT HEX_ENCODE(NOTE) FROM "+name+" WHERE ID = ?", i), strings.ToUpper(hex.EncodeToString([]byte(text))); got != want {
+				t.Errorf("%s holds %q as %s, want %s", name, text, got, want)
+			}
 		}
 	}
 }
