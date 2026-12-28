@@ -688,10 +688,13 @@ func (r *PostgresSourceReconciler) now() time.Time {
 	return time.Now()
 }
 
-// readSlot reads the source's slot into its status and metrics. A database that cannot be reached leaves the last reading.
+// readSlot reads the source's slot into its status and metrics. A database
+// that cannot be reached leaves the last reading, whose metrics a controller
+// that started since does not have.
 func (r *PostgresSourceReconciler) readSlot(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names, status *v1alpha1.PostgresSourceStatus) {
 	connection, err := r.connection(ctx, source, names)
 	if err != nil {
+		recordLastReading(source, status.Slot)
 		return
 	}
 	// Before the reading, as everything written until then is before where
@@ -700,6 +703,7 @@ func (r *PostgresSourceReconciler) readSlot(ctx context.Context, source *v1alpha
 	state, err := r.Database.Slot(ctx, connection, names.Slot)
 	if err != nil {
 		r.positions.unread(source.UID)
+		recordLastReading(source, status.Slot)
 		ctrl.LoggerFrom(ctx).Info("could not read the slot", "source", source.Name, "error", err.Error())
 		return
 	}

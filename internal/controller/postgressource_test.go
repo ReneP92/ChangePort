@@ -466,6 +466,27 @@ func TestSourceReadsItsSlot(t *testing.T) {
 	if got := testutil.ToFloat64(slotChecked.WithLabelValues("acme", "app")); got != float64(testNow.Unix()) {
 		t.Errorf("after a failed reading, checked at %v, want the last reading's time", got)
 	}
+	// So does one that started since, whose metrics are gone.
+	behindSince := metav1.NewTime(testNow.Add(-time.Minute))
+	source := getSource(t, c)
+	source.Status.Slot.BehindSince = &behindSince
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	forgetSourceMetrics(source)
+	reconcileSource(t, r)
+	for name, test := range map[string]struct {
+		gauge *prometheus.GaugeVec
+		want  float64
+	}{
+		"retained WAL":    {retainedWAL, 123_456},
+		"slot checked at": {slotChecked, float64(testNow.Unix())},
+		"behind":          {sourceBehind, 60},
+	} {
+		if got := testutil.ToFloat64(test.gauge.WithLabelValues("acme", "app")); got != test.want {
+			t.Errorf("after a restart and a failed reading, %s = %v, want the last reading's %v", name, got, test.want)
+		}
+	}
 
 	// A lost slot says so; without max_slot_wal_keep_size, there is no
 	// safe size.

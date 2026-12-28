@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sf "github.com/snowflakedb/gosnowflake"
@@ -57,6 +60,79 @@ func TestStreamingTablesShareTheirMemory(t *testing.T) {
 	grown[0].release()
 	if _, err := e.takeMemory(t.Context()); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestTablesFarBehindLeaveOthersMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const merge = 20 * time.Second
+		e := &Engine{StreamingBytes: 128 << 20}
+		ctx, stop := context.WithCancel(t.Context())
+		var backlogs sync.WaitGroup
+		defer backlogs.Wait()
+		defer stop()
+		var large atomic.Int32
+		for range 2 {
+			backlogs.Go(func() {
+				m, err := e.takeMemory(ctx)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer m.release()
+				for m.next(ctx, true) == nil && ctx.Err() == nil {
+					if m.batchBytes(DefaultBatchBytes) == DefaultBatchBytes {
+						large.Add(1)
+					}
+					time.Sleep(merge)
+				}
+			})
+		}
+		for range 100 {
+			time.Sleep(gatherFor)
+			asked := time.Now()
+			soon, cancel := context.WithTimeout(ctx, time.Hour)
+			m, err := e.takeMemory(soon)
+			cancel()
+			if waited := time.Since(asked); err != nil || waited > merge {
+				t.Fatalf("a table with little to land waited %s for the tables far behind, want at most their batch's %s: %v", waited, merge, err)
+			}
+			time.Sleep(2 * time.Second)
+			m.release()
+		}
+		stop()
+		backlogs.Wait()
+		if large.Load() == 0 {
+			t.Error("the tables far behind never had a large batch")
+		}
+		if !e.streamingMemory.TryAcquire(128 << 20) {
+			t.Error("memory was kept")
+		}
+	})
+}
+
+func TestADestinationMadeAgainIsMadeReadyAnew(t *testing.T) {
+	made := func(id string) Destination {
+		names, err := snowflake.NamesFor("warehouse", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := notesDestination(snowflake.Account{})
+		d.Name, d.Names = "warehouse", names
+		return d
+	}
+	e, before, again := &Engine{}, made("aaaaaa"), made("bbbbbb")
+	e.remember(before, "NOTES", nil)
+	e.verify(before, "NOTES", &Table{})
+	prepared := func(d Destination) bool {
+		_, ok := e.preparedTable(d, "NOTES")
+		return ok
+	}
+	if !prepared(before) || e.verifiedColumns(before, "NOTES") == nil {
+		t.Error("the engine forgot the table it made ready")
+	}
+	if prepared(again) || e.verifiedColumns(again, "NOTES") != nil {
+		t.Error("a destination made again under the name takes the earlier one's table for its own")
 	}
 }
 

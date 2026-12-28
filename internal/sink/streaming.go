@@ -75,7 +75,7 @@ func (e *Engine) pace(ctx context.Context, d Destination) func() {
 	}
 	e.paced[d.Name] = paced
 	return func() {
-		paced.close(ctx)
+		paced.close(ctx, d.Name)
 		e.pacedMu.Lock()
 		defer e.pacedMu.Unlock()
 		delete(e.paced, d.Name)
@@ -266,10 +266,30 @@ func (e *Engine) takeMemory(ctx context.Context) (*memory, error) {
 	return &memory{of: e.streamingMemory, held: streamingBatch}, nil
 }
 
+// next has a start go on after a batch it is done with. It waits behind the
+// starts that wait for their memory, so that tables far behind, whose starts
+// take hours, hold up the others for a batch at most. After a batch that
+// filled its part, the next may be a large one.
+func (m *memory) next(ctx context.Context, full bool) error {
+	if m == nil {
+		return nil
+	}
+	m.release()
+	m.held = 0
+	if err := m.of.Acquire(ctx, streamingBatch); err != nil {
+		return err
+	}
+	m.held = streamingBatch
+	if full {
+		m.grow()
+	}
+	return nil
+}
+
 // grow takes enough for a batch of DefaultBatchBytes, if it is free now:
 // waiting for it, two tables could wait for each other.
 func (m *memory) grow() {
-	if m != nil && m.held < DefaultBatchBytes && m.of.TryAcquire(DefaultBatchBytes-m.held) {
+	if m.held < DefaultBatchBytes && m.of.TryAcquire(DefaultBatchBytes-m.held) {
 		m.held = DefaultBatchBytes
 	}
 }

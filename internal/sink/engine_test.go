@@ -31,17 +31,19 @@ type reports struct {
 	resync *v1alpha1.TableResync
 }
 
-func (r *reports) Report(_ context.Context, _ string, progress Progress) error {
+func (r *reports) Report(_ context.Context, _ string, progress ...Progress) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if progress.resyncOnly {
-		r.resync = progress.Resync
-		return nil
-	}
-	r.last = progress
-	r.merged += progress.Merged
-	if len(r.states) == 0 || r.states[len(r.states)-1] != progress.State {
-		r.states = append(r.states, progress.State)
+	for _, p := range progress {
+		if p.resyncOnly {
+			r.resync = p.Resync
+			continue
+		}
+		r.last = p
+		r.merged += p.Merged
+		if len(r.states) == 0 || r.states[len(r.states)-1] != p.State {
+			r.states = append(r.states, p.State)
+		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -15,13 +16,15 @@ import (
 // writes are the reports written, in order.
 type writes struct {
 	mu       sync.Mutex
+	calls    int
 	progress []Progress
 }
 
-func (w *writes) Report(_ context.Context, _ string, progress Progress) error {
+func (w *writes) Report(_ context.Context, _ string, progress ...Progress) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.progress = append(w.progress, progress)
+	w.calls++
+	w.progress = append(w.progress, progress...)
 	return nil
 }
 
@@ -80,6 +83,29 @@ func TestReportsArePaced(t *testing.T) {
 			}
 		})
 	})
+	t.Run("the tables of a destination share their writes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const tables, minutes = 50, 10
+			written := &writes{}
+			r := newPacedReporter(written)
+			for round := range minutes * 4 {
+				for i := range tables {
+					report(t, r, merging(fmt.Sprintf("table_%d", i), 1))
+					time.Sleep(gatherFor / tables)
+				}
+				if round == 0 {
+					written.calls = 0
+				}
+			}
+			r.close(t.Context(), "warehouse")
+			if most := minutes*int(time.Minute/reportEvery) + 1; written.calls > most {
+				t.Errorf("50 busy tables wrote the status %d times in %d minutes, want at most %d", written.calls, minutes, most)
+			}
+			if got := rowsOf(written.all()); got != tables*minutes*4 {
+				t.Errorf("wrote %d rows, want %d", got, tables*minutes*4)
+			}
+		})
+	})
 	t.Run("a stop is said at once", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			written := &writes{}
@@ -91,7 +117,7 @@ func TestReportsArePaced(t *testing.T) {
 			if len(got) != 2 || got[1].State != v1alpha1.TableStopped || got[1].Message != "No privilege." || rowsOf(got) != 12 {
 				t.Errorf("wrote %+v, want the stop with the 7 rows before it", got)
 			}
-			r.close(t.Context())
+			r.close(t.Context(), "warehouse")
 		})
 	})
 	t.Run("tables and resyncs do not wait for each other", func(t *testing.T) {
@@ -112,7 +138,7 @@ func TestReportsArePaced(t *testing.T) {
 			r := newPacedReporter(written)
 			report(t, r, merging("orders", 5))
 			report(t, r, merging("orders", 7))
-			r.close(t.Context())
+			r.close(t.Context(), "warehouse")
 			if got := written.all(); rowsOf(got) != 12 {
 				t.Errorf("wrote %+v, want 12 rows", got)
 			}
@@ -139,10 +165,10 @@ type failingReporter struct {
 	failures int
 }
 
-func (r *failingReporter) Report(ctx context.Context, destination string, progress Progress) error {
+func (r *failingReporter) Report(ctx context.Context, destination string, progress ...Progress) error {
 	if r.failures > 0 {
 		r.failures--
 		return errors.New("the API server does not answer")
 	}
-	return r.writes.Report(ctx, destination, progress)
+	return r.writes.Report(ctx, destination, progress...)
 }

@@ -138,7 +138,7 @@ type Progress struct {
 
 // Reporter writes tables' progress into their destination's status.
 type Reporter interface {
-	Report(ctx context.Context, destination string, progress Progress) error
+	Report(ctx context.Context, destination string, progress ...Progress) error
 }
 
 // The engine's defaults.
@@ -194,7 +194,9 @@ type Engine struct {
 	slots     chan struct{}
 	slotsOnce sync.Once
 	// knownMu guards what the engine knows of Snowflake's side, which saves
-	// asking at every catch-up, by destination and warehouse table: verified
+	// asking at every catch-up, by destination and warehouse table, the
+	// destination as its offsets tables name it, which one made again under
+	// its name does not share: verified
 	// are the columns each warehouse table was made sure to take, prepared
 	// the tables Session.prepare made ready; and by destination, delivered
 	// are the warehouse tables it had when the others' resyncs were
@@ -220,7 +222,7 @@ const DefaultConcurrent = 2
 func (e *Engine) verifiedColumns(d Destination, warehouseTable string) *Table {
 	e.knownMu.Lock()
 	defer e.knownMu.Unlock()
-	return e.verified[[2]string{d.Name, warehouseTable}]
+	return e.verified[[2]string{d.Names.OffsetsPrefix, warehouseTable}]
 }
 
 func (e *Engine) verify(d Destination, warehouseTable string, columns *Table) {
@@ -229,13 +231,13 @@ func (e *Engine) verify(d Destination, warehouseTable string, columns *Table) {
 	if e.verified == nil {
 		e.verified = map[[2]string]*Table{}
 	}
-	e.verified[[2]string{d.Name, warehouseTable}] = columns
+	e.verified[[2]string{d.Names.OffsetsPrefix, warehouseTable}] = columns
 }
 
 func (e *Engine) forgetColumns(d Destination, warehouseTable string) {
 	e.knownMu.Lock()
 	defer e.knownMu.Unlock()
-	delete(e.verified, [2]string{d.Name, warehouseTable})
+	delete(e.verified, [2]string{d.Names.OffsetsPrefix, warehouseTable})
 }
 
 // preparedTable is a warehouse table made ready: the Time Travel it was
@@ -250,11 +252,7 @@ type preparedTable struct {
 // sink added to it after creating it.
 func (e *Engine) prepare(ctx context.Context, session *Session, d Destination, warehouseTable string) ([]string, error) {
 	session.take(d.Names, warehouseTable, d.retentionDays())
-	key := [2]string{d.Name, warehouseTable}
-	e.knownMu.Lock()
-	known, ok := e.prepared[key]
-	e.knownMu.Unlock()
-	if ok && known.retentionDays == d.retentionDays() {
+	if known, ok := e.preparedTable(d, warehouseTable); ok && known.retentionDays == d.retentionDays() {
 		return known.added, nil
 	}
 	added, err := session.prepare(ctx)
@@ -265,13 +263,20 @@ func (e *Engine) prepare(ctx context.Context, session *Session, d Destination, w
 	return added, nil
 }
 
+func (e *Engine) preparedTable(d Destination, warehouseTable string) (preparedTable, bool) {
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	known, ok := e.prepared[[2]string{d.Names.OffsetsPrefix, warehouseTable}]
+	return known, ok
+}
+
 func (e *Engine) remember(d Destination, warehouseTable string, added []string) {
 	e.knownMu.Lock()
 	defer e.knownMu.Unlock()
 	if e.prepared == nil {
 		e.prepared = map[[2]string]preparedTable{}
 	}
-	e.prepared[[2]string{d.Name, warehouseTable}] = preparedTable{retentionDays: d.retentionDays(), added: added}
+	e.prepared[[2]string{d.Names.OffsetsPrefix, warehouseTable}] = preparedTable{retentionDays: d.retentionDays(), added: added}
 }
 
 // forgetPrepared has the next catch-up make a warehouse table ready anew,
@@ -279,7 +284,7 @@ func (e *Engine) remember(d Destination, warehouseTable string, added []string) 
 func (e *Engine) forgetPrepared(d Destination, warehouseTable string) {
 	e.knownMu.Lock()
 	defer e.knownMu.Unlock()
-	delete(e.prepared, [2]string{d.Name, warehouseTable})
+	delete(e.prepared, [2]string{d.Names.OffsetsPrefix, warehouseTable})
 }
 
 // forgetUndelivered forgets the resyncs of the warehouse tables the
@@ -291,7 +296,7 @@ func (e *Engine) forgetUndelivered(ctx context.Context, session *Session, d Dest
 	}
 	slices.Sort(tables)
 	e.knownMu.Lock()
-	done, ok := e.delivered[d.Name]
+	done, ok := e.delivered[d.Names.OffsetsPrefix]
 	e.knownMu.Unlock()
 	if ok && slices.Equal(done, tables) {
 		return nil
@@ -304,7 +309,7 @@ func (e *Engine) forgetUndelivered(ctx context.Context, session *Session, d Dest
 	if e.delivered == nil {
 		e.delivered = map[string][]string{}
 	}
-	e.delivered[d.Name] = tables
+	e.delivered[d.Names.OffsetsPrefix] = tables
 	return nil
 }
 
@@ -1066,11 +1071,12 @@ func (r *tableRun) read(ctx context.Context) error {
 				if err := r.flush(ctx, batch, next); err != nil {
 					return err
 				}
-				if size >= maxBytes {
-					r.memory.grow()
-					maxBytes = r.memory.batchBytes(cmp.Or(r.engine.BatchBytes, DefaultBatchBytes))
-				}
+				full := size >= maxBytes
 				batch, size = nil, 0
+				if err := r.memory.next(ctx, full); err != nil {
+					return err
+				}
+				maxBytes = r.memory.batchBytes(cmp.Or(r.engine.BatchBytes, DefaultBatchBytes))
 			}
 			batch, size = append(batch, change), size+len(record.Value)
 			next[p]++

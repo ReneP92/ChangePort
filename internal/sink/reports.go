@@ -12,43 +12,60 @@ import (
 
 // pacedReporter reports a streaming destination's progress, whose tables
 // merge every few seconds: a changed state, message or resync at once, and
-// a table's merges added up, at most once each reportEvery, so that the sink
-// does not write the destination's status in Kubernetes with every merge.
+// the tables' merges added up, all in one write each reportEvery at most, so
+// that the sink does not write the destination's status in Kubernetes with
+// every merge.
 type pacedReporter struct {
 	reporter Reporter
 
 	mu     sync.Mutex
 	tables map[cdc.Table]*pacedTable
-	closed bool
+	// writtenAt is when the last write was, and timer plans the next.
+	writtenAt time.Time
+	timer     *time.Timer
+	closed    bool
 }
 
 type pacedTable struct {
-	destination string
-	written     Progress
-	writtenAt   time.Time
+	written Progress
 	// pending is what the table did since it was last written, if waiting.
 	pending Progress
 	waiting bool
-	timer   *time.Timer
 }
 
 func newPacedReporter(reporter Reporter) *pacedReporter {
 	return &pacedReporter{reporter: reporter, tables: map[cdc.Table]*pacedTable{}}
 }
 
-// Report implements Reporter.
-func (r *pacedReporter) Report(ctx context.Context, destination string, progress Progress) error {
+// Report implements Reporter, for one destination.
+func (r *pacedReporter) Report(ctx context.Context, destination string, progress ...Progress) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if progress.resyncOnly {
-		return r.reporter.Report(ctx, destination, progress)
+	news := false
+	for _, p := range progress {
+		if p.resyncOnly {
+			if err := r.reporter.Report(ctx, destination, p); err != nil {
+				return err
+			}
+			continue
+		}
+		news = r.add(p) || news
 	}
+	if news || r.closed || time.Since(r.writtenAt) >= reportEvery {
+		return r.write(ctx, destination)
+	}
+	r.later(ctx, destination, reportEvery-time.Since(r.writtenAt))
+	return nil
+}
+
+// add adds progress to what its table did since it was last written, and
+// reports whether it says something new, more than merges.
+func (r *pacedReporter) add(progress Progress) (news bool) {
 	t, known := r.tables[progress.Table]
 	if !known {
 		t = &pacedTable{}
 		r.tables[progress.Table] = t
 	}
-	t.destination = destination
 	if t.waiting {
 		progress.Merged += t.pending.Merged
 		if t.pending.LatestChangeAt.After(progress.LatestChangeAt) {
@@ -56,51 +73,56 @@ func (r *pacedReporter) Report(ctx context.Context, destination string, progress
 		}
 	}
 	t.pending, t.waiting = progress, true
-	news := !known || progress.State != t.written.State || progress.Message != t.written.Message ||
+	return !known || progress.State != t.written.State || progress.Message != t.written.Message ||
 		!equality.Semantic.DeepEqual(progress.StoppedAt, t.written.StoppedAt)
-	if news || r.closed || time.Since(t.writtenAt) >= reportEvery {
-		return r.write(ctx, t)
-	}
-	r.later(ctx, t, reportEvery-time.Since(t.writtenAt))
-	return nil
 }
 
-// write writes what a table did since it was last written. What cannot be
-// written waits for the next time.
-func (r *pacedReporter) write(ctx context.Context, t *pacedTable) error {
-	if t.timer != nil {
-		t.timer.Stop()
-		t.timer = nil
+// write writes what the tables did since they were last written. What cannot
+// be written waits for the next time.
+func (r *pacedReporter) write(ctx context.Context, destination string) error {
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
 	}
-	if !t.waiting {
+	var waiting []*pacedTable
+	var progress []Progress
+	for _, t := range r.tables {
+		if t.waiting {
+			waiting, progress = append(waiting, t), append(progress, t.pending)
+		}
+	}
+	if len(progress) == 0 {
 		return nil
 	}
-	if err := r.reporter.Report(ctx, t.destination, t.pending); err != nil {
+	if err := r.reporter.Report(ctx, destination, progress...); err != nil {
 		if !r.closed {
-			r.later(ctx, t, reportEvery)
+			r.later(ctx, destination, reportEvery)
 		}
 		return err
 	}
-	t.written, t.writtenAt, t.waiting = t.pending, time.Now(), false
+	r.writtenAt = time.Now()
+	for _, t := range waiting {
+		t.written, t.waiting = t.pending, false
+	}
 	return nil
 }
 
-// later writes what a table did after a wait, unless that is planned.
-func (r *pacedReporter) later(ctx context.Context, t *pacedTable, wait time.Duration) {
-	if t.timer != nil {
+// later writes what the tables did after a wait, unless that is planned.
+func (r *pacedReporter) later(ctx context.Context, destination string, wait time.Duration) {
+	if r.timer != nil {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	t.timer = time.AfterFunc(wait, func() {
+	r.timer = time.AfterFunc(wait, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.closed {
 			return
 		}
-		t.timer = nil
+		r.timer = nil
 		ctx, cancel := context.WithTimeout(ctx, reportTimeout)
 		defer cancel()
-		_ = r.write(ctx, t) // tried again later
+		_ = r.write(ctx, destination) // tried again later
 	})
 }
 
@@ -111,13 +133,11 @@ const (
 )
 
 // close writes what waits, as when the destination's engine stops.
-func (r *pacedReporter) close(ctx context.Context) {
+func (r *pacedReporter) close(ctx context.Context, destination string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
-	for _, t := range r.tables {
-		_ = r.write(ctx, t) // the engine stops all the same
-	}
+	_ = r.write(ctx, destination) // the engine stops all the same
 }
