@@ -213,9 +213,8 @@ type Engine struct {
 }
 
 // DefaultConcurrent is how many tables catch up at once by default: a
-// batch decoded, as text and as the file the sink PUTs, compressed and
-// encrypted, takes several times its 64 MiB, and the sink's container has
-// 1 GiB.
+// batch decoded and as text takes several times its 64 MiB, and the sink's
+// container has 1 GiB.
 const DefaultConcurrent = 2
 
 func (e *Engine) verifiedColumns(d Destination, warehouseTable string) *Table {

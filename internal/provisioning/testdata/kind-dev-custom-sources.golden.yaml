@@ -1252,7 +1252,7 @@ spec:
             # Go collects garbage harder as it nears the memory limit, below
             # it, rather than letting the heap double between collections.
             - name: GOMEMLIMIT
-              value: 900MiB
+              value: 750MiB
           ports:
             - name: metrics
               containerPort: 8080
@@ -1267,9 +1267,11 @@ spec:
               port: metrics
             periodSeconds: 30
           resources:
-            # Two tables catch up at once (sink.DefaultConcurrent), each
-            # holding a batch of up to 64 MiB of changes, which takes
-            # several times that while it loads.
+            # Two tables of batch destinations catch up at once
+            # (sink.DefaultConcurrent), each holding a batch of up to 64 MiB
+            # of changes, and the tables of streaming ones hold 128 MiB
+            # between them (sink.DefaultStreamingBytes). Changes take several
+            # times that while they load.
             requests:
               cpu: 50m
               memory: 256Mi

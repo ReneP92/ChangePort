@@ -2,6 +2,7 @@ package sink
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -392,7 +393,7 @@ func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
 		}
 		return nil
 	}
-	return s.loadFile(ctx, values, len(rows))
+	return s.loadFiles(ctx, values, len(rows))
 }
 
 // batchColumns are a batch's columns, in the order of batchValues.
@@ -433,12 +434,54 @@ func inlineBatch(columns []string, values [][]string, n, most int) (batchSource,
 	return batchSource{from: "(SELECT " + strings.Join(selected, ", ") + " FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?))))", args: []any{string(text)}}, true, nil
 }
 
-// loadFile puts the batch's values on the session's stage as a CSV file and
-// copies it into the batch table. No field is read as null, not even an
-// empty one or \N, as the null mask says which are.
-func (s *Session) loadFile(ctx context.Context, values [][]string, n int) error {
-	var file bytes.Buffer
-	w := csv.NewWriter(&file)
+// batchFileBytes is about how much a file of a batch takes compressed, and
+// how much of it an upload to S3 holds at once. The driver holds several
+// copies of a file while it uploads it, and by default 64 MiB more, so a
+// larger batch goes in several files, one after the other.
+const batchFileBytes = 8 << 20
+
+// batchFormat reads no field as null, not even an empty one or \N, as the
+// null mask says which are.
+const batchFormat = `TYPE = CSV COMPRESSION = GZIP FIELD_OPTIONALLY_ENCLOSED_BY = '"' EMPTY_FIELD_AS_NULL = FALSE NULL_IF = () ESCAPE_UNENCLOSED_FIELD = NONE`
+
+// loadFiles puts the batch's values on the session's stage as compressed CSV
+// files and copies them into the batch table.
+func (s *Session) loadFiles(ctx context.Context, values [][]string, n int) error {
+	if _, err := s.conn.ExecContext(ctx, "CREATE TEMPORARY STAGE IF NOT EXISTS "+batchStage); err != nil {
+		return fmt.Errorf("create the batch stage: %w", err)
+	}
+	// Named one by one, as a batch that failed may have left more files.
+	var names []string
+	err := eachBatchFile(values, n, batchFileBytes, func(file *bytes.Buffer) error {
+		name := fmt.Sprintf("batch%d.csv.gz", len(names))
+		names = append(names, "'"+name+"'")
+		options := &sf.SnowflakeFileTransferOptions{
+			RaisePutGetError:   true, //nolint:staticcheck // SA1019: until the driver always does, a failed upload would seem to work
+			MultiPartThreshold: batchFileBytes,
+		}
+		put := sf.WithFileTransferOptions(sf.WithFileStream(ctx, file), options)
+		if _, err := s.conn.ExecContext(put, "PUT 'file:///"+name+"' @"+batchStage+" SOURCE_COMPRESSION = GZIP AUTO_COMPRESS = FALSE OVERWRITE = TRUE"); err != nil {
+			return fmt.Errorf("put the batch on the stage: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	load := "COPY INTO " + batchTable + " FROM @" + batchStage + " FILES = (" + strings.Join(names, ", ") + ") FILE_FORMAT = (" + batchFormat + ") PURGE = TRUE" //nolint:gosec // G202: constants and the files' own names
+	if _, err := s.conn.ExecContext(ctx, load); err != nil {
+		return fmt.Errorf("copy the batch: %w", err)
+	}
+	return nil
+}
+
+// eachBatchFile writes n rows of values as CSV files of about size bytes,
+// compressed as they are written, and hands each to put, which must be done
+// with it when it returns.
+func eachBatchFile(values [][]string, n, size int, put func(file *bytes.Buffer) error) error {
+	file := &bytes.Buffer{}
+	compressed := gzip.NewWriter(file)
+	w := csv.NewWriter(compressed)
 	record := make([]string, len(values))
 	for row := range n {
 		for i := range values {
@@ -447,21 +490,21 @@ func (s *Session) loadFile(ctx context.Context, values [][]string, n int) error 
 		if err := w.Write(record); err != nil {
 			return err
 		}
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return err
-	}
-	if _, err := s.conn.ExecContext(ctx, "CREATE TEMPORARY STAGE IF NOT EXISTS "+batchStage); err != nil {
-		return fmt.Errorf("create the batch stage: %w", err)
-	}
-	put := sf.WithFileStream(ctx, &file)
-	if _, err := s.conn.ExecContext(put, "PUT 'file:///batch.csv' @"+batchStage+" AUTO_COMPRESS = TRUE OVERWRITE = TRUE"); err != nil {
-		return fmt.Errorf("put the batch on the stage: %w", err)
-	}
-	if _, err := s.conn.ExecContext(ctx, "COPY INTO "+batchTable+" FROM @"+batchStage+`/batch.csv.gz
-		FILE_FORMAT = (TYPE = CSV FIELD_OPTIONALLY_ENCLOSED_BY = '"' EMPTY_FIELD_AS_NULL = FALSE NULL_IF = () ESCAPE_UNENCLOSED_FIELD = NONE) PURGE = TRUE`); err != nil {
-		return fmt.Errorf("copy the batch: %w", err)
+		if file.Len() < size && row < n-1 {
+			continue
+		}
+		w.Flush()
+		if err := w.Error(); err != nil {
+			return err
+		}
+		if err := compressed.Close(); err != nil {
+			return err
+		}
+		if err := put(file); err != nil {
+			return err
+		}
+		file.Reset()
+		compressed.Reset(file)
 	}
 	return nil
 }
