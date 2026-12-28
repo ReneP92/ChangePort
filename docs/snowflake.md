@@ -1148,8 +1148,8 @@ Against the Snowflake test account (CHA-90), with the tests in
   row Postgres kept.
 - **What streaming promises** (`hack/snowflake-streaming-test.sh`,
   `just snowflake-streaming-test`, in the destinations suite): under a
-  change a second in each of 5 tables for 5 minutes, a query every 2 seconds
-  sees every change within 60 seconds of its commit in Postgres; with
+  change a second in each of 5 tables for 5 minutes, 3 in CI, a query every
+  2 seconds sees every change within 60 seconds of its commit in Postgres; with
   nothing new, Snowflake's query history holds no statement of the
   destination for 2 minutes; and a table that stops leaves the others
   landing, and goes on once an admin has the destination checked.
@@ -1190,15 +1190,20 @@ What the destinations suite takes, measured on kind in December 2026:
 |---|---|---|---|
 | `hack/snowflake-sink-test.sh` | about 17 minutes | about 15 minutes | about 0.25 |
 | `hack/snowflake-exactly-once-test.sh` | 8 to 10 minutes | 6 to 8 minutes | about 0.1 to 0.15 |
-| The suite, after `just dev-up` | about 25 minutes | about 21 minutes | about 0.35 |
+| `hack/snowflake-streaming-test.sh`, 3 minutes of steady load | about 11 minutes | about 6 minutes | about 0.1 |
+| `hack/snowflake-custom-sink-test.sh` | about 7 minutes | about 7 minutes | about 0.1 |
+| The suite, after `just dev-up` | about 47 minutes | about 35 minutes | about 0.6 |
 
-Both destinations catch up every minute, the fastest pace, which keeps the
-warehouse awake from their first catch-up to their deletion; the
-exactly-once test prints how long its destination kept it awake. Of the 60
+The suite's figures come from a run with 5 minutes of steady load, 49
+minutes long and 37 awake by Snowflake's query history, less the 2 minutes CI
+leaves out. The destinations that keep a pace catch up every minute, faster
+than the console offers, which keeps the warehouse awake from their first
+catch-up to their deletion; the exactly-once and streaming tests print how
+long theirs kept it awake. Of the 60
 commits to main in the four weeks to 5 December 2026, 23 would have run the
-suite, most of them building the destination: about 8 credits a month from
+suite, most of them building the destination: about 14 credits a month from
 pushes to main, besides the pull requests' runs, a weekly run of every job
-(about 1.5 credits a month) and the Go tests', against the test account's
+(about 2.5 credits a month) and the Go tests', against the test account's
 50. That is why the suite, the Go tests and the console's destination test
 run only for the changes that need them (`hack/ci-changes.sh`): the
 console's test may land a source whenever the suite runs, when the console

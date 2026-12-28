@@ -144,7 +144,7 @@ fi
 if [[ $SUITE == destinations || $SUITE == all ]]; then
   "$ROOT/hack/snowflake-sink-test.sh" "$DEMO_CUSTOMER"
   PARTITIONS=3 "$ROOT/hack/snowflake-exactly-once-test.sh" "$DEMO_CUSTOMER"
-  "$ROOT/hack/snowflake-streaming-test.sh" "$DEMO_CUSTOMER"
+  MINUTES=3 "$ROOT/hack/snowflake-streaming-test.sh" "$DEMO_CUSTOMER"
   "$ROOT/hack/snowflake-custom-sink-test.sh" "$DEMO_CUSTOMER"
 fi
 if [[ $SUITE == alerts || $SUITE == all ]]; then
