@@ -101,16 +101,20 @@ func TestKeySQL(t *testing.T) {
 }
 
 func TestCleanupSQL(t *testing.T) {
-	script, err := CleanupSQL(testNames(t), Place{Database: "ANALYTICS", Schema: "SHOP", Warehouse: "CHANGEPORT_WH"})
+	script, err := CleanupSQL(testNames(t), Place{Database: "ANALYTICS", Schema: "SHOP", Warehouse: "CHANGEPORT_WH"}, []string{"ORDERS", "order-items"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `DROP USER IF EXISTS "CHANGEPORT_SHOP_X1Y2Z3";
 DROP NETWORK POLICY IF EXISTS "CHANGEPORT_SHOP_X1Y2Z3";
 DROP ROLE IF EXISTS "CHANGEPORT_SHOP_X1Y2Z3";
-DROP TABLE IF EXISTS "ANALYTICS"."SHOP"."_CHANGEPORT_OFFSETS_SHOP_X1Y2Z3";
+DROP TABLE IF EXISTS "ANALYTICS"."SHOP"."_CHANGEPORT_OFFSETS_SHOP_X1Y2Z3_` + TableKey("ORDERS") + `";
+DROP TABLE IF EXISTS "ANALYTICS"."SHOP"."_CHANGEPORT_OFFSETS_SHOP_X1Y2Z3_` + TableKey("order-items") + `";
 `
 	if script.SQL != want {
 		t.Errorf("cleanup SQL:\n%s\nwant:\n%s", script.SQL, want)
+	}
+	if steps := strings.Join(script.Steps, " "); !strings.Contains(steps, "stay in ANALYTICS.SHOP") || !strings.Contains(steps, "_CHANGEPORT_OFFSETS_SHOP_X1Y2Z3_") {
+		t.Errorf("the steps %q", steps)
 	}
 }

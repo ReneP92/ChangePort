@@ -59,6 +59,11 @@ describe("aboutDestination", () => {
 });
 
 describe("AlertBadge", () => {
+  test("says a streaming destination is behind", () => {
+    render(<AlertBadge alerts={[alert("SnowflakeStreamBehind", { destination: "lake" })]} />);
+    expect(screen.getByText("Behind")).toBeDefined();
+  });
+
   test("names the first alert, counts the others, and lists them all on hover", () => {
     render(
       <AlertBadge alerts={alertsAbout(alerts, { topic: "orders", consumerGroup: "billing" })} />,

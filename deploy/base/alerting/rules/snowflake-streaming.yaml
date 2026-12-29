@@ -1,0 +1,73 @@
+# The alert on customers' streaming Snowflake destinations (docs/snowflake.md),
+# whose tables follow their source within moments, in a group of its own that
+# is evaluated more often than the other rules, so that it fires within 3
+# minutes of the commit of a change that waits. It compares with the
+# customer's threshold as the rules in snowflake-destinations.yaml do, and
+# without a pace. internal/alerts checks it.
+#
+# The provisioner says which tables should follow their source
+# (changeport_destination_table_streaming): neither those of a paused
+# destination nor a table that is stopped, refused, being copied for the
+# first time or resynced. So the alert fires while the sink is down, whose
+# series are gone then. Of these, the rule counts the tables that caught up
+# since their destination was made: SnowflakeTableBehind has the others.
+groups:
+  - name: snowflake-streaming
+    interval: 15s
+    rules:
+      # A table is behind by the higher of the age of the oldest change that
+      # waits in Kafka for it, and how long ago it last caught up unless
+      # nothing is known to wait, for reason destination. For reason source,
+      # by how long ago its Postgres source last read everything in its
+      # database, which grows while the slot cannot be read. The two are
+      # alerts of their own, as either can hold up a destination while the
+      # other does.
+      - alert: SnowflakeStreamBehind
+        expr: >-
+          WITH (
+            caught_up = max by (tenant, destination, table) (last_over_time(changeport_sink_caught_up_timestamp_seconds[3d]))
+              >= on (tenant, destination) group_left ()
+              max by (tenant, destination) (last_over_time(changeport_destination_created_timestamp_seconds[3d])),
+            follows = max by (tenant, cluster, env, destination, table, topic) (changeport_destination_table_streaming)
+              and on (tenant, destination, table) caught_up,
+            of_destination(lag) = label_replace(
+              max by (tenant, consumer_group, topic) (lag),
+              "destination", "$1", "consumer_group", "changeport[.]sink[.](.+)"
+            ),
+            measured = time() - of_destination(changeport_consumergroup_lag_measured_timestamp_seconds{consumer_group=~"changeport[.]sink[.].+"}) < 300,
+            waiting = of_destination(changeport_consumergroup_lag_messages{consumer_group=~"changeport[.]sink[.].+"})
+              and on (tenant, destination, topic) measured,
+            oldest = of_destination(changeport_consumergroup_lag_seconds{consumer_group=~"changeport[.]sink[.].+"})
+              and on (tenant, destination, topic) (waiting > 0),
+            oldest_age = follows * on (tenant, destination, topic) group_left () oldest,
+            caught_up_age = follows * on (tenant, destination, table) group_left () (time() - caught_up)
+              unless on (tenant, destination, topic) (waiting == 0),
+            source_age = max by (tenant, source) (changeport_source_behind_seconds)
+              + on (tenant, source) (time() - max by (tenant, source) (changeport_source_slot_checked_timestamp_seconds))
+              and on (tenant, source) (changeport_source_phase{phase=~"Snapshotting|Streaming|Failed"} == 1),
+            streams = max by (tenant, cluster, env, destination, source) (changeport_destination_streaming{source!=""})
+              and on (tenant, destination) follows
+          )
+          (
+            label_replace(
+              max by (tenant, cluster, env, destination) (
+                label_replace(oldest_age, "age", "oldest", "", "") or label_replace(caught_up_age, "age", "caught_up", "", "")
+              ),
+              "reason", "destination", "", ""
+            )
+            or label_replace(
+              max by (tenant, cluster, env, destination) (streams * on (tenant, source) group_left () source_age),
+              "reason", "source", "", ""
+            )
+          )
+          > on (tenant) group_left () max by (tenant) (changeport_alert_threshold{alert="SnowflakeStreamBehind"})
+        for: 30s
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: >-
+            {{ if eq $labels.reason "source" }}The source of streaming Snowflake destination {{ $labels.destination }} is {{ $value | humanizeDuration }} behind its database{{ else }}Streaming Snowflake destination {{ $labels.destination }} has a table {{ $value | humanizeDuration }} behind its source{{ end }}
+          description: >-
+            {{ if eq $labels.reason "source" }}The Postgres source has not read everything its database wrote for longer than your threshold, so the changes since are not in Snowflake yet.{{ else }}Changes have waited for a table for longer than your threshold. Its warehouse table holds what it had before them, and they wait in Kafka.{{ end }}
+          docs: alerts.html#a-streaming-table-is-behind

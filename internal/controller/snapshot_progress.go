@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,9 +39,11 @@ func syncTables(source *v1alpha1.PostgresSource, status *v1alpha1.PostgresSource
 }
 
 // applyNotifications folds Debezium's notifications into the tables'
-// snapshot states. Each notification sets a state rather than adding to it,
-// so reading one again changes nothing.
-func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notification, now time.Time) {
+// snapshot states, and returns the tables whose scan failed and is to be
+// asked for again. The status keeps how far they were read with the states
+// they set, so that none counts twice.
+func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notification, now time.Time) []cdc.Table {
+	var again []cdc.Table
 	table := func(collection string) *v1alpha1.TableStatus {
 		for i := range tables {
 			if tables[i].Schema+"."+tables[i].Name == collection {
@@ -84,34 +87,61 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 				// A read-only snapshot reads a chunk again while transactions
 				// commit during it, so it may scan a row more than once:
 				// rows arrive at least once. The rows copied are the table's.
-				t.Snapshot, t.Copied, t.Message = v1alpha1.SnapshotDone, true, ""
+				t.Snapshot, t.Copied, t.Message, t.FailedScans = v1alpha1.SnapshotDone, true, "", 0
 				t.RowsCopied = number(n.Data, "total_rows_scanned")
 				if _, ok := n.Data["total_rows"]; ok {
 					t.RowsEstimated = number(n.Data, "total_rows")
 					t.RowsCopied = min(t.RowsCopied, t.RowsEstimated)
 				}
 				t.RowsEstimated = max(t.RowsEstimated, t.RowsCopied)
+			case scanException:
+				if t.FailedScans++; t.FailedScans < scanTries {
+					t.Snapshot, t.RowsCopied, t.AskedAgain = v1alpha1.SnapshotPending, 0, true
+					t.Message = "Copying the table failed, so Changeport starts the copy again."
+					again = append(again, cdc.Table{Schema: t.Schema, Name: t.Name})
+					continue
+				}
+				t.Snapshot, t.Message, t.FailedScans = v1alpha1.SnapshotFailed, scanFailure(status), 0
 			default:
-				t.Snapshot, t.Message = v1alpha1.SnapshotFailed, scanFailure(status)
+				t.Snapshot, t.Message, t.FailedScans = v1alpha1.SnapshotFailed, scanFailure(status), 0
 			}
 		case "ABORTED":
 			for collection := range strings.SplitSeq(n.Data["data_collections"], ",") {
 				if t := table(collection); t != nil && t.Snapshot == v1alpha1.SnapshotRunning {
-					t.Snapshot, t.Message = v1alpha1.SnapshotFailed, "The snapshot was aborted."
+					t.Snapshot, t.Message, t.FailedScans = v1alpha1.SnapshotFailed, "The snapshot was aborted.", 0
 					finished(t, now)
 				}
 			}
 		}
 	}
+	return again
 }
+
+// scanFailed reports whether a scan broke off, which may leave rows it had
+// read in the connector's task.
+func scanFailed(notifications []Notification) bool {
+	return slices.ContainsFunc(notifications, func(n Notification) bool {
+		return n.AggregateType == incrementalSnapshot && n.Type == "TABLE_SCAN_COMPLETED" && n.Data["status"] == scanException
+	})
+}
+
+const (
+	// scanException is Debezium's status of a scan that failed for any
+	// reason but the table itself: the database refused it, the connection
+	// broke, or Debezium's own threads raced (docs/cdc.md, Snapshots).
+	scanException = "SQL_EXCEPTION"
+	// scanTries is how many scans of a table may fail so before its
+	// snapshot has.
+	scanTries = 3
+)
 
 // scanFailure explains why Debezium could not copy a table.
 func scanFailure(status string) string {
 	switch status {
 	case "NO_PRIMARY_KEY":
 		return "The table has no primary key, which the snapshot copies by."
-	case "SQL_EXCEPTION":
-		return "The database refused to read the table. Check that the role may read it."
+	case scanException:
+		return fmt.Sprintf("The connector could not read the table in %d tries. Check that the role may read it.", scanTries)
 	case "UNKNOWN_SCHEMA":
 		return "The connector does not know the table. Check that it is in the publication."
 	case "SKIPPED":

@@ -445,10 +445,10 @@ spec:
                   properties:
                     askedAgain:
                       description: |-
-                        AskedAgain says the table's snapshot was signalled again, unanswered:
-                        the earlier signal, late rather than lost, may yet start a second
-                        scan once the first finishes, so SignalledAt stays set for a while
-                        after it does.
+                        AskedAgain says the table's snapshot was signalled again, unanswered
+                        or failed: the earlier signal, late rather than lost, or the failed
+                        scan, resumed as the task restarts, may yet be a second scan once the
+                        first finishes, so SignalledAt stays set for a while after it does.
                       type: boolean
                     askedAt:
                       description: |-
@@ -461,6 +461,12 @@ spec:
                         Copied says a snapshot has copied the table's existing rows in full
                         once, which one that copies them again, for a resync, does not undo.
                       type: boolean
+                    failedScans:
+                      description: |-
+                        FailedScans is how many scans of the table's current snapshot failed
+                        so far, each of which was asked for again.
+                      format: int32
+                      type: integer
                     message:
                       description: Message says why the snapshot waits or failed.
                       type: string
@@ -645,6 +651,12 @@ spec:
                 - schema
                 - name
                 x-kubernetes-list-type: map
+              taskRestart:
+                description: |-
+                  TaskRestart is how far the restart of the connector's task is, which
+                  a failed scan needs before another table is signalled: Needed, or
+                  Asked of Strimzi.
+                type: string
             type: object
         required:
         - spec

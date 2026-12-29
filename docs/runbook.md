@@ -931,7 +931,8 @@ stops a change customers' consumers can't read but the check below.
 2. **Change the pins:** the version, and the SHA-256 of the archive. Maven
    Central publishes its SHA-1 only: download the archive, check its SHA-1,
    and take its SHA-256 with `shasum -a 256`. Then `just connect-image
-   connect-image-test`.
+   connect-image-test`. If Apicurio's converter has time limits of its own
+   by then ([cdc.md](cdc.md#schema-registry)), drop our resolver.
 3. **Run the check:** `just dev-up debezium-upgrade-test`. It builds the
    Connect image of `origin/main` on the new Strimzi Kafka image, so that
    only Debezium and Apicurio differ, streams a source of the demo customer
@@ -1332,7 +1333,8 @@ kind, and `changeport_sink_failing_since_timestamp_seconds` says since when.
 ## A Snowflake destination falls behind
 
 Alert: `SnowflakeDestinationFarBehind` (two hours past its pace, for
-operators), `SnowflakeTableBehind` (the customer's threshold).
+operators), `SnowflakeTableBehind` (the customer's threshold), and
+`SnowflakeStreamBehind` (the customer's, for a streaming destination).
 
 A table that is not stopped has not caught up with its topic for two hours
 longer than the destination's pace, and changes wait for it, or what waits
@@ -1340,6 +1342,11 @@ is not known: the sink cannot keep up with its changes, or is stuck without
 failing. If `changeport_consumergroup_lag_messages` of group
 `changeport.sink.<destination>` has no recent measurement, check the
 customer's Kafka agent too.
+
+`SnowflakeStreamBehind` fires within 3 minutes, before any operators'
+alert. Its `reason` says where to look: `destination` is this section, and
+`source` is a Postgres source that is behind, failed, or
+[whose database is unreachable](#a-sources-database-is-unreachable).
 
 1. **See which table**, and how far behind each is, on the destination's
    page in the console, or in `changeport_sink_caught_up_timestamp_seconds`.

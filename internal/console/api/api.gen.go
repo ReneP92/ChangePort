@@ -226,6 +226,24 @@ func (e DestinationChangeState) Valid() bool {
 	}
 }
 
+// Defines values for DestinationMode.
+const (
+	DestinationModeBatch     DestinationMode = "Batch"
+	DestinationModeStreaming DestinationMode = "Streaming"
+)
+
+// Valid indicates whether the value is a known member of the DestinationMode enum.
+func (e DestinationMode) Valid() bool {
+	switch e {
+	case DestinationModeBatch:
+		return true
+	case DestinationModeStreaming:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DestinationTableStatusState.
 const (
 	DestinationTableStatusStateCreating DestinationTableStatusState = "Creating"
@@ -1216,10 +1234,11 @@ type AlertThresholds struct {
 	DestinationBehind SecondsThreshold `json:"destinationBehind"`
 
 	// DestinationStopped An alert that is only on or off
-	DestinationStopped SwitchThreshold    `json:"destinationStopped"`
-	Errors             PercentThreshold   `json:"errors"`
-	SourceBehind       SecondsThreshold   `json:"sourceBehind"`
-	SourceRetainedWAL  GigabytesThreshold `json:"sourceRetainedWAL"`
+	DestinationStopped      SwitchThreshold    `json:"destinationStopped"`
+	DestinationStreamBehind SecondsThreshold   `json:"destinationStreamBehind"`
+	Errors                  PercentThreshold   `json:"errors"`
+	SourceBehind            SecondsThreshold   `json:"sourceBehind"`
+	SourceRetainedWAL       GigabytesThreshold `json:"sourceRetainedWAL"`
 
 	// SourceSchemaChange An alert that is only on or off
 	SourceSchemaChange SwitchThreshold       `json:"sourceSchemaChange"`
@@ -1487,16 +1506,21 @@ type Destination struct {
 	Account string `json:"account"`
 
 	// Checking Whether the checks are due to run, as the console asked or the destination changed since they last ran; a stopped destination is not checked
-	Checking        bool               `json:"checking"`
-	Checks          *DestinationChecks `json:"checks,omitempty"`
-	CreatedAt       time.Time          `json:"createdAt"`
-	Database        string             `json:"database"`
-	Deletes         DestinationDeletes `json:"deletes"`
-	Deleting        *bool              `json:"deleting,omitempty"`
-	Id              string             `json:"id"`
-	IntervalSeconds int32              `json:"intervalSeconds"`
-	Message         string             `json:"message"`
-	Name            string             `json:"name"`
+	Checking  bool               `json:"checking"`
+	Checks    *DestinationChecks `json:"checks,omitempty"`
+	CreatedAt time.Time          `json:"createdAt"`
+	Database  string             `json:"database"`
+	Deletes   DestinationDeletes `json:"deletes"`
+	Deleting  *bool              `json:"deleting,omitempty"`
+	Id        string             `json:"id"`
+
+	// IntervalSeconds The destination's pace in batch, which it keeps while it streams
+	IntervalSeconds int32  `json:"intervalSeconds"`
+	Message         string `json:"message"`
+
+	// Mode Batch catches the tables up at the destination's pace; Streaming catches each up as its changes arrive
+	Mode DestinationMode `json:"mode"`
+	Name string          `json:"name"`
 
 	// Phase Pending, Loading, Merging, Stopped or Failed
 	Phase string `json:"phase"`
@@ -1531,8 +1555,11 @@ type DestinationState string
 
 // DestinationChange defines model for DestinationChange.
 type DestinationChange struct {
-	IntervalSeconds *int32                  `json:"intervalSeconds,omitempty"`
-	State           *DestinationChangeState `json:"state,omitempty"`
+	IntervalSeconds *int32 `json:"intervalSeconds,omitempty"`
+
+	// Mode Batch catches the tables up at the destination's pace; Streaming catches each up as its changes arrive
+	Mode  *DestinationMode        `json:"mode,omitempty"`
+	State *DestinationChangeState `json:"state,omitempty"`
 
 	// Tables A Postgres source's tables
 	Tables *[]TableRef `json:"tables,omitempty"`
@@ -1564,6 +1591,9 @@ type DestinationList struct {
 	Destinations []Destination `json:"destinations"`
 }
 
+// DestinationMode Batch catches the tables up at the destination's pace; Streaming catches each up as its changes arrive
+type DestinationMode string
+
 // DestinationOptions defines model for DestinationOptions.
 type DestinationOptions struct {
 	DefaultIntervalSeconds int32 `json:"defaultIntervalSeconds"`
@@ -1573,6 +1603,10 @@ type DestinationOptions struct {
 	MaxNameLength   int      `json:"maxNameLength"`
 	MaxTables       int      `json:"maxTables"`
 	Paces           []Pace   `json:"paces"`
+	Streaming       struct {
+		// CreditsPerMonth About how many credits an extra-small warehouse of Changeport's own uses a month for a streaming destination whose source is busy around the clock
+		CreditsPerMonth float32 `json:"creditsPerMonth"`
+	} `json:"streaming"`
 }
 
 // DestinationSQL defines model for DestinationSQL.
@@ -1942,10 +1976,13 @@ type NewDestination struct {
 	Account  string `json:"account"`
 	Database string `json:"database"`
 
-	// IntervalSeconds One of the paces; every 15 minutes if none
+	// IntervalSeconds One of the paces; every 15 minutes if none. A streaming destination keeps it for when it is in batch
 	IntervalSeconds *int32 `json:"intervalSeconds,omitempty"`
-	Name            string `json:"name"`
-	Schema          string `json:"schema"`
+
+	// Mode Batch catches the tables up at the destination's pace; Streaming catches each up as its changes arrive
+	Mode   *DestinationMode `json:"mode,omitempty"`
+	Name   string           `json:"name"`
+	Schema string           `json:"schema"`
 
 	// Source The Postgres or custom source
 	Source string `json:"source"`
@@ -2476,14 +2513,17 @@ type TableDelivery struct {
 	// SourceBehindSince When the source last had read all of its database, while it is behind; changes since may be missing
 	SourceBehindSince *time.Time `json:"sourceBehindSince,omitempty"`
 
-	// State Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+	// State Late has not caught up for longer than the destination's pace and the customer's threshold for its alert, or while it streams, has a change that waited for longer than the threshold of the streaming alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
 	State TableDeliveryState `json:"state"`
+
+	// Streaming Whether the table catches up as its changes arrive, so that it has no next catch-up
+	Streaming *bool `json:"streaming,omitempty"`
 
 	// Waiting About how many messages wait in Kafka for the table, if measured lately; a deleted row is two
 	Waiting *int64 `json:"waiting,omitempty"`
 }
 
-// TableDeliveryState Late has not caught up for longer than the destination's pace and the customer's threshold for its alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
+// TableDeliveryState Late has not caught up for longer than the destination's pace and the customer's threshold for its alert, or while it streams, has a change that waited for longer than the threshold of the streaming alert; Starting has not caught up once yet; SourceBehind may lack changes its source has not read from the database; Unknown was not measured lately; Waiting has changes in Kafka for its next catch-up
 type TableDeliveryState string
 
 // TableRef defines model for TableRef.

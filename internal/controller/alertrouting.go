@@ -236,7 +236,7 @@ func customerReceiver(tenant string) string { return "customer-" + tenant }
 
 // customerGroupBy are the labels a customer's alerts are grouped by into
 // notifications, whose text comes from the annotations their alerts share.
-var customerGroupBy = []string{"alertname", "tenant", "consumer_group", "topic", "client_id", "source", "destination"}
+var customerGroupBy = []string{"alertname", "tenant", "consumer_group", "topic", "client_id", "source", "destination", "reason"}
 
 // AlertmanagerConfig returns the base configuration with, first among the
 // routes, a route for each customer's alerts and a receiver with the

@@ -39,7 +39,7 @@ export function deliveryText(
 }
 
 function stateText(delivery: TableDelivery, unit: string, now: number): Omit<DeliveryText, "tone"> {
-  const waiting = delivery.waiting ? waitingText(delivery.waiting, unit) : undefined;
+  const waiting = delivery.waiting ? countText(delivery.waiting, unit, "waiting") : undefined;
   switch (delivery.state) {
     case "Late":
       if (!delivery.caughtUpAt) {
@@ -65,6 +65,9 @@ function stateText(delivery: TableDelivery, unit: string, now: number): Omit<Del
     case "Starting":
       return { text: "Not caught up yet" };
     case "Waiting":
+      if (delivery.streaming && delivery.waiting) {
+        return { text: `${countText(delivery.waiting, unit, "landing")}${oldestText(delivery)}` };
+      }
       return {
         text: `${waiting ?? `Some ${unit}s waiting`}${oldestText(delivery)}`,
         ...(delivery.nextCatchUpAt ? { detail: nextText(delivery.nextCatchUpAt, now) } : {}),
@@ -75,7 +78,7 @@ function stateText(delivery: TableDelivery, unit: string, now: number): Omit<Del
 }
 
 /** The state in a few words, for a column; the table's page says the rest. */
-export function shortDeliveryText({ state, waiting }: TableDelivery): string {
+export function shortDeliveryText({ state, waiting, streaming }: TableDelivery): string {
   switch (state) {
     case "Late":
       return "Late";
@@ -89,7 +92,7 @@ export function shortDeliveryText({ state, waiting }: TableDelivery): string {
       if (!waiting) {
         return "Some waiting";
       }
-      return waiting === 1 ? "1 waiting" : `About ${waiting.toLocaleString("en-US")} waiting`;
+      return `${waiting === 1 ? "1" : `About ${waiting.toLocaleString("en-US")}`} ${streaming ? "landing" : "waiting"}`;
     case "UpToDate":
       return "Up to date";
   }
@@ -100,8 +103,8 @@ export const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.
 
 const secondsSince = (at: string, now: number) => Math.max(0, (now - Date.parse(at)) / 1000);
 
-const waitingText = (count: number, unit: string) =>
-  count === 1 ? `1 ${unit} waiting` : `About ${count.toLocaleString("en-US")} ${unit}s waiting`;
+const countText = (count: number, unit: string, doing: "waiting" | "landing") =>
+  count === 1 ? `1 ${unit} ${doing}` : `About ${count.toLocaleString("en-US")} ${unit}s ${doing}`;
 
 function oldestText({ oldestSeconds, oldestCapped }: TableDelivery): string {
   if (oldestSeconds === undefined) {

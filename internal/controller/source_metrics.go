@@ -103,6 +103,21 @@ func recordSlot(source *v1alpha1.PostgresSource, state cdc.SlotState, behindSinc
 	slotLost.WithLabelValues(tenant, source.Name).Set(lost)
 }
 
+// recordLastReading records a slot's last reading as its source's status has
+// it, if any.
+func recordLastReading(source *v1alpha1.PostgresSource, slot *v1alpha1.SlotStatus) {
+	if slot == nil {
+		return
+	}
+	var behindSince time.Time
+	if slot.BehindSince != nil {
+		behindSince = slot.BehindSince.Time
+	}
+	recordSlot(source, cdc.SlotState{
+		Exists: true, Active: slot.Active, RetainedBytes: slot.RetainedWALBytes, WALStatus: slot.WALStatus, SafeWALSize: slot.SafeWALSizeBytes,
+	}, behindSince, slot.CheckedAt.Time)
+}
+
 // recordPhase records a source's phase.
 func recordPhase(source *v1alpha1.PostgresSource, phase string) {
 	tenant := tenantOf(source)

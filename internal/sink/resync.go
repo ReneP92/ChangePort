@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +26,9 @@ import (
 // the resync, all but where it started in each partition, is written alike
 // on each.
 
-// copyPrefix starts the name of an attempt's copy, _CHANGEPORT_RESYNC_<ID>.
-const copyPrefix = "_CHANGEPORT_RESYNC_"
+// copyPrefixOf starts the names of the copies of a warehouse table's
+// attempts, _CHANGEPORT_RESYNC_<TableKey>_<attempt>.
+func copyPrefixOf(tableKey string) string { return "_CHANGEPORT_RESYNC_" + tableKey + "_" }
 
 // columnUnseen is a copy's column of the columns a row has had no value in,
 // as an update that left a large value alone gives none.
@@ -59,7 +61,7 @@ type offsetsRow struct {
 }
 
 // attempt is the ID of a copy's attempt.
-func (row *offsetsRow) attempt() string { return strings.TrimPrefix(row.Table, copyPrefix) }
+func (row *offsetsRow) attempt() string { return row.Table[strings.LastIndex(row.Table, "_")+1:] }
 
 // from is the offset the resync started from in the first partition, which
 // names a start in place, and is -1 once it is done.
@@ -177,7 +179,7 @@ func partitionRows(name string, from []int64) []any {
 // the request, and, if it did, deletes the rows of the table's attempts of
 // other requests.
 func (s *Session) startAttempt(ctx context.Context, warehouseTable, request, attempt string, topic string, kafka topicState, from []int64) error {
-	copyTable := copyPrefix + attempt
+	copyTable := s.copyPrefix + attempt
 	insert := insertRowsSQL(s.offsets, "TOPIC, TOPIC_ID, REQUEST, RESYNC_OF", "?, ?, ?, ?", len(kafka.partitions),
 		"SELECT 1 FROM "+s.offsets+" WHERE (RESYNC_OF = ? OR TABLE_NAME = ?) AND REQUEST = ?")
 	_, err := s.transact(ctx, []statement{
@@ -221,12 +223,12 @@ func (s *Session) failResync(ctx context.Context, rowTable, reason string) error
 	return err
 }
 
-// dropOrphanCopies drops the copies that no attempt's row names, such as
+// dropOrphanCopies drops the table's copies that no attempt's row names, such as
 // those of attempts a later request replaced. It lists the copies before it
 // reads the rows: a copy is made after its row, so one listed whose row is
 // read missing has none.
 func (s *Session) dropOrphanCopies(ctx context.Context) error {
-	copies, err := s.tableNames(ctx, copyPrefix)
+	copies, err := s.tableNames(ctx, s.copyPrefix)
 	if err != nil || len(copies) == 0 {
 		return err
 	}
@@ -257,31 +259,32 @@ func (s *Session) dropOrphanCopies(ctx context.Context) error {
 	return nil
 }
 
-// forgetAttempts deletes the rows of the attempts of warehouse tables the
-// destination no longer delivers, whose copies dropOrphanCopies then drops,
-// and reports whether there were any.
-func (s *Session) forgetAttempts(ctx context.Context, delivered []string) (bool, error) {
-	rows, err := s.conn.QueryContext(ctx, "SELECT DISTINCT RESYNC_OF FROM "+s.offsets+" WHERE RESYNC_OF <> ''") //nolint:gosec // G202: a constant name
+// offsetsKey matches the key that ends an offsets table's name.
+var offsetsKey = regexp.MustCompile(`^[0-9A-F]{12}$`)
+
+// forgetUndelivered drops the resyncs of the warehouse tables the
+// destination no longer delivers: their copies, and their attempts' rows.
+// The offsets tables stay, as a table added back goes on from its position,
+// which also tells what its topic's retention dropped meanwhile.
+func (s *Session) forgetUndelivered(ctx context.Context, names snowflake.Names, delivered []string) error {
+	offsets, err := s.tableNames(ctx, names.OffsetsPrefix)
 	if err != nil {
-		return false, err
+		return err
 	}
-	var gone []any
-	for rows.Next() {
-		var of string
-		if err := rows.Scan(&of); err != nil {
-			_ = rows.Close()
-			return false, err
+	for _, name := range offsets {
+		key := strings.TrimPrefix(name, names.OffsetsPrefix)
+		if !offsetsKey.MatchString(key) || slices.ContainsFunc(delivered, func(table string) bool { return names.OffsetsTable(table) == name }) {
+			continue
 		}
-		if !slices.Contains(delivered, of) {
-			gone = append(gone, of)
+		s.offsets, s.copyPrefix = snowflake.Identifier(name), copyPrefixOf(key)
+		if _, err := s.transact(ctx, []statement{{"DELETE FROM " + s.offsets + " WHERE RESYNC_OF <> ''", nil}}, -1); err != nil {
+			return fmt.Errorf("forget the resync of a table no longer delivered: %w", err)
+		}
+		if err := s.dropOrphanCopies(ctx); err != nil {
+			return err
 		}
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(gone) == 0 {
-		return false, err
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(gone)), ", ")
-	_, err = s.transact(ctx, []statement{{"DELETE FROM " + s.offsets + " WHERE RESYNC_OF IN (" + placeholders + ")", gone}}, -1)
-	return true, err
+	return nil
 }
 
 // tableNames returns the names of the schema's tables starting with prefix.
@@ -322,7 +325,7 @@ func (s *Session) alignColumns(ctx context.Context, warehouseTable string, copie
 	}
 	name := snowflake.Identifier(warehouseTable)
 	if !found {
-		if _, err := s.conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+name+" LIKE "+snowflake.Identifier(copied.table)); err != nil {
+		if _, err := s.conn.ExecContext(ctx, "CREATE TRANSIENT TABLE IF NOT EXISTS "+name+" LIKE "+snowflake.Identifier(copied.table)+retentionSQL(s.retentionDays)); err != nil {
 			return nil, fmt.Errorf("create %s like its copy: %w", warehouseTable, err)
 		}
 		live, _, err = s.shape(ctx, warehouseTable)
@@ -534,7 +537,7 @@ func (s *Session) replace(ctx context.Context, warehouseTable string, attempt *o
 		" AND (C.NEXT_OFFSET IS NULL OR C.NEXT_OFFSET < L.NEXT_OFFSET)))"
 	statements := []statement{{"SET OK = " + ok, []any{attempt.Table, attempt.Table, warehouseTable, attempt.Table}}}
 	if liveFound {
-		if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+oldRowsTable+" LIKE "+name); err != nil {
+		if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+oldRowsTable+" LIKE "+name+retentionSQL(0)); err != nil {
 			return false, fmt.Errorf("make the table for %s's rows: %w", warehouseTable, err)
 		}
 		statements = append(statements,

@@ -157,6 +157,21 @@ type DestinationBehindAlert struct {
 	Seconds int64 `json:"seconds"`
 }
 
+// DestinationStreamBehindAlert is the alert on a streaming Snowflake
+// destination whose table, or the Postgres source it follows, is behind.
+type DestinationStreamBehindAlert struct {
+	// Enabled turns the alert on.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+	// Seconds is how old the oldest change a table waits for may be.
+	// +kubebuilder:validation:Minimum=60
+	// +kubebuilder:validation:Maximum=86400
+	// +kubebuilder:default=60
+	// +optional
+	Seconds int64 `json:"seconds"`
+}
+
 // DestinationStoppedAlert is the alert on a Snowflake destination's table
 // that stopped, as when the destination's account no longer lets the sink
 // in, or a change cannot land.
@@ -255,6 +270,12 @@ type AlertSettingsSpec struct {
 	// +optional
 	DestinationBehind DestinationBehindAlert `json:"destinationBehind"`
 
+	// DestinationStreamBehind is the alert on a streaming Snowflake
+	// destination whose table, or the source it follows, is behind.
+	// +kubebuilder:default={}
+	// +optional
+	DestinationStreamBehind DestinationStreamBehindAlert `json:"destinationStreamBehind"`
+
 	// DestinationStopped is the alert on a Snowflake destination's table
 	// that stopped.
 	// +kubebuilder:default={}
@@ -282,6 +303,8 @@ var DefaultAlertSettings = AlertSettingsSpec{
 
 	DestinationBehind:  DestinationBehindAlert{Enabled: true, Seconds: 1800},
 	DestinationStopped: DestinationStoppedAlert{Enabled: true},
+
+	DestinationStreamBehind: DestinationStreamBehindAlert{Enabled: true, Seconds: 60},
 }
 
 // AlertSettings are a customer's settings of the alerts about their own

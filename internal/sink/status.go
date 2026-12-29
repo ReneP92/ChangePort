@@ -23,20 +23,23 @@ type StatusReporter struct {
 }
 
 // Report adds a table's progress to its entry in the destination's status.
-func (s *StatusReporter) Report(ctx context.Context, destination string, progress Progress) error {
+func (s *StatusReporter) Report(ctx context.Context, destination string, progress ...Progress) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var d v1alpha1.SnowflakeDestination
 		if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: destination}, &d); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		i := slices.IndexFunc(d.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool {
-			return t.Schema == progress.Table.Schema && t.Name == progress.Table.Name
-		})
-		if i < 0 || d.Status.Tables[i].State == v1alpha1.TableRefused && !progress.resyncOnly {
-			return nil
+		changed := false
+		for _, p := range progress {
+			i := slices.IndexFunc(d.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool {
+				return t.Schema == p.Table.Schema && t.Name == p.Table.Name
+			})
+			if i < 0 || d.Status.Tables[i].State == v1alpha1.TableRefused && !p.resyncOnly {
+				continue
+			}
+			changed = apply(&d.Status.Tables[i], p) || changed
 		}
-		t := &d.Status.Tables[i]
-		if !apply(t, progress) {
+		if !changed {
 			return nil
 		}
 		return s.Client.Status().Update(ctx, &d)

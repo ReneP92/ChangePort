@@ -33,10 +33,12 @@ This document is the design; the decisions behind it are in
    policy of its own that allows only Changeport's outbound IP addresses. A
    user's network policy takes the place of the account's for that user, so
    the account's, if it has one, stays as it is.
-4. **Choose how often:** picks how often the tables catch up, from about a
-   minute to once a day, with the credits each choice uses a month.
+4. **Choose how often:** picks streaming, which lands changes as they arrive,
+   or how often the tables catch up, from every five minutes to once a day,
+   with the credits each choice uses a month.
 5. **Verify and start:** the console checks everything below, then starts.
-   Each table's rows arrive first, then every change, at the chosen pace.
+   Each table's rows arrive first, then every change, as they arrive or at
+   the chosen pace.
 
 The warehouse tables are the customer's: Changeport creates them, adds
 columns as the source's tables gain them, and merges into them, but never
@@ -98,9 +100,13 @@ drops them. A destination that is deleted leaves them in place.
      while it has fewer values (rows times columns) than gosnowflake's
      threshold for binding through a stage of its own
      (`CLIENT_STAGE_ARRAY_BINDING_THRESHOLD`, 65,280 by default), and from it
-     on as a file
+     on as files
      the sink writes, PUT on a temporary stage and COPYed, which the spike
-     found faster than the driver's own stage at 100,000 rows.
+     found faster than the driver's own stage at 100,000 rows. The sink
+     compresses each file as it writes it, to about 8 MiB, and uploads one
+     after the other, as the driver holds several copies of a file while it
+     uploads it: catching up with 2 million rows of text that hardly
+     compresses held 746 MiB with a file a batch, and 445 MiB so (CHA-141).
   2. Any change to the warehouse table's columns comes first, on its own,
      as Snowflake commits DDL at once (see [Changing tables](#changing-tables)).
   3. One request, one transaction, MERGEs the batch into the warehouse table
@@ -108,10 +114,14 @@ drops them. A destination that is deleted leaves them in place.
      offset of its first record after the batch, change or marker, so that
      a topic ending in a transaction's marker is not read again:
      `BEGIN; UPDATE <offsets> ... ; MERGE ...; MERGE INTO <offsets> ...; COMMIT;`,
-     where `<offsets>` is `_CHANGEPORT_OFFSETS_<NAME>_<ID>` and the first
-     UPDATE takes the lock (see below).
-     The destination's offsets table, one per destination, has a row per
-     table and partition, with the topic's ID: a topic deleted and made
+     where `<offsets>` is the warehouse table's offsets table,
+     `_CHANGEPORT_OFFSETS_<NAME>_<ID>_<KEY>`, and the first UPDATE takes the
+     lock (see below). `<KEY>` is the first 12 hex digits of the SHA-256 of
+     the warehouse table's name (`snowflake.TableKey`), which may be too long
+     to append; the offsets table's comment names it.
+     Each warehouse table has an offsets table of its own, so that the merges
+     of different tables run side by side (CHA-141 measured it). It has a row
+     per partition, with the topic's ID: a topic deleted and made
      again under the same name, as when the customer deletes a table's
      topic, starts again at offset 0, so a new ID stops the table for a resync
      rather than comparing its offsets with the old topic's. Each transaction
@@ -125,6 +135,38 @@ drops them. A destination that is deleted leaves them in place.
   4. Once it commits, the sink commits the same offsets to its consumer
      group, as a copy, so that the agent's lag and the alerts see how far
      behind the destination is.
+- **Streaming** (CHA-141, `spec.mode: Streaming`; `internal/sink/stream.go`,
+  `schedule.go`, `streaming.go`): the same batches, started by the changes
+  rather than by the clock, so that a change is in Snowflake within a minute
+  of its commit.
+  - Every second the sink asks Kafka once where all of the destination's
+    partitions end, and starts each table that has something new. Nothing
+    new, and it sends Snowflake nothing, so the warehouse suspends.
+  - A table starts at most every 15 seconds, gathering what arrives
+    meanwhile; one that was quiet starts at once. Shorter would land changes
+    sooner and cost more: the design's measurements are in
+    [its spec](superpowers/specs/2026-12-27-streaming-destinations-design.md#what-it-measured).
+  - At most 8 tables of the destination are under way at once, the one that
+    has waited the longest first. Each has an offsets table of its own, so
+    their merges do not wait for each other.
+  - A table that fails is tried again after 5 seconds, then twice as long
+    each time up to a minute; one that stopped, every 5 minutes, and at once
+    when its request changes or an admin has the destination checked. The
+    others go on.
+  - The changes of all streaming tables share 128 MiB
+    (`DefaultStreamingBytes`): a batch holds 8 MiB of them, and one of a table
+    far behind up to 64 MiB while that much is free. A table gives its part
+    back after each batch and waits its turn, so that one with hours to catch
+    up holds up the others for a batch at most.
+  - What a table has reached is copied to its consumer group and the
+    metrics as it lands; the destination's status is written every 15 seconds
+    at most, for all of its tables at once, and at once for a stop or another
+    change of state.
+- **Small batches need no table of their own:** one of up to 256 KiB, in
+  either mode, goes inside the MERGE as one bound JSON text, read with
+  `FLATTEN(PARSE_JSON(?))`, which leaves out the temporary table and its load:
+  about a quarter of the statements' overhead (measured: 499 to 377
+  millionths of a credit a merge).
 - **Exactly once:**
   - The MERGE keeps each key's latest change in the batch, by its offset,
     and applies it only if the row holds an older one. A batch applied twice
@@ -144,6 +186,9 @@ drops them. A destination that is deleted leaves them in place.
     MERGE begins once the first's has committed, and finds its rows. An
     INSERT takes no such lock, so the sink adds the lock row before any
     transaction.
+  - The sink creates a table's offsets table and lock row, sets its Time
+    Travel and reads the columns it added once, and again after a catch-up
+    of the table failed (`Session.prepare`).
   - A statement that fails leaves its transaction open in the session,
     holding its locks, so the sink rolls back after any failure.
   - On start, the sink aborts the open transactions of each destination
@@ -159,6 +204,14 @@ drops them. A destination that is deleted leaves them in place.
     reason, and the console offers to resync it. So does the source's
     recovery from a lost replication slot, which copies every table again
     (cdc.md).
+- **Transient tables:** every table the sink creates is transient, without
+  Fail-safe, whose 7 days of every merge's replaced data Snowflake would
+  bill; a resync makes a table anew from its source. In batch a warehouse
+  table keeps 1 day of Time Travel, and while streaming none, for the same
+  reason. The sink sets it as the mode changes, but in batch never lowers a
+  longer one the customer set. A table taken over from an earlier
+  destination, or made before CHA-141, stays permanent. The offsets tables
+  and a resync's copies never keep any.
 - **Partitions:** a Postgres source's topics have one partition; a custom
   source's may have several ([custom-sources.md](custom-sources.md#landing-in-snowflake)).
   A key's changes stay in order because every writer sends a key to the same
@@ -353,8 +406,11 @@ provisioner readies it for the sink (`internal/controller`):
   warehouse's check resumes it for a billed minute.
 - **Deleting a destination** stops it and deletes its key. The warehouse
   tables stay, with their data, and so do the user, the role, the network
-  policy and the offsets table, which the console's cleanup SQL drops
-  (`snowflake.CleanupSQL`); dropping the warehouse tables too is the
+  policy and the offsets tables, which the console's cleanup SQL drops
+  (`snowflake.CleanupSQL`), a plain statement each: a block that finds the
+  offsets tables itself needs a running warehouse, which a resource monitor
+  may keep off. The offsets tables of tables removed from the destination
+  before are not in it, so its steps name their prefix; dropping the warehouse tables too is the
   customer's choice, with `DROP TABLE`.
 
 ### Custom sources' topics
@@ -486,7 +542,9 @@ another.
   table then deleted unseen, so the sink fails such an attempt of a table
   that missed changes, and starts none.
 - A table removed from the destination is no longer landed. Its warehouse
-  table and its row in the offsets table stay.
+  table and its offsets table stay, so that one added back goes on from its
+  position, or learns from it what the topic's retention dropped meanwhile.
+  Its resync, if one ran, is forgotten, and the copy dropped.
 
 ### Resyncing a table
 
@@ -513,9 +571,8 @@ the table, and rows the customer changed by hand.
   annotation holds a request the sink has not reported, then the sink's
   `Copying`, `Done` or `Failed`, with the source's rows copied and its
   estimate while it copies the table again for the attempt.
-- **Snowflake holds the truth.** The offsets table gains six columns,
-  added to older offsets tables as `TRUNCATED_AT` was
-  (`snowflake.OffsetsColumns`): `REQUEST`, the request a table's row last
+- **Snowflake holds the truth.** The table's offsets table has six columns
+  for it: `REQUEST`, the request a table's row last
   had or an attempt's row serves; `RESYNC_OF`, the warehouse table an
   attempt replaces; `RESYNC_FROM`, the offset it started from;
   `RESYNC_MERGED`, whether its copy merged into its table; `RESYNC_FAILED`,
@@ -529,7 +586,8 @@ the table, and rows the customer changed by hand.
   decided from the status.
 - **An attempt** has an ID of its own, 8 random characters, so that a
   restarted attempt never counts the scan of an earlier one. Its copy is the
-  table `_CHANGEPORT_RESYNC_<ATTEMPT>` (names starting `_CHANGEPORT_` are
+  table `_CHANGEPORT_RESYNC_<KEY>_<ATTEMPT>`, with the key of the table's
+  offsets table (names starting `_CHANGEPORT_` are
   Changeport's), and its rows in the offsets table are the copy's position:
   `TABLE_NAME` the copy's name, `RESYNC_OF` the warehouse table, `REQUEST`
   the request, `RESYNC_FROM` and `NEXT_OFFSET` the end `E` of what the
@@ -538,7 +596,7 @@ the table, and rows the customer changed by hand.
   so that two sinks start one, and deletes the table's other attempts'
   rows. It inserts nothing either when the table's row holds the request,
   so that a sink that read the rows before another finished the request
-  does not run it again. The sink then drops the copies with no row,
+  does not run it again. The sink then drops the table's copies with no row,
   listing the copies
   before reading the rows, so that a copy made after its row was read is
   spared.
@@ -768,11 +826,30 @@ pace decides the bill:
 
 | Pace | Warehouse awake | Credits a month, extra small |
 |---|---|---|
-| About a minute | Always | about 730 |
+| Streaming, 5 tables busy around the clock | Always | about 900 |
+| Streaming, a change every 10 minutes | about 6 minutes an hour | about 80 |
 | Every 5 minutes | about 13 minutes an hour | about 150 |
 | Every 15 minutes | about 4 minutes an hour | about 50 |
 | Every hour | about a minute an hour | about 13 |
 | Every 6 hours | about 4 minutes a day | about 2 |
+
+Streaming was measured for an hour on 27 December 2026 (CHA-141), two
+destinations side by side:
+
+| | 5 tables, a change a second in each | 1 table, a change every 10 minutes |
+|---|---|---|
+| Warehouse awake | the whole hour: 1 credit | 6.3 minutes: 0.1 credits |
+| Merges | 1,165 | 6 |
+| Cloud services | 0.34 credits | 0.002 credits |
+
+A busy source keeps the warehouse awake, 730 credits a month, and each merge
+uses about 0.0003 credits of Snowflake's cloud services besides, whatever it
+lands. Snowflake bills those only past a tenth of the day's warehouse
+credits, over the whole account, so 5 busy tables come to about
+730 + 249 - 73 = 900. Each table more that changes all the time adds about 50
+a month, at 4 merges a minute, which is why a table gathers its changes for
+15 seconds. The bill follows the hours in which a source changes: one busy
+for 10 hours a day costs less than half.
 
 A destination of many or large tables keeps the warehouse awake longer
 each catch-up: about 3 seconds for each table that changed. The console
@@ -784,7 +861,7 @@ MERGE's time grows with the micro-partitions it reads, and CHA-93 measures
 them. The console shows this when the pace is chosen, and the default is
 every 15 minutes. A warehouse the customer runs for other work anyway costs only the
 seconds of each batch. Snowflake's serverless loading (Snowpipe Streaming)
-would cost less at a minute's pace, but lands rows rather than merging them,
+would cost less than streaming, but lands rows rather than merging them,
 so it would need a merge of its own after it, with its own way of keeping
 results exactly once; it is a later option for customers who want minutes
 cheaply.
@@ -927,8 +1004,9 @@ Each with a plain-language reason when it fails (CHA-91):
 - **Authentication:** Changeport's key signs in as the user.
 - **Role:** the user has the destination's role.
 - **Schema:** the role may use the database and the schema.
-- **Privileges:** the role may create the destination's offsets table there,
-  and temporary tables and stages.
+- **Privileges:** the role may create tables there, which the check does
+  with one of the destination's own that it drops at once, and temporary
+  tables and stages.
 - **Tables:** no table of another role that the destination's role sees
   takes a warehouse table's name. Snowflake lists a table to no role without
   a privilege on it, yet creating one of its name fails: the sink finds such
@@ -970,7 +1048,8 @@ guardrails' to refuse, as the destination's resource knows the others.
   `auth.users`, are refused: one of them goes to another destination, in
   another schema. So are names starting with `_CHANGEPORT_`, Changeport's
   own. Columns follow the same rules.
-- A pace from about a minute to once a day.
+- Streaming, or a pace from every five minutes to once a day. A destination
+  made with a pace of a minute, before streaming, keeps it.
 
 ## What the spike proved
 
@@ -1053,7 +1132,8 @@ Against the Snowflake test account (CHA-90), with the tests in
   `just snowflake-exactly-once-test`, in the destinations suite): a writer
   in the stand-in database inserts, updates and deletes rows of two tables
   throughout, in small transactions, from before the source's snapshot on,
-  deleting rows and inserting some of them again. Meanwhile the sink is
+  deleting rows and inserting some of them again, while the destination
+  switches between batch and streaming five times. Meanwhile the sink is
   killed outright twice, once while a batch loads and once while one
   commits inside its transaction, each confirmed by Snowflake's query
   history; the Kafka Connect worker and then the customer's broker crash,
@@ -1062,9 +1142,23 @@ Against the Snowflake test account (CHA-90), with the tests in
   with a transaction whose sink was killed, so the sink that starts again
   must find it committed rather than merge its batch twice; and the
   Snowflake driver tries refused requests again for minutes, so a minute's
-  refusal slows the catch-ups without failing them. Once the writer stops, each warehouse table must equal its
-  source table row by row, hold no row twice, and mark deleted every row
-  deleted while the source streamed and no row Postgres kept.
+  refusal slows the catch-ups without failing them. Once the writer stops,
+  each warehouse table must equal its source table row by row, hold no row
+  twice, and mark deleted every row deleted while the source streamed and no
+  row Postgres kept.
+- **What streaming promises** (`hack/snowflake-streaming-test.sh`,
+  `just snowflake-streaming-test`, in the destinations suite): under a
+  change a second in each of 5 tables for 5 minutes, 3 in CI, a query every
+  2 seconds sees every change within 60 seconds of its commit in Postgres; with
+  nothing new, Snowflake's query history holds no statement of the
+  destination for 2 minutes; and a table that stops leaves the others
+  landing, and goes on once an admin has the destination checked.
+  By hand, `BACKLOG=1` has it catch up with 2 million rows of 4 more tables
+  with the sink's memory under 850 MiB, and `ALERTS=1` has
+  `SnowflakeStreamBehind` fire within 3 minutes of a change that does not
+  land, with the sink gone, with the source unable to read its database and
+  with Kafka Connect gone, and stay silent as the sink restarts and the
+  source is paused.
 - **A custom source's topics** (`hack/snowflake-custom-sink-test.sh`, in
   the destinations suite): the customer writes a topic of 3 partitions
   before it joins a custom source, then the source's program
@@ -1081,7 +1175,7 @@ Against the Snowflake test account (CHA-90), with the tests in
   back, the topic joins again and its table stops, asking for a resync,
   whose copy waits at a message that breaks the rules until skipped, and
   then holds only what was written since.
-- **The destinations suite** (`just e2e destinations`) runs all three on a kind
+- **The destinations suite** (`just e2e destinations`) runs all four on a kind
   cluster of its own in CI, for the changes that can change their results
   (`hack/ci-changes.sh`), on pull requests and pushes to main alike, and in
   CI's weekly run of every job, as it uses the test account's capped
@@ -1096,15 +1190,20 @@ What the destinations suite takes, measured on kind in December 2026:
 |---|---|---|---|
 | `hack/snowflake-sink-test.sh` | about 17 minutes | about 15 minutes | about 0.25 |
 | `hack/snowflake-exactly-once-test.sh` | 8 to 10 minutes | 6 to 8 minutes | about 0.1 to 0.15 |
-| The suite, after `just dev-up` | about 25 minutes | about 21 minutes | about 0.35 |
+| `hack/snowflake-streaming-test.sh`, 3 minutes of steady load | about 11 minutes | about 6 minutes | about 0.1 |
+| `hack/snowflake-custom-sink-test.sh` | about 7 minutes | about 7 minutes | about 0.1 |
+| The suite, after `just dev-up` | about 47 minutes | about 35 minutes | about 0.6 |
 
-Both destinations catch up every minute, the fastest pace, which keeps the
-warehouse awake from their first catch-up to their deletion; the
-exactly-once test prints how long its destination kept it awake. Of the 60
+The suite's figures come from a run with 5 minutes of steady load, 49
+minutes long and 37 awake by Snowflake's query history, less the 2 minutes CI
+leaves out. The destinations that keep a pace catch up every minute, faster
+than the console offers, which keeps the warehouse awake from their first
+catch-up to their deletion; the exactly-once and streaming tests print how
+long theirs kept it awake. Of the 60
 commits to main in the four weeks to 5 December 2026, 23 would have run the
-suite, most of them building the destination: about 8 credits a month from
+suite, most of them building the destination: about 14 credits a month from
 pushes to main, besides the pull requests' runs, a weekly run of every job
-(about 1.5 credits a month) and the Go tests', against the test account's
+(about 2.5 credits a month) and the Go tests', against the test account's
 50. That is why the suite, the Go tests and the console's destination test
 run only for the changes that need them (`hack/ci-changes.sh`): the
 console's test may land a source whenever the suite runs, when the console

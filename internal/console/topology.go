@@ -272,8 +272,12 @@ func buildTopology(settings []TopicSettings, described []ConsumerGroup, owners m
 
 // mergeWindow is how far back a destination's rates through its tables
 // look: two of its paces, as it merges once per pace, and 15 minutes at
-// least, so that a fast pace's rate does not jump with each merge.
+// least, so that a fast pace's rate, or a streaming destination's, does not
+// jump with each merge.
 func mergeWindow(destination *v1alpha1.SnowflakeDestination) time.Duration {
+	if destination.Streaming() {
+		return 15 * time.Minute
+	}
 	interval := time.Duration(cmp.Or(destination.Spec.IntervalSeconds, int32(snowflake.DefaultIntervalSeconds))) * time.Second
 	return max(15*time.Minute, 2*interval)
 }

@@ -121,7 +121,7 @@ const defaultThresholds = `{"consumerLag":{"enabled":true,"seconds":600},"consum
 	`"throttling":{"enabled":true,"milliseconds":100},"errors":{"enabled":true,"percent":5},` +
 	`"sourceBehind":{"enabled":true,"seconds":901},"sourceRetainedWAL":{"enabled":true,"gigabytes":20},` +
 	`"sourceSlotFilling":{"enabled":true,"percent":50},"sourceSchemaChange":{"enabled":true},` +
-	`"destinationBehind":{"enabled":true,"seconds":1801},"destinationStopped":{"enabled":true}}`
+	`"destinationBehind":{"enabled":true,"seconds":1801},"destinationStreamBehind":{"enabled":true,"seconds":61},"destinationStopped":{"enabled":true}}`
 
 func TestAdminsChangeThresholds(t *testing.T) {
 	f := newFixture(t)
@@ -151,6 +151,10 @@ func TestAdminsChangeThresholds(t *testing.T) {
 		t.Errorf("the destinations' thresholds read back as %+v %+v, defaults %+v %+v", settings.Thresholds.DestinationBehind,
 			settings.Thresholds.DestinationStopped, settings.Defaults.DestinationBehind, settings.Defaults.DestinationStopped)
 	}
+	if stream := settings.Thresholds.DestinationStreamBehind; stored == nil || stored.Spec.DestinationStreamBehind.Seconds != 61 || !stream.Enabled || stream.Seconds != 61 ||
+		settings.Defaults.DestinationStreamBehind.Seconds != 60 {
+		t.Errorf("the streaming threshold reads back as %+v, default %+v", stream, settings.Defaults.DestinationStreamBehind)
+	}
 	if stored != nil && stored.Spec.SourceSchemaChange.Enabled {
 		t.Errorf("stored the schema change alert on: %+v", stored.Spec.SourceSchemaChange)
 	}
@@ -176,6 +180,7 @@ func TestAdminsChangeThresholds(t *testing.T) {
 		strings.Replace(defaultThresholds, `"gigabytes":20`, `"gigabytes":0`, 1),
 		strings.Replace(defaultThresholds, `"percent":50`, `"percent":99`, 1),
 		strings.Replace(defaultThresholds, `"seconds":1801`, `"seconds":86401`, 1),
+		strings.Replace(defaultThresholds, `"seconds":61`, `"seconds":59`, 1),
 	} {
 		if status, body := send(t, f.handler, http.MethodPut, "/api/customer/alert-settings", admin, invalid); status != 400 || !strings.Contains(body, "threshold must be from") {
 			t.Errorf("changing the thresholds to %s = %d %s, want 400", invalid, status, body)

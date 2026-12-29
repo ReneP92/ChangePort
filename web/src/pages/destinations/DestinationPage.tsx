@@ -28,13 +28,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { aboutDestination } from "@/lib/alerts";
 import { deliveryText } from "@/lib/delivery";
 import { formatAgo } from "@/lib/format";
@@ -50,8 +43,8 @@ import { DeleteDestinationDialog } from "@/pages/destinations/DeleteDestinationD
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
 import { resyncNote, settingUp, tableStates } from "@/pages/destinations/progress";
 import { ResyncTableDialog } from "@/pages/destinations/ResyncTableDialog";
+import { PaceSetting } from "@/pages/destinations/PaceSetting";
 import { SkipMessageDialog } from "@/pages/destinations/SkipMessageDialog";
-import { formatCredits } from "@/pages/destinations/wizard";
 import { CheckList } from "@/pages/sources/CheckList";
 import { EgressAddresses } from "@/pages/sources/EgressAddresses";
 import { SqlBlock } from "@/pages/sources/SqlBlock";
@@ -583,7 +576,6 @@ function DetailsCard({
 }) {
   const envPath = useEnvironmentPath();
   const change = useChangeDestination(destination.name);
-  const pace = options.paces.find((p) => p.intervalSeconds === destination.intervalSeconds);
   return (
     <Card>
       <CardHeader>
@@ -629,44 +621,13 @@ function DetailsCard({
             Tables catch up
           </dt>
           <dd>
-            {admin ? (
-              <div className="flex flex-col gap-2">
-                <Select
-                  value={String(destination.intervalSeconds)}
-                  disabled={change.isPending}
-                  onValueChange={(value) => {
-                    change.mutate({ intervalSeconds: Number(value) });
-                  }}
-                >
-                  <SelectTrigger
-                    aria-labelledby="destination-pace-label"
-                    size="sm"
-                    className="w-48"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {options.paces.map((p) => (
-                      <SelectItem key={p.intervalSeconds} value={String(p.intervalSeconds)}>
-                        {p.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {pace && (
-                  <span className="text-muted-foreground">
-                    {formatCredits(pace.creditsPerMonth)} on an extra-small warehouse of its own
-                  </span>
-                )}
-                {change.error && (
-                  <span role="alert" className="text-destructive">
-                    {errorText(change.error)}
-                  </span>
-                )}
-              </div>
-            ) : (
-              (pace?.label ?? `Every ${String(destination.intervalSeconds)} seconds`)
-            )}
+            <PaceSetting
+              destination={destination}
+              options={options}
+              change={change}
+              admin={admin}
+              labelledBy="destination-pace-label"
+            />
           </dd>
           <dt className="text-muted-foreground">Added</dt>
           <dd>{formatAgo(destination.createdAt)}</dd>

@@ -77,9 +77,10 @@ func forgetCustomerMetrics(tenant string) {
 
 // recordAlertThresholds records the thresholds of a customer's alerts about
 // its own applications, sources and Snowflake destinations (customers.yaml,
-// postgres-sources.yaml, custom-sources.yaml and snowflake-destinations.yaml
-// in deploy/base/alerting/rules), in the units the rules compare them in; an
-// alert that is off has none, and one that is only on or off has 1.
+// postgres-sources.yaml, custom-sources.yaml, snowflake-destinations.yaml and
+// snowflake-streaming.yaml in deploy/base/alerting/rules), in the units the
+// rules compare them in; an alert that is off has none, and one that is only
+// on or off has 1.
 func recordAlertThresholds(tenant string, settings v1alpha1.AlertSettingsSpec) {
 	thresholds := []struct {
 		alert   string
@@ -97,6 +98,7 @@ func recordAlertThresholds(tenant string, settings v1alpha1.AlertSettingsSpec) {
 		{"PostgresSourceSchemaChangeBreaking", settings.SourceSchemaChange.Enabled, 1},
 		{"CustomSourceSchemaChangeBreaking", settings.SourceSchemaChange.Enabled, 1},
 		{"SnowflakeTableBehind", settings.DestinationBehind.Enabled, float64(settings.DestinationBehind.Seconds)},
+		{"SnowflakeStreamBehind", settings.DestinationStreamBehind.Enabled, float64(settings.DestinationStreamBehind.Seconds)},
 		{"SnowflakeTableStopped", settings.DestinationStopped.Enabled, 1},
 	}
 	for _, t := range thresholds {

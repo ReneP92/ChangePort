@@ -6,7 +6,8 @@
 # (deploy/base/source-postgres) inserts, updates and deletes rows of two
 # tables of the run's own throughout, in small transactions, deleting rows
 # and inserting some of them again; a Postgres CDC source streams them from
-# its snapshot on, and a destination lands them every minute. Meanwhile:
+# its snapshot on, and a destination lands them, every minute and as they
+# arrive in turn, switched while the writer goes on (CHA-141). Meanwhile:
 # - the sink is killed while a batch loads into Snowflake, and again while
 #   one commits, inside its transaction, each checked against Snowflake's
 #   query history;
@@ -73,6 +74,12 @@ cdcsql() { go run ./cmd/cdcsql -source "$source_name" -id "$source_id" "$@"; }
 # Runs SQL from stdin on the test account as its test user.
 snowflake() { go run ./cmd/snowflakesql -step run; }
 kafka() { docker run "${KAFKA_CLIENT[@]}" --entrypoint "/opt/kafka/bin/$1" "$KAFKA_IMAGE" --bootstrap-server "$bootstrap" "${@:2}"; }
+# Has the destination's tables land every minute, Batch, or as their changes
+# arrive, Streaming, as the console does.
+land_in() {
+  log "The destination switches to $1"
+  kubectl -n "$namespace" patch --as system:serviceaccount:changeport:changeport-console snowflakedestination "$destination" --type merge -p "{\"spec\":{\"mode\":\"$1\"}}" >/dev/null
+}
 table_state() { destination_field "$namespace" "$destination" ".status.tables[?(@.name==\"$1\")].$2"; }
 warehouse_table() { echo "CHANGEPORT_TEST.\"$schema\".\"$(table_state "$1" warehouseTable)\""; }
 # Tells the writer to stop, and waits up to a minute for it; a writer that
@@ -220,6 +227,7 @@ bulk_change() { pg -c "UPDATE $control SET bulk = bulk + $1" >/dev/null; }
 
 log "The sink is killed while a batch loads, and comes back"
 kill_sink_during COPY "loading a batch, outside its transaction"
+land_in Streaming
 log "The sink is killed while a batch commits, inside its transaction, and comes back"
 kill_sink_during MULTI_STATEMENT "committing a batch, inside its transaction"
 
@@ -255,11 +263,13 @@ crash() {
   die "the source's changes do not reach Kafka 5 minutes after $pod crashed: the topic of $events ends at $after"
 }
 
+land_in Batch
 log "The Kafka Connect worker crashes, and the source streams again"
 connect=$(kubectl -n "$namespace" get pods -l strimzi.io/kind=KafkaConnect -o jsonpath='{.items[0].metadata.name}')
 [[ -n $connect ]] || die "found no Kafka Connect worker in $namespace"
 crash "$connect"
 
+land_in Streaming
 log "The customer's broker crashes, and the source streams again"
 crash "$(kubectl -n "$namespace" get pods -l "strimzi.io/cluster=$customer,strimzi.io/broker-role=true" -o jsonpath='{.items[0].metadata.name}')"
 
@@ -286,6 +296,9 @@ log "Snowflake refused $refused packets of the sink"
 log "The writer stops after $(pg -c "SELECT steps FROM $control") steps"
 sleep 30
 kill -0 "$writer" 2>/dev/null || die "the writer stopped early: $(pg -c "SELECT steps FROM $control") steps"
+land_in Batch
+sleep 10
+land_in Streaming
 stop_writer || die "the writer failed, or did not stop within a minute"
 
 # Each table's rows as text, ordered by ID, in Postgres and in its
@@ -345,11 +358,6 @@ for table in "$accounts" "$events"; do
   [[ $landed == "$partitions" ]] || die "the warehouse table of $table holds rows of $landed of its topic's $partitions partitions"
 done
 
-# How long the destination kept the warehouse awake: its queries on the
-# warehouse, each keeping it up for the minute it waits before it suspends
-# (README.md, Snowflake), joined where they overlap. An extra-small
-# warehouse uses a credit an hour awake; the test's own queries mostly fall
-# within these.
 minutes=$((($(date +%s) - started) / 60))
-awake=$(echo "WITH Q AS (SELECT START_TIME AS S, DATEADD('second', 60, END_TIME) AS E FROM TABLE(CHANGEPORT_TEST.INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(USER_NAME => '$user', END_TIME_RANGE_START => DATEADD('minute', -$((minutes + 5)), CURRENT_TIMESTAMP()), RESULT_LIMIT => 10000)) WHERE WAREHOUSE_SIZE IS NOT NULL), M AS (SELECT S, E, MAX(E) OVER (ORDER BY S ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS P FROM Q), G AS (SELECT S, E, SUM(IFF(P IS NULL OR S > P, 1, 0)) OVER (ORDER BY S ROWS UNBOUNDED PRECEDING) AS I FROM M) SELECT ROUND(SUM(D) / 60) FROM (SELECT DATEDIFF('second', MIN(S), MAX(E)) AS D FROM G GROUP BY I);" | snowflake)
+awake=$(awake_minutes $((minutes + 5)))
 log "Snowflake exactly-once test passed in $minutes minutes, the destination keeping the warehouse awake for about $awake of them"

@@ -466,6 +466,27 @@ func TestSourceReadsItsSlot(t *testing.T) {
 	if got := testutil.ToFloat64(slotChecked.WithLabelValues("acme", "app")); got != float64(testNow.Unix()) {
 		t.Errorf("after a failed reading, checked at %v, want the last reading's time", got)
 	}
+	// So does one that started since, whose metrics are gone.
+	behindSince := metav1.NewTime(testNow.Add(-time.Minute))
+	source := getSource(t, c)
+	source.Status.Slot.BehindSince = &behindSince
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	forgetSourceMetrics(source)
+	reconcileSource(t, r)
+	for name, test := range map[string]struct {
+		gauge *prometheus.GaugeVec
+		want  float64
+	}{
+		"retained WAL":    {retainedWAL, 123_456},
+		"slot checked at": {slotChecked, float64(testNow.Unix())},
+		"behind":          {sourceBehind, 60},
+	} {
+		if got := testutil.ToFloat64(test.gauge.WithLabelValues("acme", "app")); got != test.want {
+			t.Errorf("after a restart and a failed reading, %s = %v, want the last reading's %v", name, got, test.want)
+		}
+	}
 
 	// A lost slot says so; without max_slot_wal_keep_size, there is no
 	// safe size.
@@ -913,6 +934,164 @@ func TestSourceAsksAgainForAnUnansweredSnapshot(t *testing.T) {
 	reconcileSource(t, r)
 	if orders := getSource(t, c).Status.Tables[0]; len(snapshots.signals) != 2 || orders.AskedAt != nil || orders.Snapshot != v1alpha1.SnapshotRunning {
 		t.Errorf("signals = %v, orders = %+v; want no third signal", snapshots.signals, orders)
+	}
+}
+
+// A scan Debezium gives up on, as when its own threads race over the table,
+// is asked for again at once, and failed only when that does not help.
+func TestSourceAsksAgainForASnapshotThatFailed(t *testing.T) {
+	source := handedOver()
+	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
+	snapshots := &fakeSnapshots{}
+	r.Snapshots = snapshots
+	reconcileSource(t, r)
+	scanned := func(status string) v1alpha1.TableStatus {
+		snapshots.notifications = append(snapshots.notifications, note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "status": status}))
+		reconcileSource(t, r)
+		if restartAsked(t, c, source) {
+			taskRestarted(t, c, source)
+			reconcileSource(t, r)
+		}
+		return getSource(t, c).Status.Tables[0]
+	}
+	asked := func() int {
+		n := 0
+		for _, signal := range snapshots.signals {
+			if slices.Contains(signal, "public.orders") {
+				n++
+			}
+		}
+		return n
+	}
+	for try := 2; try <= 3; try++ {
+		if orders := scanned("SQL_EXCEPTION"); asked() != try || orders.Snapshot != v1alpha1.SnapshotRunning {
+			t.Fatalf("after %d failures, asked %d times and orders = %+v, want it asked for again", try-1, asked(), orders)
+		}
+	}
+	const message = "The connector could not read the table in 3 tries. Check that the role may read it."
+	if orders := scanned("SQL_EXCEPTION"); asked() != 3 || orders.Snapshot != v1alpha1.SnapshotFailed || orders.Message != message {
+		t.Errorf("after 3 failures, asked %d times and orders = %+v, want it failed", asked(), orders)
+	}
+
+	// Copied again on request, it has its tries anew.
+	source = getSource(t, c)
+	source.Annotations = map[string]string{v1alpha1.ResnapshotAnnotation: "1"}
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSource(t, r)
+	if orders := scanned("SQL_EXCEPTION"); asked() != 5 || orders.Snapshot != v1alpha1.SnapshotRunning {
+		t.Errorf("after a new copy's first failure, asked %d times and orders = %+v, want it asked for again", asked(), orders)
+	}
+	if orders := scanned("SUCCEEDED"); orders.Snapshot != v1alpha1.SnapshotDone || orders.FailedScans != 0 {
+		t.Errorf("after a copy succeeded, orders = %+v, want it done", orders)
+	}
+}
+
+// connectorOf returns the source's connector as it is now.
+func connectorOf(t *testing.T, c client.Client, source *v1alpha1.PostgresSource) *unstructured.Unstructured {
+	t.Helper()
+	connector := runningConnector(source)
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(connector), connector); err != nil {
+		t.Fatal(err)
+	}
+	return connector
+}
+
+func restartAsked(t *testing.T, c client.Client, source *v1alpha1.PostgresSource) bool {
+	t.Helper()
+	return connectorOf(t, c, source).GetAnnotations()["strimzi.io/restart-task"] == "0"
+}
+
+// taskRestarted removes the annotation, as Strimzi does once the task has
+// restarted.
+func taskRestarted(t *testing.T, c client.Client, source *v1alpha1.PostgresSource) {
+	t.Helper()
+	connector := connectorOf(t, c, source)
+	connector.SetAnnotations(nil)
+	if err := c.Update(t.Context(), connector); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Debezium keeps the rows it had read of a table whose scan failed, and sends
+// them with the next scan's, after the deletes that came between. Only a new
+// task has none.
+func TestSourceSignalsNoTableAfterAFailedScanUntilTheTaskRestarted(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		failures int
+		want     []string
+	}{
+		{"the same table", 1, []string{"public.orders"}},
+		{"the next table, once this one's copy failed", scanTries, []string{"Sales.Order Lines"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			source := handedOver()
+			database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+			r, k := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
+			snapshots := &fakeSnapshots{}
+			r.Snapshots = snapshots
+			reconcileSource(t, r)
+			for failure := 1; ; failure++ {
+				snapshots.notifications = append(snapshots.notifications, note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "status": "SQL_EXCEPTION"}))
+				signals := len(snapshots.signals)
+				reconcileSource(t, r)
+				reconcileSource(t, r)
+				if !restartAsked(t, k, source) || len(snapshots.signals) != signals {
+					t.Fatalf("after failure %d, signals = %v with the task's restart asked for: %v; want it asked for, and no signal before it", failure, snapshots.signals, restartAsked(t, k, source))
+				}
+				taskRestarted(t, k, source)
+				reconcileSource(t, r)
+				if restartAsked(t, k, source) || len(snapshots.signals) != signals+1 {
+					t.Fatalf("after the restart, signals = %v, want one more, and no other restart", snapshots.signals)
+				}
+				if failure == c.failures {
+					break
+				}
+			}
+			if got := snapshots.signals[len(snapshots.signals)-1]; !slices.Equal(got, c.want) {
+				t.Errorf("signalled %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// The failed scan's signal may not have been the only one outstanding, and
+// the restarted task may resume the scan by itself: a scan that ends then may
+// not be the last, and began before a resync that asks now.
+func TestSourceKeepsResyncsWaitingAfterAFailedScan(t *testing.T) {
+	source := handedOver()
+	source.Spec.Tables = source.Spec.Tables[:1]
+	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
+	snapshots := &fakeSnapshots{}
+	r.Snapshots = snapshots
+	now := testNow
+	r.Now = func() time.Time { return now }
+	reconcileSource(t, r)
+	scanned := func(status string) {
+		snapshots.notifications = append(snapshots.notifications, note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "status": status}))
+		reconcileSource(t, r)
+	}
+	scanned("SQL_EXCEPTION")
+	taskRestarted(t, c, source)
+	reconcileSource(t, r)
+	scanned("SUCCEEDED")
+	if err := c.Create(t.Context(), resyncingDestination("a1")); err != nil {
+		t.Fatal(err)
+	}
+	signals := len(snapshots.signals)
+	reconcileSource(t, r)
+	if got := getSource(t, c).Status.Tables[0]; len(got.Resyncs) != 0 || len(snapshots.signals) != signals {
+		t.Errorf("orders = %+v after %d signals, want the resync to wait for a scan of its own", got, len(snapshots.signals))
+	}
+	now = now.Add(2 * unansweredAfter)
+	reconcileSource(t, r)
+	reconcileSource(t, r)
+	if got := getSource(t, c).Status.Tables[0]; !slices.Equal(got.Resyncs, []string{"lake/a1"}) || len(snapshots.signals) != signals+1 {
+		t.Errorf("orders = %+v after %d signals, want the resync's scan asked for", got, len(snapshots.signals))
 	}
 }
 

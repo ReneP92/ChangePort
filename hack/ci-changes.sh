@@ -144,7 +144,7 @@ while IFS= read -r file; do
   # The Kafka and Connect images run in every cluster on kind, and carry
   # the sources' changes to the sink.
   images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" e2e_destinations console ;;
-  images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" e2e_destinations e2e_debezium console ;;
+  images/connect/* | hack/connect-image-test.sh | hack/RegistryStallTest.java) mark "$file" connect_image "${suites[@]}" e2e_destinations e2e_debezium console ;;
   # What only the destinations suite's tests source.
   hack/snowflake-lib.sh) mark "$file" e2e_destinations ;;
   # The scripts of one suite or two (hack/e2e.sh), and what only they use.
@@ -157,7 +157,7 @@ while IFS= read -r file; do
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
     cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh | reading-sources-test.sh) mark "$file" e2e_cdc ;;
     custom-source-test.sh | custom-source-examples-test.sh) mark "$file" e2e_sources ;;
-    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
+    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-streaming-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh | custom-schema-test.sh) mark "$file" e2e_alerts ;;
     debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;
     # The core suite's lag test and the console's signed-in tests run

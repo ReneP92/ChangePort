@@ -281,7 +281,10 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await expect(picker).toContainText("public.ordersLands in ORDERS");
   await main.getByRole("button", { name: "Choose all" }).click();
   await expect(main.getByText("2 tables chosen.")).toBeVisible();
-  await main.getByLabel("About every minute").check();
+  await main.getByRole("radio", { name: "Streaming" }).check();
+  await expect(
+    main.getByText("Snowflake keeps no earlier versions", { exact: false }),
+  ).toBeVisible();
   await main.getByRole("button", { name: "Create destination" }).click();
   // The locator sends the wizard back to the account, with what to do.
   await expect(
@@ -411,7 +414,7 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await pace.click();
   await page.getByRole("option", { name: "Every 15 minutes" }).click();
   await expect(pace).toContainText("Every 15 minutes");
-  // The sink may still finish a catch-up of the old pace, which would land
+  // The sink catches every table up as it leaves streaming, which would land
   // the change below at once.
   await page.waitForResponse(
     async (response) => {
@@ -457,9 +460,28 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   // One measurement tells of both tables, so the one with changes that the
   // source has just read never passes for up to date.
   await expect(ordersRow).toContainText(/StatusAbout \d+ changes waiting/, { timeout: 1_000 });
+  // Back to streaming, which it asks about first, a change lands within a
+  // minute (CHA-141).
   await pace.click();
-  await page.getByRole("option", { name: "About every minute" }).click();
+  await page.getByRole("option", { name: "Streaming" }).click();
+  const toStreaming = page.getByRole("dialog", { name: `Switch ${destination} to streaming?` });
+  await toStreaming.getByRole("button", { name: "Switch to streaming" }).click();
+  await expect(toStreaming).toBeHidden();
+  await expect(pace).toContainText("Streaming");
   await expect(ordersRow).toContainText("StatusUp to date", { timeout: 5 * 60_000 });
+  psql(`UPDATE orders SET status = 'sent' WHERE id = ${String(firstOrder + 10)};`);
+  await timed("A change lands after", 60_000, (timeout) =>
+    expect
+      .poll(
+        () =>
+          snowflake(
+            `SELECT STATUS FROM CHANGEPORT_TEST.${schema}.ORDERS WHERE ID = ${String(firstOrder + 10)};`,
+          ),
+        { timeout, intervals: [2_000] },
+      )
+      .toBe("sent"),
+  );
+  await expect(ordersRow).toContainText("StatusUp to date", { timeout: 60_000 });
 
   // Paused, then resumed.
   await main.getByRole("button", { name: "Pause" }).click();
@@ -628,7 +650,7 @@ test("an admin lands a custom source's topic in Snowflake from its page, and ski
   await expect(picker).toContainText(`${topic}Lands in ${warehouseTable}`);
   await main.getByRole("button", { name: "Choose all" }).click();
   await expect(main.getByText("1 topic chosen.")).toBeVisible();
-  await main.getByLabel("About every minute").check();
+  await main.getByRole("radio", { name: "Streaming" }).check();
   await main.getByRole("button", { name: "Create destination" }).click();
 
   // The setup SQL, run as the account's admin would; then the checks pass.

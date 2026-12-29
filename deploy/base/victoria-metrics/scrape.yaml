@@ -127,8 +127,10 @@ scrape_configs:
   # The provisioner, whose source controller exports what it reads of each
   # Postgres CDC source's slot and phase, and the schema changes its tables
   # keep (changeport_source_*), each series with its own tenant and source
-  # labels, which this job keeps.
+  # labels, which this job keeps. As often as the sink, for the alert on
+  # streaming destinations to fire soon (rules/snowflake-streaming.yaml).
   - job_name: changeport-provisioner
+    scrape_interval: 15s
     honor_labels: true
     kubernetes_sd_configs:
       - role: pod

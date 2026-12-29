@@ -3,10 +3,10 @@
 A Snowflake destination keeps tables of a [Postgres source](postgres.md), or
 topics of a [custom source](custom-sources.md), in your Snowflake account:
 each lands as a warehouse table of its own, first with the rows already
-there, then with every insert, update and delete merged into it at the pace
-you choose. You query them like any other Snowflake table, without touching
-your production database. A custom source's topics land as
-[A custom source's topics](#a-custom-sources-topics) says.
+there, then with every insert, update and delete merged into it, as they
+arrive or at the pace you choose. You query them like any other Snowflake
+table, without touching your production database. A custom source's topics
+land as [A custom source's topics](#a-custom-sources-topics) says.
 
 ## What you need
 
@@ -160,9 +160,27 @@ again when the source table gains a column.
 
 ## How often tables catch up
 
-Each catch-up merges every change a table's source made since the last
-one. You choose the pace when you add the destination, and can change
-it on its page, which takes effect at once.
+You choose between two ways when you add the destination, and can switch on
+its page at any time, without losing or repeating a change:
+
+- **Streaming** lands changes as they arrive: in normal operation, a change
+  is in Snowflake within a minute of its commit in Postgres. While nothing
+  changes, nothing runs, and the warehouse suspends.
+- **A pace,** from every 5 minutes to once a day: each catch-up merges every
+  change a table's source made since the last one.
+
+Choose streaming when people or programs act on the data as it changes, and
+a pace when reports read it: every 15 minutes costs a fraction of streaming
+(see [What it costs](#what-it-costs)).
+
+**Streaming tables have no Time Travel.** Each merge replaces parts of a
+table, and Snowflake would bill you for keeping every replaced part. So
+Snowflake cannot undo a mistake made on a streaming table, such as a wrong
+`UPDATE` or `DROP`; at a pace, tables keep a day. A
+[resync](#resyncing-a-table) copies the table again from its source, without
+the rows deleted there or messages Kafka no longer has. Don't build a stream
+on a streaming table and leave it unread: Snowflake then keeps the replaced
+parts for up to 14 days, and bills them.
 
 Each change lands exactly once, even when a catch-up is cut short:
 Changeport records how far each table has merged in Snowflake, in the same
@@ -175,9 +193,11 @@ is at most about a minute old:
 - **Up to date:** it has everything.
 - **About 240 changes waiting, oldest 4 minutes:** they are in Kafka and land
   with the next catch-up, whose time is below. At a pace of every 15 minutes,
-  changes wait for up to about 15 minutes.
+  changes wait for up to about 15 minutes; streaming, for well under one.
 - **Late:** changes wait for longer than the pace and a threshold you set. An
-  [alert](alerts.md#a-destinations-table-is-behind) tells you too.
+  [alert](alerts.md#a-destinations-table-is-behind) tells you too, and
+  [one of its own](alerts.md#a-streaming-table-is-behind) for streaming, after
+  a minute unless you set another.
 - **Can't confirm:** the source has not read everything your database wrote,
   so changes may be missing that Changeport can't count yet. The source's
   page says since when; see
@@ -198,16 +218,29 @@ Snowflake bills the warehouse's time to your account: by the second while it run
 least a minute each time it resumes, at 1 credit an hour for an
 extra-small warehouse. For a destination of a few tables, on an
 extra-small warehouse of its own that suspends a minute after its last
-query, a catch-up takes about a minute, so the pace decides the cost:
+query, a catch-up takes about a minute, so how often tables catch up decides
+the cost:
 
-| Pace               | Credits a month, about |
-| ------------------ | ---------------------- |
-| About every minute | 730                    |
-| Every 5 minutes    | 150                    |
-| Every 15 minutes   | 50                     |
-| Every hour         | 13                     |
-| Every 6 hours      | 2                      |
-| Once a day         | under 1                |
+| How often tables catch up                    | Credits a month, about |
+| -------------------------------------------- | ---------------------- |
+| Streaming, 5 tables that change all the time | 900                    |
+| Streaming, a change every 10 minutes         | 80                     |
+| Every 5 minutes                              | 150                    |
+| Every 15 minutes                             | 50                     |
+| Every hour                                   | 13                     |
+| Every 6 hours                                | 2                      |
+| Once a day                                   | under 1                |
+
+Streaming costs what your source's busy hours cost: while changes keep
+coming, the warehouse stays awake, which is 730 credits a month around the
+clock, and it suspends a minute after the last one. Each merge also uses a
+little of Snowflake's
+[cloud services](https://docs.snowflake.com/en/user-guide/cost-understanding-compute),
+which Snowflake bills only past a tenth of your account's warehouse credits
+of the day: each table that changes all the time adds about 50 credits a
+month. We measured this with small changes; tables of many millions of rows
+with changes all over them take longer to merge, and may need a larger
+warehouse.
 
 A warehouse you run for other work anyway costs only the seconds each
 catch-up takes. The first copy of each table costs the time it takes,
@@ -351,5 +384,5 @@ resumes, for as long as its source's topics still hold the changes.
 
 Deleting a destination stops its tables and deletes its key. Its warehouse
 tables stay, with their rows. The console then shows the SQL that removes
-its user, network policy and role, and the table that kept its place,
+its user, network policy and role, and the tables that kept its place,
 from your account; copy it then, as the console cannot show it again.

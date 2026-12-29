@@ -11,7 +11,8 @@ type State string
 const (
 	// Late is a table overdue: it has not caught up for longer than its
 	// destination's pace and the customer's threshold, and is not known to
-	// have nothing waiting.
+	// have nothing waiting. While it streams, it is one that has not for
+	// longer than the streaming threshold, or has a change older than that.
 	Late State = "Late"
 	// Starting is a table that has not caught up once yet, or whose
 	// existing rows are still to come.
@@ -32,7 +33,9 @@ const Fresh = 45 * time.Second
 
 // Lag is what waits in Kafka for a table, and when that was measured.
 type Lag struct {
-	Messages   int64
+	Messages int64
+	// Oldest is how long the oldest of them had waited.
+	Oldest     time.Duration
 	MeasuredAt time.Time
 }
 
@@ -49,12 +52,19 @@ type Source struct {
 type Table struct {
 	Now             time.Time
 	Pace, Threshold time.Duration
+	// Streaming says the table catches up as its changes arrive, at no pace,
+	// and StreamThreshold is how long one may wait before it is late.
+	Streaming       bool
+	StreamThreshold time.Duration
 	// CaughtUpAt is when the table last caught up, and LandingSince when the
 	// sink began landing it; zero when unknown.
 	CaughtUpAt, LandingSince time.Time
 	// Loading says the table's existing rows are not all in Kafka yet, so
 	// that it lacks some even when it has everything its topic holds.
 	Loading bool
+	// Resyncing says the table is being copied again, for which its changes
+	// wait.
+	Resyncing bool
 	// Lag is nil when not measured.
 	Lag *Lag
 	// Source is nil for a custom source, whose programs write to Kafka
@@ -64,18 +74,12 @@ type Table struct {
 
 // Judge decides a table's state: the first of Late, Starting, SourceBehind,
 // Unknown and Waiting that holds, or else UpToDate, if the lag was measured
-// since the source last recovered, and Unknown until then. The alert
-// SnowflakeTableBehind follows the same rule for Late
-// (deploy/base/alerting/rules/snowflake-destinations.yaml).
+// since the source last recovered, and Unknown until then. The alerts
+// SnowflakeTableBehind and SnowflakeStreamBehind follow the same rule for
+// Late (deploy/base/alerting/rules).
 func Judge(t Table) State {
-	since := t.CaughtUpAt
-	if since.IsZero() {
-		since = t.LandingSince
-	}
-	nothingWaits := t.LagKnown() && t.Lag.Messages == 0
-	overdue := !since.IsZero() && t.Now.Sub(since) > t.Pace+t.Threshold
 	switch {
-	case overdue && !nothingWaits:
+	case t.late():
 		return Late
 	case t.CaughtUpAt.IsZero(), t.Loading:
 		return Starting
@@ -90,6 +94,24 @@ func Judge(t Table) State {
 	default:
 		return UpToDate
 	}
+}
+
+func (t Table) late() bool {
+	nothingWaits := t.LagKnown() && t.Lag.Messages == 0
+	if t.Streaming && !t.CaughtUpAt.IsZero() {
+		if t.Loading || t.Resyncing || nothingWaits {
+			return false
+		}
+		return t.LagKnown() && t.Lag.Oldest > t.StreamThreshold || t.Now.Sub(t.CaughtUpAt) > t.StreamThreshold
+	}
+	since, allowed := t.CaughtUpAt, t.Pace+t.Threshold
+	if since.IsZero() {
+		since = t.LandingSince
+	}
+	if t.Streaming {
+		allowed = t.Threshold
+	}
+	return !since.IsZero() && t.Now.Sub(since) > allowed && !nothingWaits
 }
 
 // LagKnown reports whether the table's lag tells what waits for it: it was

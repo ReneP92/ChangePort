@@ -1186,12 +1186,16 @@ spec:
     # Avro names allow fewer characters than Postgres's.
     schema.name.adjustment.mode: avro
     field.name.adjustment.mode: avro
+    # The resolver is ours (images/connect/registry-client): Apicurio's waits
+    # for the registry's answer without a time limit.
     key.converter: io.apicurio.registry.utils.converter.AvroConverter
     key.converter.apicurio.registry.url: http://changeport-registry.customer-acme.svc:8080/apis/registry/v3
+    key.converter.apicurio.registry.schema-resolver: io.changeport.connect.TimedSchemaResolver
     key.converter.apicurio.registry.auto-register: true
     key.converter.apicurio.registry.headers.enabled: false
     value.converter: io.apicurio.registry.utils.converter.AvroConverter
     value.converter.apicurio.registry.url: http://changeport-registry.customer-acme.svc:8080/apis/registry/v3
+    value.converter.apicurio.registry.schema-resolver: io.changeport.connect.TimedSchemaResolver
     value.converter.apicurio.registry.auto-register: true
     value.converter.apicurio.registry.headers.enabled: false
     # One partition per table, keyed by the primary key, with the source's
@@ -1868,7 +1872,7 @@ spec:
             # Go collects garbage harder as it nears the memory limit, below
             # it, rather than letting the heap double between collections.
             - name: GOMEMLIMIT
-              value: 900MiB
+              value: 750MiB
           ports:
             - name: metrics
               containerPort: 8080
@@ -1883,9 +1887,11 @@ spec:
               port: metrics
             periodSeconds: 30
           resources:
-            # Two tables catch up at once (sink.DefaultConcurrent), each
-            # holding a batch of up to 64 MiB of changes, which takes
-            # several times that while it loads.
+            # Two tables of batch destinations catch up at once
+            # (sink.DefaultConcurrent), each holding a batch of up to 64 MiB
+            # of changes, and the tables of streaming ones hold 128 MiB
+            # between them (sink.DefaultStreamingBytes). Changes take several
+            # times that while they load.
             requests:
               cpu: 50m
               memory: 256Mi

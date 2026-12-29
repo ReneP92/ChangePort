@@ -1,4 +1,32 @@
-import type { Destination, SourceKind } from "@/api/client";
+import type { Destination, NewDestination, SourceKind, TableRef } from "@/api/client";
+import { paceChange } from "@/pages/destinations/pace";
+
+/** What an admin has entered of a new destination. */
+export interface Draft {
+  name: string;
+  source: string;
+  account: string;
+  database: string;
+  schema: string;
+  warehouse: string;
+  tables: TableRef[];
+  /** A choice of paceChoices. */
+  pace: string;
+}
+
+/** The destination to create from a draft, of a custom source's topics or of tables. */
+export function newDestination(draft: Draft, custom: boolean): NewDestination {
+  return {
+    name: draft.name,
+    source: draft.source,
+    account: draft.account.trim(),
+    database: draft.database.trim(),
+    schema: draft.schema.trim(),
+    warehouse: draft.warehouse.trim(),
+    ...(custom ? { topics: draft.tables.map((t) => t.name) } : { tables: draft.tables }),
+    ...paceChange(draft.pace),
+  };
+}
 
 /**
  * The steps of adding a Snowflake destination, in order: the first two on
@@ -35,12 +63,4 @@ export function initialStep(destination: Destination, wantSQL: boolean): number 
     return destination.checks ? verifyStep : setupStep;
   }
   return destination.checks?.ok ? startStep : setupStep;
-}
-
-/** About how many credits a month a pace uses, for people. */
-export function formatCredits(credits: number): string {
-  if (credits < 1) {
-    return "Under a credit a month";
-  }
-  return `About ${credits.toLocaleString("en-US")} credits a month`;
 }

@@ -14,7 +14,7 @@ func TestNamesFor(t *testing.T) {
 	}
 	want := Names{
 		Destination: "shop-prod", User: "CHANGEPORT_SHOP_PROD_X1Y2Z3", Role: "CHANGEPORT_SHOP_PROD_X1Y2Z3",
-		NetworkPolicy: "CHANGEPORT_SHOP_PROD_X1Y2Z3", Offsets: "_CHANGEPORT_OFFSETS_SHOP_PROD_X1Y2Z3",
+		NetworkPolicy: "CHANGEPORT_SHOP_PROD_X1Y2Z3", OffsetsPrefix: "_CHANGEPORT_OFFSETS_SHOP_PROD_X1Y2Z3_",
 	}
 	if names != want {
 		t.Errorf("names %+v, want %+v", names, want)
@@ -26,6 +26,29 @@ func TestNamesFor(t *testing.T) {
 	}
 	if id := NewID(); ValidateID(id) != nil {
 		t.Errorf("a new ID %q is not valid", id)
+	}
+}
+
+// Snowflake holds ORDERS and "orders" apart, and a topic's name may be as
+// long as an identifier.
+func TestOffsetsTables(t *testing.T) {
+	names, err := NamesFor(strings.Repeat("a", MaxDestinationNameLength), "x1y2z3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, table := range []string{"ORDERS", "orders", "ORDERS_V1", strings.Repeat("A", 200)} {
+		name := names.OffsetsTable(table)
+		if other, ok := seen[name]; ok {
+			t.Errorf("%s and %s share the offsets table %s", table, other, name)
+		}
+		seen[name] = table
+		if !strings.HasPrefix(name, names.OffsetsPrefix) || len(name) > maxIdentifierLength || !unquoted.MatchString(name) {
+			t.Errorf("the offsets table of %s is %s", table, name)
+		}
+	}
+	if got := testNames(t).OffsetsTable("ORDERS"); got != "_CHANGEPORT_OFFSETS_SHOP_X1Y2Z3_"+TableKey("ORDERS") {
+		t.Errorf("the offsets table of ORDERS is %s", got)
 	}
 }
 

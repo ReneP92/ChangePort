@@ -2,6 +2,7 @@ package sink
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -33,7 +34,8 @@ const (
 const partitionColumnSQL = columnPartition + " NUMBER(10,0) NOT NULL DEFAULT 0"
 
 // batchTable and batchStage are a session's own: the temporary table a
-// batch loads into and the stage its file is put on, when it has one.
+// batch too large for its MERGE loads into, and the stage its file is put
+// on, when it has one.
 const (
 	batchTable = `"_CHANGEPORT_BATCH"`
 	batchStage = `"_CHANGEPORT_BATCH"`
@@ -52,6 +54,12 @@ const (
 // itself; were it lower, the driver's stage would take the arrays, which
 // lands them alike, if slower than the sink's file.
 const defaultArrayThreshold = 65280
+
+// defaultInlineBytes is the largest batch, as JSON, that its MERGE takes as
+// one bound value by default. It saves the two statements that load the
+// batch table, a fifth of what a small batch costs in Snowflake's cloud
+// services, which cost as much for one row as for thousands.
+const defaultInlineBytes = 256 << 10
 
 // Position is where a table's merges have got to in its topic, partition
 // by partition: the offsets table has a row of each.
@@ -111,22 +119,44 @@ func (p Position) movedTo(next []int64) Position {
 // own, and go with it.
 type Session struct {
 	conn *sql.Conn
-	// offsets is the offsets table's quoted name, offsetsName its own.
-	offsets, offsetsName string
-	// arrayThreshold is how many values a batch binds as arrays at most;
-	// a larger batch is put on the stage as a file.
-	arrayThreshold int
+	// table is the warehouse table the session works on, since take, and
+	// destination the name of its destination; offsets is the quoted name
+	// of the table's offsets table, copyPrefix starts the names of its
+	// resyncs' copies, and retentionDays is its Time Travel.
+	table, destination, offsets, copyPrefix string
+	retentionDays                           int
+	// inlineBytes is the largest batch its MERGE takes itself, and
+	// arrayThreshold how many values a larger one binds as arrays at most;
+	// one larger still is put on the stage as a file.
+	inlineBytes, arrayThreshold int
+	// batch is the loaded batch.
+	batch batchSource
+}
+
+// batchSource is where a statement reads the loaded batch from: the batch
+// table, or the statement's own bound value.
+type batchSource struct {
+	from string
+	args []any
 }
 
 // OpenSession opens a session as the destination's user, whose database and
 // schema are the account's.
-func OpenSession(ctx context.Context, db *sql.DB, names snowflake.Names) (*Session, error) {
+func OpenSession(ctx context.Context, db *sql.DB) (*Session, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{conn: conn, offsets: snowflake.Identifier(names.Offsets), offsetsName: names.Offsets, arrayThreshold: defaultArrayThreshold}
-	return s, nil
+	return &Session{conn: conn, inlineBytes: defaultInlineBytes, arrayThreshold: defaultArrayThreshold}, nil
+}
+
+// take has the session work on one of a destination's warehouse tables:
+// every statement after uses the table's offsets table, and the tables it
+// makes for it keep retentionDays of Time Travel.
+func (s *Session) take(names snowflake.Names, warehouseTable string, retentionDays int) {
+	s.table, s.destination, s.retentionDays = warehouseTable, names.Destination, retentionDays
+	s.offsets = snowflake.Identifier(names.OffsetsTable(warehouseTable))
+	s.copyPrefix = copyPrefixOf(snowflake.TableKey(warehouseTable))
 }
 
 // Close ends the session.
@@ -180,45 +210,67 @@ func (s *Session) AbortOthers(ctx context.Context) error {
 	return nil
 }
 
-// CreateOffsets creates the destination's offsets table, if there is none,
-// with its lock row.
-func (s *Session) CreateOffsets(ctx context.Context) error {
-	if _, err := s.conn.ExecContext(ctx, snowflake.CreateOffsetsSQL(s.offsets)); err != nil {
-		return err
-	}
-	// The checks made the tables of earlier destinations without the
-	// columns added since. Snowflake refuses ADD COLUMN IF NOT EXISTS of a
-	// column the table has, so the sink looks first; two sinks adding one
-	// at once, the second fails, and its catch-up is tried again.
-	rows, err := s.conn.QueryContext(ctx, `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-  WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ?`, s.offsetsName)
-	if err != nil {
-		return err
-	}
-	has := map[string]bool{}
-	for rows.Next() {
-		var column string
-		if err := rows.Scan(&column); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		has[column] = true
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	for _, c := range snowflake.OffsetsColumns {
-		if has[c.Name] {
-			continue
-		}
-		if _, err := s.conn.ExecContext(ctx, "ALTER TABLE "+s.offsets+" ADD COLUMN "+c.Name+" "+c.Definition); err != nil {
-			return fmt.Errorf("add the column %s to the offsets table: %w", c.Name, err)
-		}
+// prepare makes the session's table ready to be caught up: it creates the
+// table's offsets table, if there is none, with its lock row, sets its Time
+// Travel, and returns the columns the sink added to it after creating it.
+func (s *Session) prepare(ctx context.Context) (added []string, err error) {
+	if _, err := s.conn.ExecContext(ctx, s.offsetsTableSQL()); err != nil {
+		return nil, fmt.Errorf("create the offsets table of %s: %w", s.table, err)
 	}
 	// Two sinks starting at once may both add it, which does no harm: the
 	// lock updates every lock row.
-	_, err = s.conn.ExecContext(ctx, lockRowSQL(s.offsets))
-	return err
+	if _, err := s.conn.ExecContext(ctx, lockRowSQL(s.offsets)); err != nil {
+		return nil, fmt.Errorf("add the lock of %s: %w", s.table, err)
+	}
+	var days int
+	err = s.conn.QueryRowContext(ctx, "SELECT RETENTION_TIME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = ?", s.table).Scan(&days)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Time Travel of %s: %w", s.table, err)
+	}
+	if changesRetention(days, s.retentionDays) {
+		if _, err := s.conn.ExecContext(ctx, "ALTER TABLE "+snowflake.Identifier(s.table)+" SET"+retentionSQL(s.retentionDays)); err != nil {
+			return nil, fmt.Errorf("set the Time Travel of %s: %w", s.table, err)
+		}
+	}
+	return s.addedColumns(ctx)
+}
+
+// changesRetention reports whether a table of has days of Time Travel gets
+// want: none while it streams, and in batch some, but never fewer than the
+// table has, as lowering them would delete history the customer keeps.
+func changesRetention(has, want int) bool { return (has == 0) != (want == 0) }
+
+// retentionSQL is the Time Travel of a table Changeport makes or changes. A
+// table made LIKE another does not take the other's.
+func retentionSQL(days int) string { return " DATA_RETENTION_TIME_IN_DAYS = " + strconv.Itoa(days) }
+
+// offsetsTableSQL creates the offsets table of the session's table: the next
+// offset of each of its topic's partitions, by the topic's ID, so that a
+// topic made again under the same name is told from the old one. A resync's
+// copy has rows too (docs/snowflake.md, Resyncing a table), and the sink
+// adds one without a table, its lock:
+//   - TRUNCATED_AT, the offset of the table's latest truncate, before which
+//     no change lands;
+//   - REQUEST, of a table's row the resync it last had, or ResyncStart, and
+//     of a copy's row the request its attempt serves;
+//   - RESYNC_OF, of a copy's row the warehouse table it replaces;
+//   - RESYNC_FROM, the offset a resync started from, -1 once a table's
+//     start in place is done;
+//   - RESYNC_MERGED, whether a copy merged into its table;
+//   - RESYNC_FAILED, why a resync failed;
+//   - RESYNCED_AT, when a table's last resync was done.
+//
+// Every merge rewrites it, so it keeps no history, which would be billed.
+func (s *Session) offsetsTableSQL() string {
+	return "CREATE TRANSIENT TABLE IF NOT EXISTS " + s.offsets + ` (
+  TABLE_NAME TEXT NOT NULL, TOPIC TEXT NOT NULL, TOPIC_ID TEXT NOT NULL, PARTITION NUMBER(10,0) NOT NULL, NEXT_OFFSET NUMBER(38,0) NOT NULL,
+  TRUNCATED_AT NUMBER(38,0) NOT NULL DEFAULT -1, REQUEST TEXT NOT NULL DEFAULT '', RESYNC_OF TEXT NOT NULL DEFAULT '',
+  RESYNC_FROM NUMBER(38,0) NOT NULL DEFAULT -1, RESYNC_MERGED BOOLEAN NOT NULL DEFAULT FALSE, RESYNC_FAILED TEXT NOT NULL DEFAULT '',
+  RESYNCED_AT TIMESTAMP_TZ(6), PRIMARY KEY (TABLE_NAME, PARTITION))` + retentionSQL(0) +
+		" COMMENT = " + quoteLiteral("How far Changeport's destination "+s.destination+" has got in the warehouse table "+s.table+", which it goes on from: do not change or drop it.")
 }
 
 // lockRowSQL adds the offsets table's lock row, if it has none.
@@ -227,8 +279,8 @@ func lockRowSQL(offsets string) string {
   SELECT '', '', '', -1, 0 WHERE NOT EXISTS (SELECT 1 FROM ` + offsets + " WHERE TABLE_NAME = '')"
 }
 
-// lockSQL updates the offsets table's lock row, which every transaction of
-// the destination's does first. Snowflake enforces no primary key, and a
+// lockSQL updates the offsets table's lock row, which every transaction on
+// its warehouse table does first. Snowflake enforces no primary key, and a
 // MERGE reads its table as the statement began, though it may then wait
 // for another's lock: two sinks merging one batch at once would both insert
 // its rows. An UPDATE of a row locks the whole table until the transaction
@@ -271,7 +323,9 @@ func (s *Session) Position(ctx context.Context, warehouseTable string) (Position
 
 // CreateTable creates a warehouse table for a table's columns, with the
 // columns Changeport adds, if there is none, and a resync's copy with the
-// column of those its rows never had a value in. Every column is nullable
+// column of those its rows never had a value in. It is transient: Fail-safe
+// would bill a week of what each merge replaced, and a resync makes the
+// table anew from its source. Every column is nullable
 // but the key's, whatever Postgres's constraints, as a deleted row keeps
 // only its key's values when it was never seen.
 func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table *Table, copy bool) error {
@@ -293,28 +347,38 @@ func (s *Session) CreateTable(ctx context.Context, warehouseTable string, table 
 		columns = append(columns, columnUnseen+" ARRAY")
 	}
 	columns = append(columns, "PRIMARY KEY ("+strings.Join(key, ", ")+")")
-	_, err := s.conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+snowflake.Identifier(warehouseTable)+" (\n  "+strings.Join(columns, ",\n  ")+")")
+	days := s.retentionDays
+	if copy {
+		days = 0
+	}
+	_, err := s.conn.ExecContext(ctx, "CREATE TRANSIENT TABLE IF NOT EXISTS "+snowflake.Identifier(warehouseTable)+" (\n  "+strings.Join(columns, ",\n  ")+")"+retentionSQL(days))
 	return err
 }
 
-// Load puts a folded batch into the session's batch table, which it makes
-// anew: a text column for each of the table's columns, with a mask of their
-// nulls, as bound arrays of text cannot hold nulls, and the rows' offsets,
-// deletes, commit times, unchanged columns and partitions. A batch of more values than
-// gosnowflake binds as arrays itself goes as a file, put on the session's
-// stage and copied, which CHA-89's spike found faster.
+// Load has the session's next merges take a folded batch: a text for each of
+// the table's columns, with a mask of their nulls, as bound arrays of text
+// cannot hold nulls, and the rows' offsets, deletes, commit times, unchanged
+// columns and partitions. A small batch goes with the MERGE. Another is put
+// into the session's batch table, made anew; one of more values than
+// gosnowflake binds as arrays itself as a file, put on the session's stage
+// and copied, which CHA-89's spike found faster.
 func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
-	var columns []string
-	for i := range table.Columns {
-		columns = append(columns, batchColumn(i)+" TEXT")
-	}
-	columns = append(columns, "_NULLS TEXT", "_UNCHANGED TEXT", "_OFFSET TEXT", "_DELETED TEXT", "_CHANGED_AT TEXT", "_PARTITION TEXT")
-	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, ", ")+")"); err != nil {
-		return fmt.Errorf("create the batch table: %w", err)
-	}
 	values, err := batchValues(table, rows)
 	if err != nil {
 		return err
+	}
+	columns := batchColumns(table)
+	inline, ok, err := inlineBatch(columns, values, len(rows), s.inlineBytes)
+	if err != nil {
+		return err
+	}
+	if ok {
+		s.batch = inline
+		return nil
+	}
+	s.batch = batchSource{from: batchTable}
+	if _, err := s.conn.ExecContext(ctx, "CREATE OR REPLACE TEMPORARY TABLE "+batchTable+" ("+strings.Join(columns, " TEXT, ")+" TEXT)"+retentionSQL(0)); err != nil {
+		return fmt.Errorf("create the batch table: %w", err)
 	}
 	// gosnowflake binds through its own stage from the threshold on.
 	if len(rows)*len(values) < s.arrayThreshold {
@@ -329,15 +393,95 @@ func (s *Session) Load(ctx context.Context, table *Table, rows []Row) error {
 		}
 		return nil
 	}
-	return s.loadFile(ctx, values, len(rows))
+	return s.loadFiles(ctx, values, len(rows))
 }
 
-// loadFile puts the batch's values on the session's stage as a CSV file and
-// copies it into the batch table. No field is read as null, not even an
-// empty one or \N, as the null mask says which are.
-func (s *Session) loadFile(ctx context.Context, values [][]string, n int) error {
-	var file bytes.Buffer
-	w := csv.NewWriter(&file)
+// batchColumns are a batch's columns, in the order of batchValues.
+func batchColumns(table *Table) []string {
+	var columns []string
+	for i := range table.Columns {
+		columns = append(columns, batchColumn(i))
+	}
+	return append(columns, "_NULLS", "_UNCHANGED", "_OFFSET", "_DELETED", "_CHANGED_AT", "_PARTITION")
+}
+
+// inlineBatch is a batch of n rows as one bound value, a JSON array of each
+// row's values, or false if it takes more than most bytes.
+func inlineBatch(columns []string, values [][]string, n, most int) (batchSource, bool, error) {
+	size := 0
+	for _, column := range values {
+		for _, value := range column {
+			size += len(value)
+		}
+	}
+	if size > most {
+		return batchSource{}, false, nil
+	}
+	rows := make([][]string, n)
+	for r := range rows {
+		for i := range values {
+			rows[r] = append(rows[r], values[i][r])
+		}
+	}
+	text, err := json.Marshal(rows)
+	if err != nil || len(text) > most {
+		return batchSource{}, false, err
+	}
+	selected := make([]string, len(columns))
+	for i, column := range columns {
+		selected[i] = fmt.Sprintf("VALUE[%d]::TEXT AS %s", i, column)
+	}
+	return batchSource{from: "(SELECT " + strings.Join(selected, ", ") + " FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?))))", args: []any{string(text)}}, true, nil
+}
+
+// batchFileBytes is about how much a file of a batch takes compressed, and
+// how much of it an upload to S3 holds at once. The driver holds several
+// copies of a file while it uploads it, and by default 64 MiB more, so a
+// larger batch goes in several files, one after the other.
+const batchFileBytes = 8 << 20
+
+// batchFormat reads no field as null, not even an empty one or \N, as the
+// null mask says which are.
+const batchFormat = `TYPE = CSV COMPRESSION = GZIP FIELD_OPTIONALLY_ENCLOSED_BY = '"' EMPTY_FIELD_AS_NULL = FALSE NULL_IF = () ESCAPE_UNENCLOSED_FIELD = NONE`
+
+// loadFiles puts the batch's values on the session's stage as compressed CSV
+// files and copies them into the batch table.
+func (s *Session) loadFiles(ctx context.Context, values [][]string, n int) error {
+	if _, err := s.conn.ExecContext(ctx, "CREATE TEMPORARY STAGE IF NOT EXISTS "+batchStage); err != nil {
+		return fmt.Errorf("create the batch stage: %w", err)
+	}
+	// Named one by one, as a batch that failed may have left more files.
+	var names []string
+	err := eachBatchFile(values, n, batchFileBytes, func(file *bytes.Buffer) error {
+		name := fmt.Sprintf("batch%d.csv.gz", len(names))
+		names = append(names, "'"+name+"'")
+		options := &sf.SnowflakeFileTransferOptions{
+			RaisePutGetError:   true, //nolint:staticcheck // SA1019: until the driver always does, a failed upload would seem to work
+			MultiPartThreshold: batchFileBytes,
+		}
+		put := sf.WithFileTransferOptions(sf.WithFileStream(ctx, file), options)
+		if _, err := s.conn.ExecContext(put, "PUT 'file:///"+name+"' @"+batchStage+" SOURCE_COMPRESSION = GZIP AUTO_COMPRESS = FALSE OVERWRITE = TRUE"); err != nil {
+			return fmt.Errorf("put the batch on the stage: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	load := "COPY INTO " + batchTable + " FROM @" + batchStage + " FILES = (" + strings.Join(names, ", ") + ") FILE_FORMAT = (" + batchFormat + ") PURGE = TRUE" //nolint:gosec // G202: constants and the files' own names
+	if _, err := s.conn.ExecContext(ctx, load); err != nil {
+		return fmt.Errorf("copy the batch: %w", err)
+	}
+	return nil
+}
+
+// eachBatchFile writes n rows of values as CSV files of about size bytes,
+// compressed as they are written, and hands each to put, which must be done
+// with it when it returns.
+func eachBatchFile(values [][]string, n, size int, put func(file *bytes.Buffer) error) error {
+	file := &bytes.Buffer{}
+	compressed := gzip.NewWriter(file)
+	w := csv.NewWriter(compressed)
 	record := make([]string, len(values))
 	for row := range n {
 		for i := range values {
@@ -346,21 +490,21 @@ func (s *Session) loadFile(ctx context.Context, values [][]string, n int) error 
 		if err := w.Write(record); err != nil {
 			return err
 		}
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return err
-	}
-	if _, err := s.conn.ExecContext(ctx, "CREATE TEMPORARY STAGE IF NOT EXISTS "+batchStage); err != nil {
-		return fmt.Errorf("create the batch stage: %w", err)
-	}
-	put := sf.WithFileStream(ctx, &file)
-	if _, err := s.conn.ExecContext(put, "PUT 'file:///batch.csv' @"+batchStage+" AUTO_COMPRESS = TRUE OVERWRITE = TRUE"); err != nil {
-		return fmt.Errorf("put the batch on the stage: %w", err)
-	}
-	if _, err := s.conn.ExecContext(ctx, "COPY INTO "+batchTable+" FROM @"+batchStage+`/batch.csv.gz
-		FILE_FORMAT = (TYPE = CSV FIELD_OPTIONALLY_ENCLOSED_BY = '"' EMPTY_FIELD_AS_NULL = FALSE NULL_IF = () ESCAPE_UNENCLOSED_FIELD = NONE) PURGE = TRUE`); err != nil {
-		return fmt.Errorf("copy the batch: %w", err)
+		if file.Len() < size && row < n-1 {
+			continue
+		}
+		w.Flush()
+		if err := w.Error(); err != nil {
+			return err
+		}
+		if err := compressed.Close(); err != nil {
+			return err
+		}
+		if err := put(file); err != nil {
+			return err
+		}
+		file.Reset()
+		compressed.Reset(file)
 	}
 	return nil
 }
@@ -399,7 +543,7 @@ func batchValues(table *Table, rows []Row) ([][]string, error) {
 	return values, nil
 }
 
-// batchSelect selects the batch table's rows as a warehouse table's columns
+// batchSelect selects a batch's rows as a warehouse table's columns
 // take them, with each row's partition: every column, or the key's alone.
 func batchSelect(table *Table, keyOnly bool) []string {
 	var selected []string
@@ -428,7 +572,7 @@ func keyJoin(table *Table) string {
 	return strings.Join(on, " AND ")
 }
 
-// mergeSQL MERGEs the batch table into a warehouse table: each row of the
+// mergeSQL MERGEs a batch, read from batch, into a warehouse table: each row of the
 // batch, one per key, lands unless the warehouse's row holds a later change,
 // so that a batch merged twice changes nothing, or its partition was
 // truncated after it. A column the batch did not change keeps the
@@ -436,7 +580,7 @@ func keyJoin(table *Table) string {
 // had a value in, those its first change did not change, until a later
 // change gives them. Guarded, it merges nothing unless no key of the batch
 // moved partitions, as movedSQL counts them.
-func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded bool) string {
+func mergeSQL(warehouseTable string, table *Table, batch, offsets string, copy, guarded bool) string {
 	var set, insert, values []string
 	for i, column := range table.Columns {
 		name := snowflake.Identifier(column.Name)
@@ -460,7 +604,7 @@ func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded
 		where += " AND $MOVED = 0"
 	}
 	return "MERGE INTO " + snowflake.Identifier(warehouseTable) + " T USING (SELECT B.* FROM (SELECT " + strings.Join(batchSelect(table, false), ", ") +
-		" FROM " + batchTable + ") B LEFT JOIN " + offsets + " O ON O.TABLE_NAME = ? AND O.PARTITION = B._PARTITION WHERE " + where +
+		" FROM " + batch + ") B LEFT JOIN " + offsets + " O ON O.TABLE_NAME = ? AND O.PARTITION = B._PARTITION WHERE " + where +
 		") S ON " + keyJoin(table) +
 		" WHEN MATCHED AND S._OFFSET > T." + columnOffset + " THEN UPDATE SET " + strings.Join(set, ", ") +
 		" WHEN NOT MATCHED THEN INSERT (" + strings.Join(insert, ", ") + ") VALUES (" + strings.Join(values, ", ") + ")"
@@ -470,14 +614,14 @@ func mergeSQL(warehouseTable string, table *Table, offsets string, copy, guarded
 // holds from another partition than the batch's change of them, which a
 // topic's writers hashing keys alike never makes: the key's changes are no
 // longer in one partition's order.
-func movedSQL(warehouseTable string, table *Table) string {
-	return "SET MOVED = (SELECT COUNT(*) FROM (" + movedRowsSQL(warehouseTable, table, "1") + "))"
+func movedSQL(warehouseTable string, table *Table, batch string) string {
+	return "SET MOVED = (SELECT COUNT(*) FROM (" + movedRowsSQL(warehouseTable, table, batch, "1") + "))"
 }
 
 // movedRowsSQL selects, of the batch's rows whose key moved partitions, the
 // columns given.
-func movedRowsSQL(warehouseTable string, table *Table, columns string) string {
-	return "SELECT " + columns + " FROM (SELECT " + strings.Join(batchSelect(table, true), ", ") + " FROM " + batchTable + ") S JOIN " +
+func movedRowsSQL(warehouseTable string, table *Table, batch, columns string) string {
+	return "SELECT " + columns + " FROM (SELECT " + strings.Join(batchSelect(table, true), ", ") + " FROM " + batch + ") S JOIN " +
 		snowflake.Identifier(warehouseTable) + " T ON " + keyJoin(table) + " WHERE T." + columnPartition + " IS DISTINCT FROM S._PARTITION"
 }
 
@@ -519,10 +663,12 @@ func positionSQL(offsets string, w write, partitions int) string {
 
 // write is where a transaction writes: a warehouse table, or a resync's
 // copy, and whether into its table; and for a merge whose keys may have
-// moved partitions, the statement that counts them first.
+// moved partitions, the statement that counts them first, with its bound
+// values.
 type write struct {
 	copy, merged bool
 	moved        string
+	movedArgs    []any
 }
 
 // Merge MERGEs the loaded batch into the warehouse table and records the
@@ -534,16 +680,17 @@ type write struct {
 func (s *Session) Merge(ctx context.Context, warehouseTable string, table *Table, to Position, copy bool) (merged int64, moved bool, err error) {
 	w := write{copy: copy, merged: true}
 	if len(to.Partitions) > 1 {
-		w.moved = movedSQL(warehouseTable, table)
+		w.moved, w.movedArgs = movedSQL(warehouseTable, table, s.batch.from), s.batch.args
 	}
-	changed, movedKeys, err := s.commit(ctx, mergeSQL(warehouseTable, table, s.offsets, copy, w.moved != ""), []any{warehouseTable}, warehouseTable, to, w)
+	args := append(slices.Clone(s.batch.args), warehouseTable)
+	changed, movedKeys, err := s.commit(ctx, mergeSQL(warehouseTable, table, s.batch.from, s.offsets, copy, w.moved != ""), args, warehouseTable, to, w)
 	return changed, movedKeys > 0, err
 }
 
 // MovedRows returns the partitions and offsets of the loaded batch's rows
 // whose keys the warehouse table holds from another partition.
 func (s *Session) MovedRows(ctx context.Context, warehouseTable string, table *Table) ([]Row, error) {
-	rows, err := s.conn.QueryContext(ctx, movedRowsSQL(warehouseTable, table, "S._PARTITION, S._OFFSET"))
+	rows, err := s.conn.QueryContext(ctx, movedRowsSQL(warehouseTable, table, s.batch.from, "S._PARTITION, S._OFFSET"), s.batch.args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the keys that moved partitions: %w", err)
 	}
@@ -603,6 +750,7 @@ func (s *Session) commit(ctx context.Context, statement string, args []any, ware
 	if err != nil {
 		return 0, 0, err
 	}
+	args = append(slices.Clone(w.movedArgs), args...)
 	for partition, at := range to.Partitions {
 		args = append(args, warehouseTable, to.Topic, to.TopicID, partition, at.Next, at.TruncatedAt)
 	}

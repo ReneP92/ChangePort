@@ -6,7 +6,6 @@ import {
   type DestinationOptions,
   type Problem,
   type SourceKind,
-  type TableRef,
 } from "@/api/client";
 import {
   useCreateDestination,
@@ -19,7 +18,6 @@ import { Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { RadioGroup } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -27,11 +25,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Choice, Field, StepCard, WizardSteps } from "@/components/Wizard";
+import { Field, StepCard, WizardSteps } from "@/components/Wizard";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 import { CustomerArea } from "@/pages/CustomerArea";
 import { DestinationTablePicker } from "@/pages/destinations/DestinationTablePicker";
-import { formatCredits, wizardSteps } from "@/pages/destinations/wizard";
+import { PaceField } from "@/pages/destinations/PaceField";
+import { newDestination, wizardSteps, type Draft } from "@/pages/destinations/wizard";
 
 const destinationName = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 
@@ -41,7 +40,7 @@ const objectName = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 /** The fields of each of the wizard's steps here, where their problems show. */
 const stepFields: string[][] = [
   ["name", "source", "account", "database", "schema", "warehouse"],
-  ["tables", "topics", "intervalSeconds"],
+  ["tables", "topics", "mode", "intervalSeconds"],
 ];
 
 /** A source a destination may deliver, of either kind. */
@@ -95,17 +94,6 @@ function Options() {
   return <Wizard options={options.data} sources={choices} initialSource={initial ?? ""} />;
 }
 
-interface Draft {
-  name: string;
-  source: string;
-  account: string;
-  database: string;
-  schema: string;
-  warehouse: string;
-  tables: TableRef[];
-  intervalSeconds: number;
-}
-
 function Wizard({
   options,
   sources,
@@ -127,7 +115,7 @@ function Wizard({
     schema: "",
     warehouse: "",
     tables: [],
-    intervalSeconds: options.defaultIntervalSeconds,
+    pace: String(options.defaultIntervalSeconds),
   });
   const [problem, setProblem] = useState<Problem | null>(null);
   const tables = useDestinationTables(step === 1 ? draft.source : "");
@@ -178,16 +166,7 @@ function Wizard({
       return;
     }
     try {
-      const destination = await create.mutateAsync({
-        name: draft.name,
-        source: draft.source,
-        account: draft.account.trim(),
-        database: draft.database.trim(),
-        schema: draft.schema.trim(),
-        warehouse: draft.warehouse.trim(),
-        ...(custom ? { topics: draft.tables.map((t) => t.name) } : { tables: draft.tables }),
-        intervalSeconds: draft.intervalSeconds,
-      });
+      const destination = await create.mutateAsync(newDestination(draft, custom));
       void navigate(envPath(`/destinations/${destination.name}/setup`), { replace: true });
     } catch (error) {
       const p =
@@ -388,35 +367,14 @@ function Wizard({
               {fieldProblem(`${noun}s`) && (
                 <p className="text-sm text-destructive">{fieldProblem(`${noun}s`)}</p>
               )}
-              <fieldset className="flex flex-col gap-2">
-                <legend className="mb-1 text-sm font-medium">How often tables catch up</legend>
-                <p className="mb-2 text-sm text-muted-foreground">
-                  Snowflake bills at least a minute each time a catch-up resumes the warehouse. The
-                  credits are about what an extra-small warehouse of its own, suspended a minute
-                  after its last query, uses a month for a few tables.
-                </p>
-                <RadioGroup
-                  value={String(draft.intervalSeconds)}
-                  onValueChange={(value) => {
-                    setDraft({ ...draft, intervalSeconds: Number(value) });
-                  }}
-                  className="grid gap-3 sm:grid-cols-2"
-                >
-                  {options.paces.map((pace) => (
-                    <Choice
-                      key={pace.intervalSeconds}
-                      name="pace"
-                      value={String(pace.intervalSeconds)}
-                      title={pace.label}
-                    >
-                      {formatCredits(pace.creditsPerMonth)}
-                    </Choice>
-                  ))}
-                </RadioGroup>
-                {fieldProblem("intervalSeconds") && (
-                  <p className="text-sm text-destructive">{fieldProblem("intervalSeconds")}</p>
-                )}
-              </fieldset>
+              <PaceField
+                options={options}
+                value={draft.pace}
+                onChange={(pace) => {
+                  setDraft({ ...draft, pace });
+                }}
+                problem={fieldProblem("mode") ?? fieldProblem("intervalSeconds")}
+              />
             </StepCard>
           )}
 

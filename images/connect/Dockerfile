@@ -6,7 +6,8 @@
 # - Debezium's Postgres connector, which reads a database's changes from its
 #   write-ahead log over logical replication, and
 # - Apicurio Registry's converter, which writes them as Avro with their
-#   schemas in the customer's registry.
+#   schemas in the customer's registry, with a resolver of our own that
+#   limits how long it waits for the registry (registry-client).
 # Build it with just connect-image.
 
 # Strimzi 1.3.0 with Kafka 4.3.1, as images/kafka builds on, pinned by the
@@ -38,6 +39,10 @@ RUN mkdir -p /plugins/debezium-connector-postgres /plugins/apicurio-converter \
     && tar -xzf /archives/apicurio.tar.gz -C /plugins/apicurio-converter \
     && test -f "/plugins/debezium-connector-postgres/debezium-connector-postgres-${DEBEZIUM_VERSION}.jar" \
     && test -f "/plugins/apicurio-converter/apicurio-registry-utils-converter-${APICURIO_VERSION}.jar"
+COPY registry-client /src/registry-client
+RUN javac -Werror -Xlint:all,-processing,-classfile -cp "/plugins/apicurio-converter/*" -d /classes \
+        /src/registry-client/io/changeport/connect/TimedSchemaResolver.java \
+    && jar --create --file /plugins/apicurio-converter/changeport-registry-client.jar -C /classes .
 
 # No RUN instructions below this line, so building for another architecture
 # needs no emulation.

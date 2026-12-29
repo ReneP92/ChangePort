@@ -3,7 +3,6 @@ package console
 import (
 	"cmp"
 	"context"
-	"slices"
 	"time"
 
 	"k8s.io/utils/ptr"
@@ -81,11 +80,16 @@ func (in deliveryInputs) table(destination *v1alpha1.SnowflakeDestination, sourc
 		Threshold:    time.Duration(in.thresholds.DestinationBehind.Seconds) * time.Second,
 		CaughtUpAt:   in.timeOf(destination, metrics.SinkCaughtUp, landed),
 		LandingSince: in.timeOf(destination, metrics.SinkLandingSince, landed),
-		Loading:      loading(status, source, table),
+		Loading:      delivery.Loading(status, source, table),
+		Resyncing:    status.Resync != nil && status.Resync.State == v1alpha1.ResyncCopying,
+
+		Streaming:       destination.Streaming(),
+		StreamThreshold: time.Duration(in.thresholds.DestinationStreamBehind.Seconds) * time.Second,
 	}
 	if measuredAt := in.timeOf(destination, metrics.LagMeasured, read); !measuredAt.IsZero() {
 		if messages, ok := in.value(metrics.LagMessages, read); ok {
-			judged.Lag = &delivery.Lag{Messages: int64(messages), MeasuredAt: measuredAt}
+			oldest, _ := in.value(metrics.LagSeconds, read)
+			judged.Lag = &delivery.Lag{Messages: int64(messages), Oldest: time.Duration(oldest * float64(time.Second)), MeasuredAt: measuredAt}
 		}
 	}
 	if !destination.Custom() {
@@ -108,6 +112,9 @@ func (in deliveryInputs) table(destination *v1alpha1.SnowflakeDestination, sourc
 		NextCatchUpAt: optionalTime(in.timeOf(destination, metrics.SinkNextCatchUp, map[string]string{"destination": destination.Name})),
 		FailingSince:  optionalTime(in.timeOf(destination, metrics.SinkFailingSince, landed)),
 	}
+	if judged.Streaming {
+		out.Streaming, out.NextCatchUpAt = ptr.To(true), nil
+	}
 	if judged.Source != nil {
 		out.SourceBehindSince = optionalTime(judged.Source.BehindSince)
 	}
@@ -121,25 +128,6 @@ func (in deliveryInputs) table(destination *v1alpha1.SnowflakeDestination, sourc
 		}
 	}
 	return out
-}
-
-// loading reports whether the table's existing rows are still to come: the
-// sink has yet to merge the last of them, or the source to copy them, for the
-// first time or for a table that starts in place. A source that failed to
-// copy them has yet to as well. source is nil for a custom source, which
-// copies nothing, or when it could not be read.
-func loading(status v1alpha1.DestinationTableStatus, source *v1alpha1.PostgresSource, table cdc.Table) bool {
-	if status.State == v1alpha1.TableLoading {
-		return true
-	}
-	if status.Resync != nil && status.Resync.RequestedAt == v1alpha1.ResyncStart && status.Resync.State != v1alpha1.ResyncDone {
-		return true
-	}
-	if source == nil {
-		return false
-	}
-	i := slices.IndexFunc(source.Status.Tables, func(t v1alpha1.TableStatus) bool { return t.Schema == table.Schema && t.Name == table.Name })
-	return i < 0 || !source.Status.Tables[i].Copied && source.Status.Tables[i].Snapshot != v1alpha1.SnapshotDone
 }
 
 // value is the value of the query's series with the labels.

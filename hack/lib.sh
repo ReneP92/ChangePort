@@ -934,7 +934,9 @@ wait_source_streaming() {
 port_forward() {
   local service=$1 port=$2 output
   output=$(mktemp)
-  kubectl -n metrics port-forward "svc/$service" ":$port" >"$output" 2>&1 &
+  # Not through the function kubectl: that runs in a subshell, and killing it
+  # leaves kubectl running.
+  "$KUBECTL_BIN" --context "$KUBE_CONTEXT" -n metrics port-forward "svc/$service" ":$port" >"$output" 2>&1 &
   FORWARD_PID=$!
   FORWARD_PORT=""
   for _ in $(seq 50); do

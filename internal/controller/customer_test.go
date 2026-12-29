@@ -494,6 +494,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	if got := threshold("SnowflakeTableStopped"); got != 1 {
 		t.Errorf("the table stopped alert = %v, want 1 for on", got)
 	}
+	if got := threshold("SnowflakeStreamBehind"); got != 60 {
+		t.Errorf("default streaming threshold = %v, want 60 seconds", got)
+	}
 
 	settings := &v1alpha1.AlertSettings{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "customer-acme", Name: v1alpha1.AlertSettingsName},
@@ -504,6 +507,7 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	settings.Spec.SourceRetainedWAL.Gigabytes = 2
 	settings.Spec.SourceSlotFilling.Enabled = false
 	settings.Spec.DestinationStopped.Enabled = false
+	settings.Spec.DestinationStreamBehind.Enabled = false
 	settings.Spec.SourceSchemaChange.Enabled = false
 	if err := c.Create(t.Context(), settings); err != nil {
 		t.Fatal(err)
@@ -525,6 +529,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	}
 	if alertThreshold.DeleteLabelValues("acme", "SnowflakeTableStopped") {
 		t.Error("the table stopped alert is off, but has a threshold")
+	}
+	if alertThreshold.DeleteLabelValues("acme", "SnowflakeStreamBehind") {
+		t.Error("the streaming alert is off, but has a threshold")
 	}
 	for _, alert := range []string{"PostgresSourceSchemaChangeBreaking", "CustomSourceSchemaChangeBreaking"} {
 		if alertThreshold.DeleteLabelValues("acme", alert) {

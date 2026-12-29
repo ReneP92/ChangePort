@@ -31,17 +31,19 @@ type reports struct {
 	resync *v1alpha1.TableResync
 }
 
-func (r *reports) Report(_ context.Context, _ string, progress Progress) error {
+func (r *reports) Report(_ context.Context, _ string, progress ...Progress) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if progress.resyncOnly {
-		r.resync = progress.Resync
-		return nil
-	}
-	r.last = progress
-	r.merged += progress.Merged
-	if len(r.states) == 0 || r.states[len(r.states)-1] != progress.State {
-		r.states = append(r.states, progress.State)
+	for _, p := range progress {
+		if p.resyncOnly {
+			r.resync = p.Resync
+			continue
+		}
+		r.last = p
+		r.merged += p.Merged
+		if len(r.states) == 0 || r.states[len(r.states)-1] != p.State {
+			r.states = append(r.states, p.State)
+		}
 	}
 	return nil
 }
@@ -439,7 +441,7 @@ func TestDebeziumsChangesLandThroughTheEngine(t *testing.T) {
 	if got := query(t, db, "SELECT ID FROM SPIKE_TYPES ORDER BY ID"); got != "1\n2\n4" {
 		t.Errorf("landed %q, want the rows before row 5", got)
 	}
-	if got := query(t, db, "SELECT NEXT_OFFSET FROM "+snowflake.Identifier(testNames.Offsets)+" WHERE TABLE_NAME = 'SPIKE_TYPES'"); got != "3" {
+	if got := query(t, db, "SELECT NEXT_OFFSET FROM "+offsetsOf("SPIKE_TYPES")+" WHERE TABLE_NAME = 'SPIKE_TYPES'"); got != "3" {
 		t.Errorf("the position is %s, want row 5's", got)
 	}
 }
@@ -503,7 +505,7 @@ func TestATableWhoseTopicEndsInMarkersKeepsUp(t *testing.T) {
 	s.abort(insert(2, "never"))
 	catchUp(t, e, db, d)
 	next := end(t, s)
-	session := openSession(t, db)
+	session := openSession(t, db, "NOTES")
 	if position, _, _ := session.Position(t.Context(), "NOTES"); position.only().Next != next {
 		t.Errorf("the position is %d, want the topic's end %d", position.only().Next, next)
 	}

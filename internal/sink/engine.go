@@ -16,7 +16,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -42,6 +45,13 @@ type Destination struct {
 	// Requests are the tables' resync requests, by table (docs/snowflake.md,
 	// Resyncing a table).
 	Requests map[cdc.Table]string
+	// Streaming says each table catches up as its changes arrive, rather
+	// than at the destination's pace.
+	Streaming bool
+	// Attention changes when the destination's checks ran again because an
+	// admin asked, or changed the destination: what stopped its tables may
+	// be put right.
+	Attention string
 }
 
 // DestinationTable is one of a destination's tables.
@@ -86,6 +96,16 @@ func (t DestinationTable) skips(topicID string, partition int32, offset int64) b
 	})
 }
 
+// retentionDays is the Time Travel of the destination's warehouse tables: a
+// day in batch, and none while streaming, whose many merges would each keep
+// what they replaced.
+func (d Destination) retentionDays() int {
+	if d.Streaming {
+		return 0
+	}
+	return 1
+}
+
 // topic is a table's topic.
 func (d Destination) topic(t DestinationTable) string { return cdc.SourceTopic(d.Source, t.Table) }
 
@@ -120,7 +140,7 @@ type Progress struct {
 
 // Reporter writes tables' progress into their destination's status.
 type Reporter interface {
-	Report(ctx context.Context, destination string, progress Progress) error
+	Report(ctx context.Context, destination string, progress ...Progress) error
 }
 
 // The engine's defaults.
@@ -161,14 +181,32 @@ type Engine struct {
 	// each holding a batch; DefaultConcurrent by default. It bounds the
 	// sink's memory however many destinations it runs.
 	Concurrent int
+	// StreamingBytes bounds the changes the tables of all streaming
+	// destinations hold at once; DefaultStreamingBytes by default.
+	StreamingBytes int64
+
+	// streamingMemory hands StreamingBytes out.
+	streamingMemory     *semaphore.Weighted
+	streamingMemoryOnce sync.Once
+	// paced are the streaming destinations' reporters, by destination.
+	pacedMu sync.Mutex
+	paced   map[string]*pacedReporter
 
 	// slots holds a token for each table catching up.
 	slots     chan struct{}
 	slotsOnce sync.Once
-	// verified are the columns each warehouse table was made sure to take,
-	// by destination and warehouse table.
-	verifiedMu sync.Mutex
-	verified   map[[2]string]*Table
+	// knownMu guards what the engine knows of Snowflake's side, which saves
+	// asking at every catch-up, by destination and warehouse table, the
+	// destination as its offsets tables name it, which one made again under
+	// its name does not share: verified
+	// are the columns each warehouse table was made sure to take, prepared
+	// the tables Session.prepare made ready; and by destination, delivered
+	// are the warehouse tables it had when the others' resyncs were
+	// forgotten.
+	knownMu   sync.Mutex
+	verified  map[[2]string]*Table
+	prepared  map[[2]string]preparedTable
+	delivered map[string][]string
 
 	// step, in tests, runs after each step of a batch; its error stops the
 	// catch-up there, as a sink killed there would stop.
@@ -179,30 +217,102 @@ type Engine struct {
 }
 
 // DefaultConcurrent is how many tables catch up at once by default: a
-// batch decoded, as text and as the file the sink PUTs, compressed and
-// encrypted, takes several times its 64 MiB, and the sink's container has
-// 1 GiB.
+// batch decoded and as text takes several times its 64 MiB, and the sink's
+// container has 1 GiB.
 const DefaultConcurrent = 2
 
 func (e *Engine) verifiedColumns(d Destination, warehouseTable string) *Table {
-	e.verifiedMu.Lock()
-	defer e.verifiedMu.Unlock()
-	return e.verified[[2]string{d.Name, warehouseTable}]
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	return e.verified[[2]string{d.Names.OffsetsPrefix, warehouseTable}]
 }
 
 func (e *Engine) verify(d Destination, warehouseTable string, columns *Table) {
-	e.verifiedMu.Lock()
-	defer e.verifiedMu.Unlock()
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
 	if e.verified == nil {
 		e.verified = map[[2]string]*Table{}
 	}
-	e.verified[[2]string{d.Name, warehouseTable}] = columns
+	e.verified[[2]string{d.Names.OffsetsPrefix, warehouseTable}] = columns
 }
 
 func (e *Engine) forgetColumns(d Destination, warehouseTable string) {
-	e.verifiedMu.Lock()
-	defer e.verifiedMu.Unlock()
-	delete(e.verified, [2]string{d.Name, warehouseTable})
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	delete(e.verified, [2]string{d.Names.OffsetsPrefix, warehouseTable})
+}
+
+// preparedTable is a warehouse table made ready: the Time Travel it was
+// given, and the columns the sink added to it after creating it.
+type preparedTable struct {
+	retentionDays int
+	added         []string
+}
+
+// prepare has the session work on one of the destination's warehouse
+// tables, which it makes ready unless it is, and returns the columns the
+// sink added to it after creating it.
+func (e *Engine) prepare(ctx context.Context, session *Session, d Destination, warehouseTable string) ([]string, error) {
+	session.take(d.Names, warehouseTable, d.retentionDays())
+	if known, ok := e.preparedTable(d, warehouseTable); ok && known.retentionDays == d.retentionDays() {
+		return known.added, nil
+	}
+	added, err := session.prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.remember(d, warehouseTable, added)
+	return added, nil
+}
+
+func (e *Engine) preparedTable(d Destination, warehouseTable string) (preparedTable, bool) {
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	known, ok := e.prepared[[2]string{d.Names.OffsetsPrefix, warehouseTable}]
+	return known, ok
+}
+
+func (e *Engine) remember(d Destination, warehouseTable string, added []string) {
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	if e.prepared == nil {
+		e.prepared = map[[2]string]preparedTable{}
+	}
+	e.prepared[[2]string{d.Names.OffsetsPrefix, warehouseTable}] = preparedTable{retentionDays: d.retentionDays(), added: added}
+}
+
+// forgetPrepared has the next catch-up make a warehouse table ready anew,
+// as after one that failed: the table may not be as the engine thought.
+func (e *Engine) forgetPrepared(d Destination, warehouseTable string) {
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	delete(e.prepared, [2]string{d.Names.OffsetsPrefix, warehouseTable})
+}
+
+// forgetUndelivered forgets the resyncs of the warehouse tables the
+// destination no longer delivers, once for each set of tables it has.
+func (e *Engine) forgetUndelivered(ctx context.Context, session *Session, d Destination) error {
+	tables := make([]string, len(d.Tables))
+	for i, t := range d.Tables {
+		tables[i] = t.Warehouse
+	}
+	slices.Sort(tables)
+	e.knownMu.Lock()
+	done, ok := e.delivered[d.Names.OffsetsPrefix]
+	e.knownMu.Unlock()
+	if ok && slices.Equal(done, tables) {
+		return nil
+	}
+	if err := session.forgetUndelivered(ctx, d.Names, tables); err != nil {
+		return err
+	}
+	e.knownMu.Lock()
+	defer e.knownMu.Unlock()
+	if e.delivered == nil {
+		e.delivered = map[string][]string{}
+	}
+	e.delivered[d.Names.OffsetsPrefix] = tables
+	return nil
 }
 
 // acquire waits for a table's turn to catch up, and returns its release.
@@ -216,23 +326,38 @@ func (e *Engine) acquire(ctx context.Context) (func(), error) {
 	}
 }
 
-// Run catches a destination's tables up every interval, until ctx ends,
-// each time as latest has the destination then, so that the tables it has
-// and their snapshots' progress take effect without a restart. Woken, it
-// does only its tables' resyncs' work, between its catch-ups, so that a
-// resync does not wait for a destination's pace, which can be a day, and
-// sets the next catch-up by the pace as it is then.
+// Run catches a destination's tables up until ctx ends, at its pace or, while
+// it streams, as their changes arrive. Each mode finishes what is under way
+// before the other begins. Woken, it takes the destination as latest then
+// has it.
+func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
+	d, _ := latest()
+	defer e.Metrics.forget(d.Name)
+	for ctx.Err() == nil {
+		if d, _ := latest(); d.Streaming {
+			e.runStreaming(ctx, latest, wake)
+		} else {
+			e.runBatch(ctx, latest, wake)
+		}
+	}
+}
+
+// runBatch catches a destination's tables up at once and then every
+// interval, until ctx ends or the destination streams, each time as latest
+// has the destination then, so that the tables it has and their snapshots'
+// progress take effect without a restart. Woken, it does only its tables'
+// resyncs' work, between its catch-ups, so that a resync does not wait for a
+// destination's pace, which can be a day, and sets the next catch-up by the
+// pace as it is then.
 // Whenever it signs in anew, it first aborts the open transactions a killed
 // sink of the destination left.
-func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
+func (e *Engine) runBatch(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
 	var db *sql.DB
 	var account snowflake.Account
-	name := ""
 	defer func() {
 		if db != nil {
 			_ = db.Close()
 		}
-		e.Metrics.forget(name)
 	}()
 	aborted := false
 	next := time.Now()
@@ -250,7 +375,9 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 		}
 		timer.Stop()
 		d, interval := latest()
-		name = d.Name
+		if d.Streaming {
+			return
+		}
 		e.Metrics.keep(d)
 		e.Metrics.pace(d.Name, interval)
 		if db == nil || !sameAccount(account, d.Account) {
@@ -290,7 +417,7 @@ func sameAccount(a, b snowflake.Account) bool {
 // abortOthers aborts the transactions of the destination user's other
 // sessions, and reports whether it did.
 func (e *Engine) abortOthers(ctx context.Context, db *sql.DB, d Destination) bool {
-	session, err := OpenSession(ctx, db, d.Names)
+	session, err := OpenSession(ctx, db)
 	if err == nil {
 		defer func() { _ = session.Close() }()
 		err = session.AbortOthers(ctx)
@@ -317,8 +444,6 @@ func (e *Engine) Resync(ctx context.Context, db *sql.DB, d Destination) error {
 	return e.catchUp(ctx, db, d, false)
 }
 
-// resyncing reports whether a table may have a resync's work to do: it has
-// a request, the source copies it again for one, or only its resync runs.
 // failedAll counts a failure of a destination's catch-up before any of its
 // tables', which each table's catch-up failed with, and is tried again, and
 // returns it; one of the sink stopping is none.
@@ -331,33 +456,18 @@ func (e *Engine) failedAll(ctx context.Context, d Destination, err error) error 
 	return err
 }
 
+// resyncing reports whether a table may have a resync's work to do: it has
+// a request, the source copies it again for one, or only its resync runs.
 func resyncing(d Destination, t DestinationTable) bool {
 	return d.Requests[t.Table] != "" || len(t.Scan.Resyncs) > 0 || t.CopyOnly
 }
 
 func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bool) error {
-	session, err := OpenSession(ctx, db, d.Names)
-	if err == nil {
-		defer func() { _ = session.Close() }()
-		err = session.CreateOffsets(ctx)
-	}
+	session, err := OpenSession(ctx, db)
 	if err != nil {
-		fault, reason := snowflake.Classify(err)
-		for _, t := range d.Tables {
-			if t.CopyOnly {
-				continue
-			}
-			progress := Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason}
-			e.Metrics.failed(d.Name, t.Table.String(), snowflake.Kind(err), fault != snowflake.Transient)
-			if fault != snowflake.Transient {
-				e.report(ctx, d, progress)
-			}
-		}
-		if fault != snowflake.Transient {
-			return nil
-		}
-		return err
+		return e.notStarted(ctx, d, d.Tables, err)
 	}
+	defer func() { _ = session.Close() }()
 	if len(d.Tables) == 0 {
 		// Listing no topics would list them all.
 		return nil
@@ -371,29 +481,16 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	for i, t := range d.Tables {
 		topics[i] = d.topic(t)
 	}
-	kafka, err := listTopics(ctx, kadm.NewClient(client), topics)
+	kafka, err := listTopics(ctx, client, topics)
 	if err != nil {
 		return e.failedAll(ctx, d, fmt.Errorf("list the topics: %w", err))
 	}
-	// The columns added to each warehouse table, which its status names,
-	// for all of them at once.
-	added, err := session.addedColumns(ctx)
-	if err != nil {
-		return e.failedAll(ctx, d, err)
-	}
 	if full {
-		delivered := make([]string, len(d.Tables))
-		for i, t := range d.Tables {
-			delivered[i] = t.Warehouse
-		}
-		if forgot, err := session.forgetAttempts(ctx, delivered); err != nil {
-			return e.failedAll(ctx, d, err)
-		} else if forgot {
-			if err := session.dropOrphanCopies(ctx); err != nil {
-				return e.failedAll(ctx, d, err)
-			}
+		if err := e.forgetUndelivered(ctx, session, d); err != nil {
+			return e.notStarted(ctx, d, d.Tables, err)
 		}
 	}
+	var transient []error
 	for i, t := range d.Tables {
 		if !resyncing(d, t) && (!full || t.CopyOnly) && !t.Resume {
 			continue
@@ -402,14 +499,44 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 		if err != nil {
 			return err
 		}
-		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added[t.Warehouse]}
-		err = tc.run(ctx, full || t.Resume)
+		added, err := e.prepare(ctx, session, d, t.Warehouse)
+		if err != nil {
+			release()
+			transient = append(transient, e.notStarted(ctx, d, []DestinationTable{t}, err))
+			continue
+		}
+		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added}
+		_, err = tc.run(ctx, full || t.Resume)
 		release()
 		if err != nil {
+			e.forgetPrepared(d, t.Warehouse)
 			e.logger().Warn("a table's resync failed for now", "destination", d.Name, "table", t.Table.String(), "error", err.Error())
 		}
 	}
-	return nil
+	return errors.Join(transient...)
+}
+
+// notStarted takes why tables' catch-up could not start: one the customer
+// must put right stops them, with what to do; a transient one is returned,
+// to be tried again.
+func (e *Engine) notStarted(ctx context.Context, d Destination, tables []DestinationTable, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	fault, reason := snowflake.Classify(err)
+	for _, t := range tables {
+		if t.CopyOnly {
+			continue
+		}
+		e.Metrics.failed(d.Name, t.Table.String(), snowflake.Kind(err), fault != snowflake.Transient)
+		if fault != snowflake.Transient {
+			e.report(ctx, d, Progress{Table: t.Table, State: v1alpha1.TableStopped, Message: reason})
+		}
+	}
+	if fault != snowflake.Transient {
+		return nil
+	}
+	return err
 }
 
 // topicState is what the catch-up needs of a table's topic.
@@ -444,9 +571,12 @@ func (k topicState) started() bool {
 }
 
 // listTopics returns the topics' IDs, and their partitions' first offsets
-// and the ends of what the source committed.
-func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[string]topicState, error) {
-	metadata, err := admin.Metadata(ctx, topics...)
+// and the ends of what the source committed. The IDs are asked for before
+// and after the offsets, which name no topic's ID: those of a topic made
+// again meanwhile may be the old one's or the new one's.
+func listTopics(ctx context.Context, client *kgo.Client, topics []string) (map[string]topicState, error) {
+	admin := kadm.NewClient(client)
+	before, err := describeTopics(ctx, client, topics)
 	if err != nil {
 		return nil, err
 	}
@@ -458,13 +588,22 @@ func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	details, err := describeTopics(ctx, client, topics)
+	if err != nil {
+		return nil, err
+	}
 	states := map[string]topicState{}
 	for _, topic := range topics {
-		detail, ok := metadata.Topics[topic]
-		if !ok || detail.Err != nil || len(detail.Partitions) == 0 {
+		detail, ok := details[topic]
+		if !ok || detail.ErrorCode != 0 || len(detail.Partitions) == 0 {
 			continue
 		}
-		state := topicState{exists: true, id: hex.EncodeToString(detail.ID[:]), partitions: make([]partitionState, len(detail.Partitions))}
+		state := topicState{exists: true, id: hex.EncodeToString(detail.TopicID[:]), partitions: make([]partitionState, len(detail.Partitions))}
+		if before[topic].TopicID != detail.TopicID {
+			state.err = fmt.Errorf("the topic %s was made again while it was listed", topic)
+			states[topic] = state
+			continue
+		}
 		for p := range state.partitions {
 			start, okStart := starts.Lookup(topic, int32(p))
 			end, okEnd := ends.Lookup(topic, int32(p))
@@ -483,6 +622,32 @@ func listTopics(ctx context.Context, admin *kadm.Client, topics []string) (map[s
 	return states, nil
 }
 
+// describeTopics returns the topics as Kafka has them now: kadm answers from
+// the client's cache, up to 5 seconds old, which would give a topic made
+// again its old ID.
+func describeTopics(ctx context.Context, client *kgo.Client, topics []string) (map[string]kmsg.MetadataResponseTopic, error) {
+	request := kmsg.NewPtrMetadataRequest()
+	for _, topic := range topics {
+		asked := kmsg.NewMetadataRequestTopic()
+		asked.Topic = &topic
+		request.Topics = append(request.Topics, asked)
+	}
+	response, err := request.RequestWith(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	details := map[string]kmsg.MetadataResponseTopic{}
+	for _, detail := range response.Topics {
+		if detail.ErrorCode == kerr.TopicAuthorizationFailed.Code {
+			return nil, kerr.TopicAuthorizationFailed
+		}
+		if detail.Topic != nil {
+			details[*detail.Topic] = detail
+		}
+	}
+	return details, nil
+}
+
 // tableRun is one catch-up of one table.
 type tableRun struct {
 	engine      *Engine
@@ -496,6 +661,12 @@ type tableRun struct {
 	// target is the table the run merges into: the warehouse table, or a
 	// resync's copy.
 	target string
+	// rows are the warehouse table's in the offsets table, or nil if it has
+	// none, once rowsRead: the first attempt goes on from them.
+	rows     *offsetsRow
+	rowsRead bool
+	// memory is what a streaming table's batches may hold; nil in batch.
+	memory *memory
 	// copy is the resync attempt's row, for a run of its copy: it writes
 	// neither the table's status nor its metrics nor the consumer group's
 	// offsets, and fails its attempt where a table would stop.
@@ -521,9 +692,13 @@ type tableRun struct {
 }
 
 // catchUp catches the table up, trying again after a transient failure,
-// and reports how far it got.
-func (r *tableRun) catchUp(ctx context.Context) {
-	backoff := cmp.Or(r.engine.Backoff, time.Second)
+// and reports how far it got. A streaming table tries once, as its schedule
+// has it tried again.
+func (r *tableRun) catchUp(ctx context.Context) outcome {
+	backoff, tries := cmp.Or(r.engine.Backoff, time.Second), attempts
+	if r.destination.Streaming {
+		tries = 1
+	}
 	for attempt := 1; ; attempt++ {
 		r.progress, r.stopped = Progress{Table: r.table.Table}, nil
 		err := r.attempt(ctx)
@@ -531,9 +706,15 @@ func (r *tableRun) catchUp(ctx context.Context) {
 			// The warehouse table may not be as the sink thought.
 			r.columns = nil
 			r.engine.forgetColumns(r.destination, r.target)
+			r.engine.forgetPrepared(r.destination, r.table.Warehouse)
 		}
-		if err == nil || ctx.Err() != nil || errors.Is(err, errStepped) {
-			return
+		switch {
+		case err == nil && (r.caughtUp || !r.kafka.exists):
+			return outcome{next: r.kafka.ends()}
+		case err == nil:
+			return outcome{kind: stopped}
+		case ctx.Err() != nil || errors.Is(err, errStepped):
+			return outcome{kind: failed}
 		}
 		fault, reason := snowflake.Classify(err)
 		kind := snowflake.Kind(err)
@@ -560,27 +741,36 @@ func (r *tableRun) catchUp(ctx context.Context) {
 				r.failCopy(ctx, reason)
 			}
 			if fault != snowflake.Transient {
-				return
+				return stoppedBy(err)
 			}
 		} else {
 			r.engine.Metrics.failed(r.destination.Name, r.table.Table.String(), kind, fault != snowflake.Transient)
 			if fault != snowflake.Transient {
 				r.progress.State, r.progress.Message, r.progress.StoppedAt = v1alpha1.TableStopped, reason, skip
 				r.engine.report(ctx, r.destination, r.progress)
-				return
+				return stoppedBy(err)
 			}
 		}
 		r.engine.logger().Warn("catching a table up failed", "destination", r.destination.Name, "table", r.table.Table.String(), "attempt", attempt, "error", err.Error())
-		if attempt == attempts {
-			return
+		if attempt == tries {
+			return outcome{kind: failed}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return outcome{kind: failed}
 		case <-time.After(backoff):
 		}
 		backoff *= 4
 	}
+}
+
+// stoppedBy is how a start ended that an error stopped, which only someone
+// putting it right helps: every table's, if the account refused the sign-in.
+func stoppedBy(err error) outcome {
+	if kind := snowflake.Kind(err); kind == snowflake.KindAuthentication || kind == snowflake.KindAccount {
+		return outcome{kind: signInRefused, err: err}
+	}
+	return outcome{kind: stopped}
 }
 
 // errStepped stops a catch-up at a test's step.
@@ -640,7 +830,7 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	if r.kafka.err != nil {
 		return r.kafka.err
 	}
-	position, found, err := r.session.Position(ctx, r.target)
+	position, found, err := r.lastPosition(ctx)
 	if err != nil {
 		return err
 	}
@@ -689,6 +879,20 @@ func (r *tableRun) attempt(ctx context.Context) error {
 	}
 	r.report(ctx, r.progress)
 	return nil
+}
+
+// lastPosition returns where the target's merges have got to, or false if
+// none has merged yet.
+func (r *tableRun) lastPosition(ctx context.Context) (Position, bool, error) {
+	if !r.rowsRead {
+		return r.session.Position(ctx, r.target)
+	}
+	// Another attempt may find it further on.
+	r.rowsRead = false
+	if r.rows == nil {
+		return Position{}, false, nil
+	}
+	return r.rows.Position, true, nil
 }
 
 // failCopy fails a copy's attempt, with why.
@@ -811,9 +1015,13 @@ func (r *tableRun) read(ctx context.Context) error {
 	// An offset retention dropped meanwhile fails the read, which the next
 	// attempt finds behind its partition's start, rather than going on from
 	// the partition's start.
-	client, err := kgo.NewClient(append(append([]kgo.Opt{}, r.engine.Kafka...),
+	opts := append(append([]kgo.Opt{}, r.engine.Kafka...),
 		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{r.topic: consume}), kgo.ConsumeResetOffset(kgo.NoResetOffset()),
-		kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.KeepControlRecords())...)
+		kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.KeepControlRecords())
+	if r.memory != nil {
+		opts = append(opts, kgo.FetchMaxBytes(streamingBatch))
+	}
+	client, err := kgo.NewClient(opts...)
 	if err != nil {
 		return err
 	}
@@ -830,6 +1038,7 @@ func (r *tableRun) read(ctx context.Context) error {
 		r.engine.Decoder.ForgetSubjects(r.topic)
 	}
 	maxChanges, maxBytes := cmp.Or(r.engine.BatchChanges, DefaultBatchChanges), cmp.Or(r.engine.BatchBytes, DefaultBatchBytes)
+	maxBytes = r.memory.batchBytes(maxBytes)
 	pollTimeout := cmp.Or(r.engine.PollTimeout, 30*time.Second)
 	var batch []Change
 	size := 0
@@ -902,7 +1111,12 @@ func (r *tableRun) read(ctx context.Context) error {
 				if err := r.flush(ctx, batch, next); err != nil {
 					return err
 				}
+				full := size >= maxBytes
 				batch, size = nil, 0
+				if err := r.memory.next(ctx, full); err != nil {
+					return err
+				}
+				maxBytes = r.memory.batchBytes(cmp.Or(r.engine.BatchBytes, DefaultBatchBytes))
 			}
 			batch, size = append(batch, change), size+len(record.Value)
 			next[p]++
@@ -1100,6 +1314,9 @@ func (r *tableRun) takeColumns(ctx context.Context, table *Table) error {
 	r.added, r.columns = warehouse.added, table
 	r.progress.Message = addedNote(r.added)
 	r.engine.verify(r.destination, r.target, table)
+	if r.copy == nil {
+		r.engine.remember(r.destination, r.target, r.added)
+	}
 	return nil
 }
 
@@ -1196,10 +1413,11 @@ func (e *Engine) report(ctx context.Context, d Destination, progress Progress) {
 	if !progress.resyncOnly {
 		e.Metrics.observe(d.Name, progress)
 	}
-	if e.Reporter == nil {
+	reporter := e.reporter(d)
+	if reporter == nil {
 		return
 	}
-	if err := e.Reporter.Report(ctx, d.Name, progress); err != nil {
+	if err := reporter.Report(ctx, d.Name, progress); err != nil {
 		e.logger().Info("could not report a table's progress", "destination", d.Name, "table", progress.Table.String(), "error", err.Error())
 	}
 }

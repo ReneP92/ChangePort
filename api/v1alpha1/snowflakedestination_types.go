@@ -13,6 +13,14 @@ const (
 	DeletesMark = "Mark"
 )
 
+// How a destination's tables catch up (SnowflakeDestinationSpec.Mode).
+const (
+	// ModeBatch catches them up at the destination's pace.
+	ModeBatch = "Batch"
+	// ModeStreaming catches each up as its changes arrive.
+	ModeStreaming = "Streaming"
+)
+
 // The phases of a SnowflakeDestination.
 const (
 	// DestinationPhaseLoading: the first rows of some tables are landing,
@@ -137,8 +145,8 @@ const SnowflakePrivateKeyKey = "private-key.pem"
 type SnowflakeDestinationSpec struct {
 	// ID makes the names the destination leaves in the customer's account
 	// unique to it: its user, role and network policy are
-	// CHANGEPORT_<NAME>_<ID>, and its offsets table
-	// _CHANGEPORT_OFFSETS_<NAME>_<ID>. The console chooses it, and it
+	// CHANGEPORT_<NAME>_<ID>, and its offsets tables start with
+	// _CHANGEPORT_OFFSETS_<NAME>_<ID>_. The console chooses it, and it
 	// cannot change.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]{6}$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the ID cannot change"
@@ -178,7 +186,7 @@ type SnowflakeDestinationSpec struct {
 	Database string `json:"database"`
 
 	// Schema is the schema the tables land in, as snowflake.ObjectName
-	// writes it. It cannot change: the destination's offsets table is in it.
+	// writes it. It cannot change: the destination's offsets tables are in it.
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:Pattern=`^[A-Z_][A-Z0-9_$]*$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the schema cannot change"
@@ -224,9 +232,18 @@ type SnowflakeDestinationSpec struct {
 	// +optional
 	Deletes string `json:"deletes,omitempty"`
 
-	// IntervalSeconds is how often the tables catch up, one of the paces
-	// from a minute to a day, which decide the warehouse's credits
-	// (docs/snowflake.md, Cost).
+	// Mode is Batch, to catch the tables up every IntervalSeconds, or
+	// Streaming, to catch each up as its changes arrive, which keeps the
+	// warehouse running while its source is busy (docs/snowflake.md, Cost).
+	// +kubebuilder:validation:Enum=Batch;Streaming
+	// +kubebuilder:default=Batch
+	// +optional
+	Mode string `json:"mode,omitempty"`
+
+	// IntervalSeconds is how often the tables catch up in batch, one of the
+	// paces from a minute to a day, which decide the warehouse's credits
+	// (docs/snowflake.md, Cost). A streaming destination keeps it for when
+	// it is in batch again.
 	// +kubebuilder:validation:Enum=60;300;900;3600;21600;86400
 	// +kubebuilder:default=900
 	// +optional
@@ -338,7 +355,7 @@ type DestinationTableStatus struct {
 }
 
 // TableResync is how far a table's latest resync is, as the sink reports it
-// from the destination's offsets table in Snowflake, which holds its truth.
+// from the table's offsets table in Snowflake, which holds its truth.
 type TableResync struct {
 	// RequestedAt is the request it answers: the table's value in
 	// ResyncRequestAnnotation, or ResyncStart.
@@ -478,3 +495,7 @@ func (d *SnowflakeDestination) Lands() bool {
 	return ready.Reason != DestinationReasonRefused && ready.Reason != DestinationReasonWaitingForSource &&
 		ready.Reason != DestinationReasonNotChecked && ready.Reason != DestinationReasonStopped
 }
+
+// Streaming reports whether the destination's tables catch up as their
+// changes arrive.
+func (d *SnowflakeDestination) Streaming() bool { return d.Spec.Mode == ModeStreaming }

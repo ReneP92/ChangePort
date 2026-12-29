@@ -72,15 +72,18 @@ test("a stalled consumer group raises an alert in the console and at a webhook, 
     sources.getByRole("checkbox", { name: "A schema change can break consumers" }),
   ).toBeChecked();
   await expect(sources.getByRole("spinbutton")).toHaveCount(3);
-  // The Snowflake destinations': one in minutes, one only on or off.
+  // The Snowflake destinations': two in minutes, one only on or off.
   const destinations = page.getByRole("region", { name: "Snowflake destinations" });
   await expect(
     destinations.getByRole("spinbutton", { name: "A destination's table is behind, in minutes" }),
   ).toHaveValue("30");
   await expect(
+    destinations.getByRole("spinbutton", { name: "A streaming table is behind, in minutes" }),
+  ).toHaveValue("1");
+  await expect(
     destinations.getByRole("checkbox", { name: "A destination's table stopped" }),
   ).toBeChecked();
-  await expect(destinations.getByRole("spinbutton")).toHaveCount(1);
+  await expect(destinations.getByRole("spinbutton")).toHaveCount(2);
   await lag.fill("1");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();

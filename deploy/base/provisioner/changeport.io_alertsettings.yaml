@@ -118,6 +118,25 @@ spec:
                     description: Enabled turns the alert on.
                     type: boolean
                 type: object
+              destinationStreamBehind:
+                default: {}
+                description: |-
+                  DestinationStreamBehind is the alert on a streaming Snowflake
+                  destination whose table, or the source it follows, is behind.
+                properties:
+                  enabled:
+                    default: true
+                    description: Enabled turns the alert on.
+                    type: boolean
+                  seconds:
+                    default: 60
+                    description: Seconds is how old the oldest change a table waits
+                      for may be.
+                    format: int64
+                    maximum: 86400
+                    minimum: 60
+                    type: integer
+                type: object
               errors:
                 default: {}
                 description: Errors is the alert on failing requests.

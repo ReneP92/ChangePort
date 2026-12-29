@@ -60,6 +60,7 @@ func (s *Server) GetDestinationOptions(ctx context.Context, _ api.GetDestination
 		MaxNameLength:          snowflake.MaxDestinationNameLength,
 		EgressAddresses:        append([]string{}, s.egress...),
 	}
+	options.Streaming.CreditsPerMonth = snowflake.StreamingCreditsPerMonth
 	for _, pace := range snowflake.Paces {
 		options.Paces = append(options.Paces, api.Pace{IntervalSeconds: pace.IntervalSeconds, Label: pace.Label, CreditsPerMonth: float32(pace.CreditsPerMonth)})
 	}
@@ -205,7 +206,9 @@ func validPace(seconds int32) bool {
 	return slices.ContainsFunc(snowflake.Paces, func(p snowflake.Pace) bool { return p.IntervalSeconds == seconds })
 }
 
-var invalidPace = invalidDestination("intervalSeconds", "Choose one of the paces, from about a minute to once a day.")
+var invalidPace = invalidDestination("intervalSeconds", "Choose one of the paces, from every 5 minutes to once a day.")
+
+var invalidMode = invalidDestination("mode", "Choose Batch or Streaming.")
 
 // destinationTablesProblem says what stops a destination of the source
 // from delivering the tables or topics into its place, if anything, as the
@@ -398,12 +401,16 @@ func (s *Server) CreateDestination(ctx context.Context, request api.CreateDestin
 	if !validPace(interval) {
 		return answer(invalidPace)
 	}
+	mode := ptr.Deref(body.Mode, api.DestinationModeBatch)
+	if !mode.Valid() {
+		return answer(invalidMode)
+	}
 	destination := &v1alpha1.SnowflakeDestination{
 		ObjectMeta: metav1.ObjectMeta{Name: body.Name},
 		Spec: v1alpha1.SnowflakeDestinationSpec{
 			ID: snowflake.NewID(), Account: account,
 			Database: place.Database, Schema: place.Schema, Warehouse: place.Warehouse,
-			Deletes: v1alpha1.DeletesMark, IntervalSeconds: interval, State: v1alpha1.StateRunning,
+			Deletes: v1alpha1.DeletesMark, Mode: string(mode), IntervalSeconds: interval, State: v1alpha1.StateRunning,
 		},
 	}
 	if p, err := s.destinationTablesProblem(ctx, caller, destination, source, tables); err != nil {
@@ -419,7 +426,7 @@ func (s *Server) CreateDestination(ctx context.Context, request api.CreateDestin
 	}
 	s.audit(ctx, caller.principal, caller.id(), "destination created", "destination", destination.Name, "source", source.name,
 		"source_kind", source.kind(), "account", account, "database", place.Database, "schema", place.Schema, "warehouse", place.Warehouse,
-		"tables", len(tables), "interval_seconds", interval)
+		"tables", len(tables), "mode", string(mode), "interval_seconds", interval)
 	return api.CreateDestination201JSONResponse(s.toAPIDestination(ctx, s.withKey(ctx, caller, destination), destinationView{})), nil
 }
 
@@ -584,6 +591,13 @@ func (s *Server) changedDestination(ctx context.Context, caller *customerContext
 		destination.Spec.Warehouse = name
 		changes = append(changes, "warehouse", name)
 	}
+	if body.Mode != nil {
+		if !body.Mode.Valid() {
+			return nil, nil, &invalidMode, nil
+		}
+		destination.Spec.Mode = string(*body.Mode)
+		changes = append(changes, "mode", destination.Spec.Mode)
+	}
 	if body.IntervalSeconds != nil {
 		if !validPace(*body.IntervalSeconds) {
 			return nil, nil, &invalidPace, nil
@@ -629,7 +643,11 @@ func (s *Server) DeleteDestination(ctx context.Context, request api.DeleteDestin
 	if err != nil {
 		return nil, err
 	}
-	cleanup, err := snowflake.CleanupSQL(names, placeOf(destination))
+	var tables []string
+	for _, name := range snowflake.TableNames(deliveredTables(destination)) {
+		tables = append(tables, name.Name)
+	}
+	cleanup, err := snowflake.CleanupSQL(names, placeOf(destination), tables)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,6 +1051,7 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 		Name: destination.Name, Id: spec.ID, Source: destination.SourceName(), SourceKind: kind, Account: spec.Account,
 		Database: spec.Database, Schema: spec.Schema, Warehouse: spec.Warehouse, User: names.User, Role: names.Role,
 		Deletes:         api.DestinationDeletes(cmp.Or(spec.Deletes, v1alpha1.DeletesMark)),
+		Mode:            api.DestinationMode(cmp.Or(spec.Mode, v1alpha1.ModeBatch)),
 		IntervalSeconds: cmp.Or(spec.IntervalSeconds, int32(snowflake.DefaultIntervalSeconds)),
 		State:           api.DestinationState(cmp.Or(spec.State, v1alpha1.StateRunning)),
 		Phase:           cmp.Or(status.Phase, v1alpha1.PhasePending), Reason: v1alpha1.PhasePending,

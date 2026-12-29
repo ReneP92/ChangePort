@@ -227,8 +227,8 @@ deleted, and a table's once the destination no longer lands it.
 | `changeport_sink_failing_since_timestamp_seconds` | When the table's catch-ups began failing on errors the sink tries again, including those of the destination's catch-up before any table's, such as Kafka not answering; absent while they do not, and once the table catches up or stops |
 | `changeport_sink_landing_since_timestamp_seconds` | When the sink began landing the table: its start, or when the destination added the table since; the alerts' stand-in for a table that has yet to catch up |
 | `changeport_sink_table_topic` | 1 for each table the destination lands, with the `topic` its changes come from, which joins the sink's series with the agent's lag |
-| `changeport_sink_interval_seconds` | How often the destination's tables catch up, its pace, by `destination` only |
-| `changeport_sink_next_catch_up_timestamp_seconds` | When the destination's tables next catch up, by `destination` only; in the past while they catch up |
+| `changeport_sink_interval_seconds` | How often the destination's tables catch up, its pace, by `destination` only; 0 while they stream |
+| `changeport_sink_next_catch_up_timestamp_seconds` | When the destination's tables next catch up, by `destination` only; in the past while they catch up, and absent while they stream |
 | `process_start_time_seconds` | When the sink's process started, from Go's process collector with the rest of `process_*` and `go_*`; a change, or a new pod's series, is a restart |
 
 The provisioner exports `changeport_destination_lands`, by `tenant` and
@@ -239,6 +239,15 @@ sink's `up`. It also exports `changeport_destination_created_timestamp_seconds`,
 by the same labels, when the destination was made: a table that last caught
 up before then did so for an earlier destination of the name, which the
 alerts on tables behind leave out.
+
+For the streaming destinations that land, the provisioner exports two more,
+which `SnowflakeStreamBehind` starts from, as the sink's own series go when
+it does:
+
+| Metric | Meaning |
+| --- | --- |
+| `changeport_destination_streaming` | 1 for each, by `tenant`, `destination` and `source`, its Postgres source, absent for a custom one |
+| `changeport_destination_table_streaming` | 1 for each of its tables that should follow its source, by `tenant`, `destination`, `table` and `topic`; absent for one that is refused, stopped, being copied for the first time or resynced |
 
 The sink's consumer group of each destination, `changeport.sink.<destination>`,
 gets the agent's lag series like any group, as the sink copies each table's

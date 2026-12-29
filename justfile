@@ -284,6 +284,11 @@ snowflake-sink-test customer="demo":
 snowflake-exactly-once-test customer="demo":
     hack/snowflake-exactly-once-test.sh {{customer}}
 
+# Measure that a streaming destination lands every change within a minute, sends Snowflake nothing while quiet and stops tables one by one; BACKLOG=1 adds 2 million rows, ALERTS=1 its alert (needs the test account)
+[group('Local development (kind + Strimzi)')]
+snowflake-streaming-test customer="demo":
+    hack/snowflake-streaming-test.sh {{customer}}
+
 # Tune a Postgres CDC source's alerts as the customer, then stall the source until they fire
 [group('Local development (kind + Strimzi)')]
 cdc-alerts-test customer="demo":

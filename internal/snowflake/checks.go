@@ -148,12 +148,14 @@ func Check(ctx context.Context, target Target) Report {
 	}
 	report.add(Schema, Pass, "The role %s may use the schema %s.%s.", account.Role, account.Database, account.Schema)
 
-	// Temporary objects, which go with the session, and the offsets table,
-	// which the sink creates anyway.
+	// Temporary objects, which go with the session, and a table, dropped at
+	// once, as only tables that stay need CREATE TABLE.
+	check := schema + "." + Identifier(target.Names.OffsetsPrefix+"CHECK")
 	for _, statement := range []string{
 		"CREATE TEMPORARY TABLE " + Identifier(metadataPrefix+"CHECK") + " (ID NUMBER)",
 		"CREATE TEMPORARY STAGE " + Identifier(metadataPrefix+"CHECK"),
-		CreateOffsetsSQL(schema + "." + Identifier(target.Names.Offsets)),
+		"CREATE OR REPLACE TRANSIENT TABLE " + check + " (ID NUMBER) DATA_RETENTION_TIME_IN_DAYS = 0",
+		"DROP TABLE IF EXISTS " + check,
 	} {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			report.fail(Privileges, "The role %s may not create the tables it needs in %s.%s: run the setup SQL, which grants CREATE TABLE on the schema (%s).", account.Role, account.Database, account.Schema, reason(err))
@@ -209,43 +211,6 @@ func (Checker) Check(ctx context.Context, target Target) Report { return Check(c
 func TakenByAnotherRole(err error) bool {
 	var snowflake *sf.SnowflakeError
 	return errors.As(err, &snowflake) && snowflake.Number == errorAlreadyExists
-}
-
-// CreateOffsetsSQL creates a destination's offsets table, of the given
-// quoted name: the next offset of each of its tables' topics' partitions,
-// by the topic's ID, so that a topic made again under the same name is told
-// from the old one, and the offset of the table's latest truncate, before
-// which no change lands. A resync's copy has a row too, and a table's row
-// says which resync it last had (docs/snowflake.md, Resyncing a table). The
-// sink adds a row without a table, its lock, and adds the columns an older
-// offsets table lacks (OffsetsColumns).
-func CreateOffsetsSQL(name string) string {
-	columns := []string{"TABLE_NAME TEXT NOT NULL", "TOPIC TEXT NOT NULL", "TOPIC_ID TEXT NOT NULL", "PARTITION NUMBER(10,0) NOT NULL", "NEXT_OFFSET NUMBER(38,0) NOT NULL"}
-	for _, c := range OffsetsColumns {
-		columns = append(columns, c.Name+" "+c.Definition)
-	}
-	return "CREATE TABLE IF NOT EXISTS " + name + " (\n  " + strings.Join(columns, ", ") + ", PRIMARY KEY (TABLE_NAME, PARTITION))"
-}
-
-// OffsetsColumns are the offsets table's columns added since the first
-// destinations, with their definitions:
-//   - TRUNCATED_AT, the offset of the table's latest truncate;
-//   - REQUEST, of a table's row the resync it last had, or ResyncStart, and
-//     of a copy's row the request its attempt serves;
-//   - RESYNC_OF, of a copy's row the warehouse table it replaces;
-//   - RESYNC_FROM, the offset a resync started from, -1 once a table's
-//     start in place is done;
-//   - RESYNC_MERGED, whether a copy merged into its table;
-//   - RESYNC_FAILED, why a resync failed;
-//   - RESYNCED_AT, when a table's last resync was done.
-var OffsetsColumns = []struct{ Name, Definition string }{
-	{"TRUNCATED_AT", "NUMBER(38,0) NOT NULL DEFAULT -1"},
-	{"REQUEST", "TEXT NOT NULL DEFAULT ''"},
-	{"RESYNC_OF", "TEXT NOT NULL DEFAULT ''"},
-	{"RESYNC_FROM", "NUMBER(38,0) NOT NULL DEFAULT -1"},
-	{"RESYNC_MERGED", "BOOLEAN NOT NULL DEFAULT FALSE"},
-	{"RESYNC_FAILED", "TEXT NOT NULL DEFAULT ''"},
-	{"RESYNCED_AT", "TIMESTAMP_TZ(6)"},
 }
 
 // tableOwners returns the owners of the tables of the session's schema that

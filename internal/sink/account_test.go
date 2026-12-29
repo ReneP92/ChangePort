@@ -66,7 +66,7 @@ func testAccount(t *testing.T) (*sql.DB, snowflake.Account) {
 	return inSchema, account
 }
 
-// testNames are the names of a test destination, whose offsets table the
+// testNames are the names of a test destination, whose offsets tables the
 // tests use.
 var testNames = func() snowflake.Names {
 	names, err := snowflake.NamesFor("run", "sink01")

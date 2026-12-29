@@ -226,10 +226,10 @@ func TestDestinationOptions(t *testing.T) {
 	}
 	options := decode[api.DestinationOptions](t, body)
 	if strings.Join(options.EgressAddresses, ",") != "203.0.113.10,203.0.113.11" || options.DefaultIntervalSeconds != 900 ||
-		options.MaxTables != 200 || options.MaxNameLength != 40 || len(options.Paces) != 6 {
+		options.MaxTables != 200 || options.MaxNameLength != 40 || len(options.Paces) != 5 || options.Streaming.CreditsPerMonth != 900 {
 		t.Errorf("options %+v", options)
 	}
-	if first := options.Paces[0]; first.IntervalSeconds != 60 || first.Label != "About every minute" || first.CreditsPerMonth != 730 {
+	if first := options.Paces[0]; first.IntervalSeconds != 300 || first.Label != "Every 5 minutes" || first.CreditsPerMonth != 150 {
 		t.Errorf("the first pace %+v", first)
 	}
 }
@@ -330,6 +330,48 @@ func TestAdminsCreateDestinationsWithTheirSetupSQL(t *testing.T) {
 		!strings.Contains(*hourly.SetupMessage, "Waiting for the destination's key") {
 		t.Errorf("created %+v", hourly)
 	}
+
+	streaming := strings.NewReplacer(`"name":"lake"`, `"name":"lake-live"`, `"schema":"app_cdc"`, `"schema":"live"`, `]}`, `],"mode":"Streaming"}`).Replace(newDestination)
+	status, body = send(t, f.handler, http.MethodPost, "/api/customer/destinations", admin, streaming)
+	if live := decode[api.Destination](t, body); status != 201 || live.Mode != api.DestinationModeStreaming || live.IntervalSeconds != 900 {
+		t.Errorf("creating a streaming destination = %d %s", status, body)
+	}
+	if !strings.Contains(f.log.String(), `"tables":2,"mode":"Streaming","interval_seconds":900`) {
+		t.Errorf("no audit line of the mode in %s", f.log.String())
+	}
+}
+
+// A destination keeps its pace while it streams, for when it is in batch
+// again.
+func TestADestinationSwitchesBetweenStreamingAndBatch(t *testing.T) {
+	f := newFixture(t)
+	f.sources.addApp("public.orders")
+	f.destinations.addWarehouse("public.orders").Spec.IntervalSeconds = 3600
+	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
+	if _, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", admin); decode[api.Destination](t, body).Mode != api.DestinationModeBatch {
+		t.Errorf("a destination without a mode is not in batch: %s", body)
+	}
+	for _, step := range []struct {
+		change   string
+		mode     api.DestinationMode
+		interval int32
+		audit    string
+	}{
+		{`{"mode":"Streaming"}`, api.DestinationModeStreaming, 3600, `"destination":"warehouse","mode":"Streaming"}`},
+		{`{"mode":"Batch"}`, api.DestinationModeBatch, 3600, `"destination":"warehouse","mode":"Batch"}`},
+		{`{"mode":"Streaming"}`, api.DestinationModeStreaming, 3600, ""},
+		{`{"mode":"Batch","intervalSeconds":300}`, api.DestinationModeBatch, 300, `"mode":"Batch","interval_seconds":300}`},
+	} {
+		status, body := send(t, f.handler, http.MethodPatch, "/api/customer/destinations/warehouse", admin, step.change)
+		stored := f.destinations.destinations["acme"][0].Spec
+		if got := decode[api.Destination](t, body); status != 200 || got.Mode != step.mode || got.IntervalSeconds != step.interval ||
+			stored.Mode != string(step.mode) || stored.IntervalSeconds != step.interval {
+			t.Errorf("%s = %d %s, stored %q every %d s; want %s every %d s", step.change, status, body, stored.Mode, stored.IntervalSeconds, step.mode, step.interval)
+		}
+		if !strings.Contains(f.log.String(), step.audit) {
+			t.Errorf("no audit line with %s in %s", step.audit, f.log.String())
+		}
+	}
 }
 
 func TestCreatingADestinationSaysWhatIsWrong(t *testing.T) {
@@ -366,7 +408,8 @@ func TestCreatingADestinationSaysWhatIsWrong(t *testing.T) {
 			"two tables of one name", with(`{"schema":"public","name":"customers"}`, `{"schema":"auth","name":"orders"}`), 400, "tables",
 			"auth.orders: its warehouse table ORDERS would be table public.orders's too; deliver one of them in another destination, to another schema.",
 		},
-		{"a pace", with(`]}`, `],"intervalSeconds":120}`), 400, "intervalSeconds", "Choose one of the paces, from about a minute to once a day."},
+		{"a pace", with(`]}`, `],"intervalSeconds":120}`), 400, "intervalSeconds", "Choose one of the paces, from every 5 minutes to once a day."},
+		{"a mode", with(`]}`, `],"mode":"Fast"}`), 400, "mode", "Choose Batch or Streaming."},
 		{
 			"the source's schema", with(`"schema":"app_cdc"`, `"schema":"app"`), 409, "",
 			"The destination warehouse already delivers the source app into ACME_ANALYTICS.APP. Add the tables to it, or deliver them to another schema.",
@@ -490,7 +533,9 @@ func TestAdminsChangeDestinations(t *testing.T) {
 		{"no tables", `{"tables":[]}`, 400, "Choose at least one table."},
 		{"a table not synced", `{"tables":[{"schema":"public","name":"invoices"}]}`, 400, "public.invoices: the source app does not sync it; add it to the source first."},
 		{"a warehouse", `{"warehouse":"analytics-wh"}`, 400, "The warehouse: use letters, digits, underscores and dollar signs, starting with a letter or underscore."},
-		{"a pace", `{"intervalSeconds":0}`, 400, "Choose one of the paces, from about a minute to once a day."},
+		{"a pace", `{"intervalSeconds":0}`, 400, "Choose one of the paces, from every 5 minutes to once a day."},
+		{"the pace streaming replaced", `{"intervalSeconds":60}`, 400, "Choose one of the paces, from every 5 minutes to once a day."},
+		{"a mode", `{"mode":"Fast"}`, 400, "Choose Batch or Streaming."},
 		{"a state", `{"state":"Paused"}`, 400, "Choose Running or Stopped."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -501,8 +546,8 @@ func TestAdminsChangeDestinations(t *testing.T) {
 	}
 	// The status changes as tables merge, which the change makes again.
 	f.destinations.changed = 2
-	if status, body := send(t, f.handler, http.MethodPatch, "/api/customer/destinations/warehouse", admin, `{"intervalSeconds":60}`); status != 200 ||
-		f.destinations.destinations["acme"][0].Spec.IntervalSeconds != 60 {
+	if status, body := send(t, f.handler, http.MethodPatch, "/api/customer/destinations/warehouse", admin, `{"intervalSeconds":21600}`); status != 200 ||
+		f.destinations.destinations["acme"][0].Spec.IntervalSeconds != 21600 {
 		t.Errorf("a destination changed meanwhile = %d %s, want it changed", status, body)
 	}
 	f.destinations.changed = changeAttempts
@@ -511,7 +556,7 @@ func TestAdminsChangeDestinations(t *testing.T) {
 	}
 	f.destinations.changed = 0
 	f.destinations.destinations["acme"][0].DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	if status, body := send(t, f.handler, http.MethodPatch, "/api/customer/destinations/warehouse", admin, `{"intervalSeconds":60}`); status != 409 || !strings.Contains(body, "A deleted destination cannot change.") {
+	if status, body := send(t, f.handler, http.MethodPatch, "/api/customer/destinations/warehouse", admin, `{"intervalSeconds":300}`); status != 409 || !strings.Contains(body, "A deleted destination cannot change.") {
 		t.Errorf("changing a deleted destination = %d %s, want 409", status, body)
 	}
 }
@@ -528,7 +573,7 @@ func TestAdminsDeleteDestinationsAndGetTheCleanupSQL(t *testing.T) {
 		t.Fatalf("deleting = %d %s", status, body)
 	}
 	cleanup := decode[api.DestinationDeleted](t, body).Cleanup
-	for _, want := range []string{`DROP USER IF EXISTS "CHANGEPORT_WAREHOUSE_W4R3H5";`, `DROP TABLE IF EXISTS "ACME_ANALYTICS"."APP"."_CHANGEPORT_OFFSETS_WAREHOUSE_W4R3H5";`} {
+	for _, want := range []string{`DROP USER IF EXISTS "CHANGEPORT_WAREHOUSE_W4R3H5";`, `DROP TABLE IF EXISTS "ACME_ANALYTICS"."APP"."_CHANGEPORT_OFFSETS_WAREHOUSE_W4R3H5_` + snowflake.TableKey("ORDERS") + `";`} {
 		if !strings.Contains(cleanup.Sql, want) {
 			t.Errorf("the cleanup SQL has no %s:\n%s", want, cleanup.Sql)
 		}
