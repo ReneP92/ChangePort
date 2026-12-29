@@ -12,7 +12,8 @@
 # its key and its envelope with the records that refers to, must stay
 # compatible both ways and mean the same, and what changed is printed in
 # plain words for customers. The base image is built on this one's Strimzi
-# Kafka image, so that only Debezium and Apicurio differ.
+# Kafka image, with this one's registry client, which the connectors'
+# settings name, so that only Debezium and Apicurio differ.
 # The base defaults to origin/main, fetched first; CI gives HEAD^1, the base
 # branch of a pull request, or the commit before a squash merge's on main.
 # SCHEMAS=dir keeps the schemas.
@@ -145,6 +146,11 @@ candidate=$(content_tag "$CONNECT_IMAGE" 2>/dev/null) || die "no $CONNECT_IMAGE:
   die "customers get ${CONNECT_ARGUMENT#-connect-image=}, not this Connect image, $candidate: run just dev-up"
 log "Building the Connect image of $base ($(git rev-parse --short "$base"))"
 git archive "$base" images/connect | tar -x -C "$work"
+registry_client=/opt/kafka/plugins/apicurio-converter/changeport-registry-client.jar
+candidate_container=$(docker create "$candidate")
+docker cp -q "$candidate_container:$registry_client" "$work/images/connect/registry-client.jar"
+docker rm "$candidate_container" >/dev/null
+echo "COPY registry-client.jar $registry_client" >>"$work/images/connect/Dockerfile"
 strimzi=$(sed -n 's/^ARG STRIMZI_KAFKA_IMAGE=//p' images/connect/Dockerfile)
 [[ -n $strimzi ]] || die "images/connect/Dockerfile names no STRIMZI_KAFKA_IMAGE"
 # shellcheck disable=SC2046 # the cache arguments are separate words

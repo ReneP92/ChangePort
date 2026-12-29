@@ -39,6 +39,8 @@ expect "docs/runbook.md" go
 expect "docs/metrics-labels.md" go
 expect "images/kafka/Dockerfile" kafka_image e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
 expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations
+expect "images/connect/registry-client/io/changeport/connect/TimedSchemaResolver.java" connect_image e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations
+expect "hack/RegistryStallTest.java" connect_image e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations
 expect "internal/console/messages.go" go e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts console images
 # The console's destination test adds its source through the sources' API.
 for file in source_handlers.go sources.go; do

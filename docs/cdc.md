@@ -410,6 +410,20 @@ transaction open there, as `kafka-transactions.sh find-hanging` does.
     reach only DNS and the brokers.
 - **Message format:** the converter writes Confluent's wire format, so
   standard Avro deserializers read the topics.
+- **Time limits:** a task asks the registry for a schema's ID before it
+  writes the schema's first message. Apicurio's converter would wait for
+  the answer without a limit and has no setting for one
+  ([Apicurio's issue](https://github.com/Apicurio/apicurio-registry/issues/10822)),
+  so a lost answer, as when the registry's node dies, would stop the source
+  for good while Kafka Connect and the console say that it streams. The
+  connectors therefore use a resolver of our own
+  (`images/connect/registry-client`,
+  `apicurio.registry.schema-resolver`).
+  - It gives up on a connection after 5 seconds and on an answer after 10,
+    and asks again for 45 seconds. Then the task fails, and Strimzi
+    restarts it.
+  - `just connect-image-test` runs the converter against a registry that
+    leaves requests unanswered.
 - **Access:** customers reach the registry through the registry gateway
   (`cmd/registry-gateway`, `images/registry-gateway`), one per customer with
   sources, at `https://registry.<customer>.<domain>`.

@@ -144,7 +144,7 @@ while IFS= read -r file; do
   # The Kafka and Connect images run in every cluster on kind, and carry
   # the sources' changes to the sink.
   images/kafka/* | hack/kafka-image-test.sh) mark "$file" kafka_image "${suites[@]}" e2e_destinations console ;;
-  images/connect/* | hack/connect-image-test.sh) mark "$file" connect_image "${suites[@]}" e2e_destinations e2e_debezium console ;;
+  images/connect/* | hack/connect-image-test.sh | hack/RegistryStallTest.java) mark "$file" connect_image "${suites[@]}" e2e_destinations e2e_debezium console ;;
   # What only the destinations suite's tests source.
   hack/snowflake-lib.sh) mark "$file" e2e_destinations ;;
   # The scripts of one suite or two (hack/e2e.sh), and what only they use.

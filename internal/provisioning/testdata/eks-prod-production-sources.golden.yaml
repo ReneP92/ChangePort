@@ -1186,12 +1186,16 @@ spec:
     # Avro names allow fewer characters than Postgres's.
     schema.name.adjustment.mode: avro
     field.name.adjustment.mode: avro
+    # The resolver is ours (images/connect/registry-client): Apicurio's waits
+    # for the registry's answer without a time limit.
     key.converter: io.apicurio.registry.utils.converter.AvroConverter
     key.converter.apicurio.registry.url: http://changeport-registry.customer-acme.svc:8080/apis/registry/v3
+    key.converter.apicurio.registry.schema-resolver: io.changeport.connect.TimedSchemaResolver
     key.converter.apicurio.registry.auto-register: true
     key.converter.apicurio.registry.headers.enabled: false
     value.converter: io.apicurio.registry.utils.converter.AvroConverter
     value.converter.apicurio.registry.url: http://changeport-registry.customer-acme.svc:8080/apis/registry/v3
+    value.converter.apicurio.registry.schema-resolver: io.changeport.connect.TimedSchemaResolver
     value.converter.apicurio.registry.auto-register: true
     value.converter.apicurio.registry.headers.enabled: false
     # One partition per table, keyed by the primary key, with the source's

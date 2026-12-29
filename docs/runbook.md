@@ -931,7 +931,8 @@ stops a change customers' consumers can't read but the check below.
 2. **Change the pins:** the version, and the SHA-256 of the archive. Maven
    Central publishes its SHA-1 only: download the archive, check its SHA-1,
    and take its SHA-256 with `shasum -a 256`. Then `just connect-image
-   connect-image-test`.
+   connect-image-test`. If Apicurio's converter has time limits of its own
+   by then ([cdc.md](cdc.md#schema-registry)), drop our resolver.
 3. **Run the check:** `just dev-up debezium-upgrade-test`. It builds the
    Connect image of `origin/main` on the new Strimzi Kafka image, so that
    only Debezium and Apicurio differ, streams a source of the demo customer
