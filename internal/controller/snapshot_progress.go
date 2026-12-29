@@ -96,7 +96,7 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 				t.RowsEstimated = max(t.RowsEstimated, t.RowsCopied)
 			case scanException:
 				if t.FailedScans++; t.FailedScans < scanTries {
-					t.Snapshot, t.RowsCopied = v1alpha1.SnapshotPending, 0
+					t.Snapshot, t.RowsCopied, t.AskedAgain = v1alpha1.SnapshotPending, 0, true
 					t.Message = "Copying the table failed, so Changeport starts the copy again."
 					again = append(again, cdc.Table{Schema: t.Schema, Name: t.Name})
 					continue
@@ -108,13 +108,21 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 		case "ABORTED":
 			for collection := range strings.SplitSeq(n.Data["data_collections"], ",") {
 				if t := table(collection); t != nil && t.Snapshot == v1alpha1.SnapshotRunning {
-					t.Snapshot, t.Message = v1alpha1.SnapshotFailed, "The snapshot was aborted."
+					t.Snapshot, t.Message, t.FailedScans = v1alpha1.SnapshotFailed, "The snapshot was aborted.", 0
 					finished(t, now)
 				}
 			}
 		}
 	}
 	return again
+}
+
+// scanFailed reports whether a scan broke off, which may leave rows it had
+// read in the connector's task.
+func scanFailed(notifications []Notification) bool {
+	return slices.ContainsFunc(notifications, func(n Notification) bool {
+		return n.AggregateType == incrementalSnapshot && n.Type == "TABLE_SCAN_COMPLETED" && n.Data["status"] == scanException
+	})
 }
 
 const (

@@ -321,10 +321,10 @@ type TableStatus struct {
 	// +optional
 	SignalledAt *metav1.Time `json:"signalledAt,omitempty"`
 
-	// AskedAgain says the table's snapshot was signalled again, unanswered:
-	// the earlier signal, late rather than lost, may yet start a second
-	// scan once the first finishes, so SignalledAt stays set for a while
-	// after it does.
+	// AskedAgain says the table's snapshot was signalled again, unanswered
+	// or failed: the earlier signal, late rather than lost, or the failed
+	// scan, resumed as the task restarts, may yet be a second scan once the
+	// first finishes, so SignalledAt stays set for a while after it does.
 	// +optional
 	AskedAgain bool `json:"askedAgain,omitempty"`
 
@@ -432,6 +432,12 @@ type PostgresSourceStatus struct {
 	// +listMapKey=name
 	// +optional
 	Tables []TableStatus `json:"tables,omitempty"`
+
+	// TaskRestart is how far the restart of the connector's task is, which
+	// a failed scan needs before another table is signalled: Needed, or
+	// Asked of Strimzi.
+	// +optional
+	TaskRestart string `json:"taskRestart,omitempty"`
 
 	// Resnapshot is the last value of ResnapshotAnnotation the controller
 	// acted on.

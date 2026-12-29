@@ -71,24 +71,38 @@ public class TimedSchemaResolver<S, T> extends DefaultSchemaResolver<S, T> {
                 return method.invoke(client, arguments);
             } catch (InvocationTargetException e) {
                 Throwable failure = e.getCause();
+                if (causedBy(failure, InterruptedException.class) != null) {
+                    // The client has cleared the thread's flag.
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
                 if (answered(failure) || System.nanoTime() - started > RETRY_LIMIT.toNanos()) {
                     throw failure;
                 }
                 LOG.warn("The schema registry did not answer {}, which is asked again: {}", method.getName(),
                         failure.toString());
-                Thread.sleep(PAUSE.toMillis());
+                try {
+                    Thread.sleep(PAUSE.toMillis());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
             }
         }
     }
 
     /** Whether the registry itself refused the request, which asking again would not change. */
     private static boolean answered(Throwable failure) {
+        ApiException refusal = causedBy(failure, ApiException.class);
+        return refusal != null && refusal.getResponseStatusCode() >= 400 && refusal.getResponseStatusCode() < 500;
+    }
+
+    private static <T extends Throwable> T causedBy(Throwable failure, Class<T> type) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof ApiException refusal) {
-                int code = refusal.getResponseStatusCode();
-                return code >= 400 && code < 500;
+            if (type.isInstance(cause)) {
+                return type.cast(cause);
             }
         }
-        return false;
+        return null;
     }
 }

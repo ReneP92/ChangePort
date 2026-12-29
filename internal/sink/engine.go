@@ -571,11 +571,15 @@ func (k topicState) started() bool {
 }
 
 // listTopics returns the topics' IDs, and their partitions' first offsets
-// and the ends of what the source committed. The IDs are asked for last: a
-// topic made again meanwhile then has its new ID with its old offsets, which
-// stops its table, and not its old ID with offsets of other changes.
+// and the ends of what the source committed. The IDs are asked for before
+// and after the offsets, which name no topic's ID: those of a topic made
+// again meanwhile may be the old one's or the new one's.
 func listTopics(ctx context.Context, client *kgo.Client, topics []string) (map[string]topicState, error) {
 	admin := kadm.NewClient(client)
+	before, err := describeTopics(ctx, client, topics)
+	if err != nil {
+		return nil, err
+	}
 	starts, err := admin.ListStartOffsets(ctx, topics...)
 	if err != nil {
 		return nil, err
@@ -595,6 +599,11 @@ func listTopics(ctx context.Context, client *kgo.Client, topics []string) (map[s
 			continue
 		}
 		state := topicState{exists: true, id: hex.EncodeToString(detail.TopicID[:]), partitions: make([]partitionState, len(detail.Partitions))}
+		if before[topic].TopicID != detail.TopicID {
+			state.err = fmt.Errorf("the topic %s was made again while it was listed", topic)
+			states[topic] = state
+			continue
+		}
 		for p := range state.partitions {
 			start, okStart := starts.Lookup(topic, int32(p))
 			end, okEnd := ends.Lookup(topic, int32(p))

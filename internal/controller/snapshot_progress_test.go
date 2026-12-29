@@ -77,6 +77,7 @@ func TestApplyNotifications(t *testing.T) {
 
 func TestApplyNotificationsOfFailures(t *testing.T) {
 	tables := pendingTables("a", "b", "c")
+	tables[2].FailedScans = 1
 	applyNotifications(tables, []Notification{
 		note("STARTED", map[string]string{"data_collections": "public.a,public.b,public.c"}),
 		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.a", "status": "EMPTY", "total_rows_scanned": "0"}),
@@ -90,7 +91,7 @@ func TestApplyNotificationsOfFailures(t *testing.T) {
 		{v1alpha1.SnapshotFailed, "The table has no primary key, which the snapshot copies by."},
 		{v1alpha1.SnapshotFailed, "The snapshot was aborted."},
 	} {
-		if tables[i].Snapshot != want.state || tables[i].Message != want.message {
+		if tables[i].Snapshot != want.state || tables[i].Message != want.message || tables[i].FailedScans != 0 {
 			t.Errorf("%s = %s %q, want %s %q", tables[i].Name, tables[i].Snapshot, tables[i].Message, want.state, want.message)
 		}
 	}

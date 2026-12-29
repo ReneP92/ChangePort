@@ -13,6 +13,7 @@ import (
 	sf "github.com/snowflakedb/gosnowflake"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -225,6 +226,40 @@ func TestWithCopy(t *testing.T) {
 		if got := withCopy(c.table, c.copied, c.copyOnly); got.kind != c.want.kind || !slices.Equal(got.next, c.want.next) || got.copyOnly != c.want.copyOnly {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+// afterOffsets runs do as the offsets of a topic's end were listed.
+type afterOffsets struct {
+	lists int
+	do    func()
+}
+
+func (h *afterOffsets) OnBrokerE2E(_ kgo.BrokerMetadata, key int16, _ kgo.BrokerE2E) {
+	if key != int16(kmsg.ListOffsets) {
+		return
+	}
+	if h.lists++; h.lists == 2 {
+		h.do()
+	}
+}
+
+// The new topic's ID with the old one's end would have a table wait for
+// changes it takes for read.
+func TestATopicMadeAgainWhileItIsListedIsAnError(t *testing.T) {
+	s := newSource(t)
+	s.poll(insert(1, "a"))
+	client, err := kgo.NewClient(append(s.kafka(), kgo.WithHooks(&afterOffsets{do: s.remake}))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	states, err := listTopics(t.Context(), client, []string{notesTopic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := states[notesTopic]; state.err == nil {
+		t.Errorf("the topic is %+v, want an error", state)
 	}
 }
 

@@ -445,10 +445,10 @@ spec:
                   properties:
                     askedAgain:
                       description: |-
-                        AskedAgain says the table's snapshot was signalled again, unanswered:
-                        the earlier signal, late rather than lost, may yet start a second
-                        scan once the first finishes, so SignalledAt stays set for a while
-                        after it does.
+                        AskedAgain says the table's snapshot was signalled again, unanswered
+                        or failed: the earlier signal, late rather than lost, or the failed
+                        scan, resumed as the task restarts, may yet be a second scan once the
+                        first finishes, so SignalledAt stays set for a while after it does.
                       type: boolean
                     askedAt:
                       description: |-
@@ -651,6 +651,12 @@ spec:
                 - schema
                 - name
                 x-kubernetes-list-type: map
+              taskRestart:
+                description: |-
+                  TaskRestart is how far the restart of the connector's task is, which
+                  a failed scan needs before another table is signalled: Needed, or
+                  Asked of Strimzi.
+                type: string
             type: object
         required:
         - spec

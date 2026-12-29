@@ -37,6 +37,7 @@ public class RegistryStallTest {
         }
         answersTheSecondRequest(settings);
         neverAnswers(settings);
+        stopsWhenInterrupted(settings);
         System.exit(0);
     }
 
@@ -59,9 +60,51 @@ public class RegistryStallTest {
         check(false, "a registry that never answers does not fail the conversion");
     }
 
+    private static void stopsWhenInterrupted(Properties settings) throws Exception {
+        for (int waited : new int[] {5, 10}) {
+            List<String> bodies = new CopyOnWriteArrayList<>();
+            HttpServer registry = registry(bodies, Integer.MAX_VALUE);
+            boolean[] interrupted = {false};
+            Thread task = new Thread(() -> {
+                try {
+                    message(converter(settings, registry));
+                } catch (Exception e) {
+                    interrupted[0] = Thread.currentThread().isInterrupted();
+                }
+            });
+            task.start();
+            // Five seconds in, the converter waits for the first answer, and
+            // after ten, pauses before it asks again.
+            Thread.sleep(Duration.ofSeconds(waited).plusMillis(waited == 10 ? 700 : 0));
+            task.interrupt();
+            task.join(Duration.ofSeconds(5));
+            check(!task.isAlive(), "interrupted after " + waited + " s, the conversion goes on");
+            check(interrupted[0], "interrupted after " + waited + " s, the thread no longer says so");
+            registry.stop(0);
+        }
+        System.out.println("An interrupted conversion stops");
+    }
+
     /** Returns how many seconds converting took, with the first requests left unanswered. */
     private static long convert(Properties settings, List<String> bodies, int unanswered, Duration limit)
             throws Exception {
+        HttpServer registry = registry(bodies, unanswered);
+        long started = System.nanoTime();
+        try {
+            byte[] message = Executors.newSingleThreadExecutor()
+                    .submit(() -> message(converter(settings, registry)))
+                    .get(limit.toSeconds(), TimeUnit.SECONDS);
+            check(message != null && message.length > 0, "the message is empty");
+        } catch (TimeoutException e) {
+            check(false, "the conversion still hangs after " + limit.toSeconds() + " s");
+        } finally {
+            registry.stop(0);
+        }
+        return TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started);
+    }
+
+    /** Starts a registry that leaves the first requests unanswered. */
+    private static HttpServer registry(List<String> bodies, int unanswered) throws Exception {
         HttpServer registry = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         registry.setExecutor(Executors.newCachedThreadPool());
         registry.createContext("/", exchange -> {
@@ -78,26 +121,22 @@ public class RegistryStallTest {
             }
         });
         registry.start();
+        return registry;
+    }
+
+    private static Converter converter(Properties settings, HttpServer registry) throws Exception {
         Map<String, Object> configs = new HashMap<>();
         settings.forEach((name, value) -> configs.put((String) name, value));
         configs.put("apicurio.registry.url", "http://127.0.0.1:" + registry.getAddress().getPort() + "/apis/registry/v3");
         Converter converter = (Converter) Class.forName("io.apicurio.registry.utils.converter.AvroConverter")
                 .getDeclaredConstructor().newInstance();
         converter.configure(configs, false);
+        return converter;
+    }
+
+    private static byte[] message(Converter converter) {
         Schema schema = SchemaBuilder.struct().name("stall.Value").field("id", Schema.INT64_SCHEMA).build();
-        Struct row = new Struct(schema).put("id", 1L);
-        long started = System.nanoTime();
-        try {
-            byte[] message = Executors.newSingleThreadExecutor()
-                    .submit(() -> converter.fromConnectData("stall", schema, row))
-                    .get(limit.toSeconds(), TimeUnit.SECONDS);
-            check(message != null && message.length > 0, "the message is empty");
-        } catch (TimeoutException e) {
-            check(false, "the conversion still hangs after " + limit.toSeconds() + " s");
-        } finally {
-            registry.stop(0);
-        }
-        return TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started);
+        return converter.fromConnectData("stall", schema, new Struct(schema).put("id", 1L));
     }
 
     private static void check(boolean ok, String message) {

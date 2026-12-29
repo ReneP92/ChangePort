@@ -349,6 +349,9 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 			log.Info("asking again for a snapshot that failed", "source", source.Name, "table", table.String())
 			r.forget(source, table)
 		}
+		if scanFailed(notifications) {
+			status.TaskRestart = taskRestartNeeded
+		}
 		status.NotificationsOffset = next
 		if err != nil {
 			read = false
@@ -373,7 +376,11 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 	running := slices.ContainsFunc(status.Tables, func(t v1alpha1.TableStatus) bool {
 		return t.Snapshot == v1alpha1.SnapshotRunning || t.Snapshot == v1alpha1.SnapshotPending && r.asked(source, t)
 	})
-	if pending := r.pendingTables(source, status); len(pending) > 0 && !running && connectorHasTables(connector, source) {
+	restarted, err := r.restartTask(ctx, status, connector)
+	if err != nil {
+		return ready, err
+	}
+	if pending := r.pendingTables(source, status); len(pending) > 0 && !running && restarted && connectorHasTables(connector, source) {
 		if err := r.requestSnapshot(ctx, source, names, status, pending); err != nil {
 			return ready, err
 		}
@@ -383,6 +390,43 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		return copying, nil
 	}
 	return ready, nil
+}
+
+const (
+	taskRestartNeeded = "Needed"
+	taskRestartAsked  = "Asked"
+	// restartTaskAnnotation has Strimzi restart the connector's task of that
+	// number. It removes the annotation once Kafka Connect has.
+	restartTaskAnnotation = "strimzi.io/restart-task"
+)
+
+// restartTask restarts the connector's task after a failed scan, and reports
+// whether none is outstanding. Debezium keeps the rows a scan had read as it
+// failed, and sends them with the next scan's: a row deleted in between would
+// come back, and another table's rows would go to the wrong topic. A new task
+// has none.
+func (r *PostgresSourceReconciler) restartTask(ctx context.Context, status *v1alpha1.PostgresSourceStatus, connector *unstructured.Unstructured) (bool, error) {
+	switch status.TaskRestart {
+	case taskRestartNeeded:
+		patch := client.MergeFrom(connector.DeepCopy())
+		annotations := connector.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[restartTaskAnnotation] = "0"
+		connector.SetAnnotations(annotations)
+		if err := r.Client.Patch(ctx, connector, patch); err != nil {
+			return false, fmt.Errorf("restart the connector's task: %w", err)
+		}
+		status.TaskRestart = taskRestartAsked
+		return false, nil
+	case taskRestartAsked:
+		if _, waiting := connector.GetAnnotations()[restartTaskAnnotation]; waiting {
+			return false, nil
+		}
+		status.TaskRestart = ""
+	}
+	return true, nil
 }
 
 // copyingCondition sets a streaming source's phase to Snapshotting while
