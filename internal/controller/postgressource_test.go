@@ -41,6 +41,13 @@ type fakeSlots struct {
 	last cdc.Connection
 }
 
+// passing is the report of a database that passes the checks.
+var passing = cdc.Report{Results: []cdc.Result{
+	{Check: cdc.Tables, Status: cdc.Pass},
+	{Check: cdc.ReadAccess, Status: cdc.Pass},
+	{Check: cdc.Published, Status: cdc.Pass},
+}}
+
 func (f *fakeSlots) Check(_ context.Context, target cdc.Target) cdc.Report {
 	tables := make([]string, len(target.Tables))
 	for i, t := range target.Tables {
@@ -506,7 +513,7 @@ func TestSourceListsItsTablesOnRequest(t *testing.T) {
 	slots := &fakeSlots{
 		state: cdc.SlotState{Exists: true, Active: true},
 		tables: []cdc.TableInfo{
-			{Table: cdc.Table{Schema: "public", Name: "orders"}, EstimatedRows: 1200, Readable: true, Keyed: true},
+			{Table: cdc.Table{Schema: "public", Name: "orders"}, EstimatedRows: 1200, Readable: true, Keyed: true, RowSecurity: true},
 			{Table: cdc.Table{Schema: "public", Name: "events"}, EstimatedRows: -1, Partitioned: true, Reason: "Its primary key has a timestamp column."},
 		},
 	}
@@ -529,7 +536,7 @@ func TestSourceListsItsTablesOnRequest(t *testing.T) {
 	reconcileSource(t, r)
 	catalog := getSource(t, c).Status.Catalog
 	if catalog == nil || catalog.RequestedAt != "2026-10-30T12:00:00.1Z" || !catalog.ListedAt.Time.Equal(testNow) || len(catalog.Tables) != 2 ||
-		catalog.Tables[0] != (v1alpha1.CatalogTable{Schema: "public", Name: "orders", EstimatedRows: 1200, Readable: true, Keyed: true}) ||
+		catalog.Tables[0] != (v1alpha1.CatalogTable{Schema: "public", Name: "orders", EstimatedRows: 1200, Readable: true, Keyed: true, RowSecurity: true}) ||
 		!catalog.Tables[1].Partitioned || catalog.Tables[1].Keyed || catalog.Tables[1].Reason == "" || catalog.Message != "" {
 		t.Fatalf("catalog = %+v", catalog)
 	}
@@ -734,7 +741,7 @@ func runningConnector(source *v1alpha1.PostgresSource) *unstructured.Unstructure
 
 func TestSourceAsksForEachSnapshotOnce(t *testing.T) {
 	source := handedOver()
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
@@ -808,7 +815,7 @@ func TestSourceCopiesItsTablesAgainWhenAsked(t *testing.T) {
 		{Schema: "public", Name: "orders", Topic: "app.public.orders", Snapshot: v1alpha1.SnapshotDone, RowsCopied: 1000, RowsEstimated: 1000},
 		{Schema: "Sales", Name: "Order Lines", Topic: "app.Sales.Order_Lines", Snapshot: v1alpha1.SnapshotDone, RowsCopied: 7, RowsEstimated: 7},
 	}
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
@@ -900,7 +907,7 @@ func TestDeletedSourceForgetsItsMetrics(t *testing.T) {
 // and lost, is sent again after a while; one it answered is not.
 func TestSourceAsksAgainForAnUnansweredSnapshot(t *testing.T) {
 	source := handedOver()
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
@@ -941,7 +948,7 @@ func TestSourceAsksAgainForAnUnansweredSnapshot(t *testing.T) {
 // is asked for again at once, and failed only when that does not help.
 func TestSourceAsksAgainForASnapshotThatFailed(t *testing.T) {
 	source := handedOver()
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
@@ -989,6 +996,140 @@ func TestSourceAsksAgainForASnapshotThatFailed(t *testing.T) {
 	}
 }
 
+// hiddenRows is the report of a database whose policies hide rows of
+// public.orders, and silent that of one that does not answer.
+var (
+	hiddenRows = cdc.Report{Results: []cdc.Result{
+		{Check: cdc.Tables, Status: cdc.Pass},
+		{Check: cdc.ReadAccess, Status: cdc.Fail, Message: "Row-level security hides rows of public.orders."},
+	}}
+	silent = cdc.Report{Results: []cdc.Result{
+		{Check: cdc.Reachable, Status: cdc.Fail, Message: "No answer from db.example.com:5432."},
+		{Check: cdc.Tables, Status: cdc.Skipped},
+		{Check: cdc.ReadAccess, Status: cdc.Skipped},
+	}}
+	// timedOut is that of one whose tables could not be listed in time.
+	timedOut = cdc.Report{Results: []cdc.Result{
+		{Check: cdc.Tables, Status: cdc.Fail, Message: "Listing the tables failed."},
+		{Check: cdc.ReadAccess, Status: cdc.Skipped},
+	}}
+)
+
+const unverified = "The rows are copied, but Changeport could not check yet that its role sees all of them: "
+
+func scanned(table string) Notification {
+	return note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": table, "status": "SUCCEEDED", "total_rows_scanned": "30"})
+}
+
+// copiedOrders is a source whose copy of public.orders Debezium has just
+// finished, with changes to its table's status before.
+func copiedOrders(t *testing.T, change func(*v1alpha1.TableStatus), objects ...client.Object) (*PostgresSourceReconciler, client.Client, *fakeSlots, *fakeSnapshots) {
+	t.Helper()
+	source := handedOver()
+	source.Spec.Tables = source.Spec.Tables[:1]
+	at := metav1.NewTime(testNow.Add(-10 * time.Minute))
+	source.Status.Tables = []v1alpha1.TableStatus{{
+		Schema: "public", Name: "orders", Topic: "app.public.orders", Snapshot: v1alpha1.SnapshotRunning, SignalledAt: &at,
+	}}
+	if change != nil {
+		change(&source.Status.Tables[0])
+	}
+	database := &fakeSlots{report: passing}
+	r, c := newSourceReconciler(t, database, append([]client.Object{source, sourcesSecret(), runningConnector(source)}, objects...)...)
+	snapshots := &fakeSnapshots{notifications: []Notification{scanned("public.orders")}}
+	r.Snapshots = snapshots
+	return r, c, database, snapshots
+}
+
+// Row-level security turned on during a copy hides the rows not yet read
+// from it, without an error: a copy counts only if the role still sees every
+// row as it ends.
+func TestSourceCopiesAgainATableWhoseRowsWereHiddenDuringTheCopy(t *testing.T) {
+	r, c, database, snapshots := copiedOrders(t, func(orders *v1alpha1.TableStatus) {
+		orders.Copied, orders.Resyncs = true, []string{"lake/a1"}
+	}, resyncingDestination("a1"))
+	database.report = hiddenRows
+	reconcileSource(t, r)
+	orders := getSource(t, c).Status.Tables[0]
+	if orders.Snapshot != v1alpha1.SnapshotPending || orders.Message != "Row-level security hides rows of public.orders." || orders.RowsCopied != 0 ||
+		!orders.Copied || !slices.Equal(orders.Resyncs, []string{"lake/a1"}) || len(snapshots.signals) != 0 {
+		t.Errorf("orders = %+v, signals %v; want it waiting with the reason, still for lake/a1", orders, snapshots.signals)
+	}
+
+	database.report = passing
+	reconcileSource(t, r)
+	if orders := getSource(t, c).Status.Tables[0]; orders.Snapshot != v1alpha1.SnapshotRunning || orders.Message != "" || len(snapshots.signals) != 1 {
+		t.Errorf("once its rows show, orders = %+v, signals %v; want it copied again", orders, snapshots.signals)
+	}
+	snapshots.notifications = append(snapshots.notifications, scanned("public.orders"))
+	reconcileSource(t, r)
+	if orders := getSource(t, c).Status.Tables[0]; orders.Snapshot != v1alpha1.SnapshotDone || !orders.Copied || orders.RowsCopied != 30 {
+		t.Errorf("after the second copy, orders = %+v, want it done", orders)
+	}
+}
+
+// A copy that ends while the database gives no answer is neither done nor
+// made again, however long that takes.
+func TestSourceVerifiesACopyOnceTheDatabaseAnswers(t *testing.T) {
+	for name, report := range map[string]cdc.Report{"unreachable": silent, "timed out": timedOut} {
+		t.Run(name, func(t *testing.T) {
+			r, c, database, snapshots := copiedOrders(t, nil)
+			database.report = report
+			for range 2 {
+				reconcileSource(t, r)
+				status := getSource(t, c).Status
+				orders := status.Tables[0]
+				if orders.Snapshot != v1alpha1.SnapshotVerifying || orders.Message != unverified+firstFailure(report) || orders.Copied || orders.RowsCopied != 30 ||
+					status.NotificationsOffset != 1 || status.Phase != v1alpha1.PhaseSnapshotting {
+					t.Fatalf("phase %s, offset %d, orders = %+v; want them copied, to be verified", status.Phase, status.NotificationsOffset, orders)
+				}
+			}
+			database.report = passing
+			reconcileSource(t, r)
+			status := getSource(t, c).Status
+			if orders := status.Tables[0]; orders.Snapshot != v1alpha1.SnapshotDone || !orders.Copied || orders.Message != "" || status.Phase != v1alpha1.PhaseStreaming || len(snapshots.signals) != 0 {
+				t.Errorf("once it answers, phase %s, orders = %+v, signals %v; want it done with the one copy", status.Phase, orders, snapshots.signals)
+			}
+		})
+	}
+}
+
+// A copy asked for while the last one waits to be verified is made: the last
+// one's end does not count for it.
+func TestSourceCopiesAgainWhenAskedBeforeTheLastCopyIsVerified(t *testing.T) {
+	r, c, database, snapshots := copiedOrders(t, nil)
+	database.report = silent
+	reconcileSource(t, r)
+	source := getSource(t, c)
+	source.Annotations = map[string]string{v1alpha1.ResnapshotAnnotation: "1"}
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSource(t, r)
+	database.report = passing
+	reconcileSource(t, r)
+	reconcileSource(t, r)
+	if orders := getSource(t, c).Status.Tables[0]; orders.Snapshot != v1alpha1.SnapshotRunning || len(snapshots.signals) != 1 {
+		t.Errorf("orders = %+v, signals %v; want the new copy running", orders, snapshots.signals)
+	}
+}
+
+// A table asked for twice may be scanned twice. Its first scan's rows were
+// hidden, so it is asked for again: the second scan's end must not let a
+// resync join the third, which may have begun before the resync.
+func TestATableCopiedAgainForHiddenRowsStaysSignalled(t *testing.T) {
+	r, c, database, snapshots := copiedOrders(t, func(orders *v1alpha1.TableStatus) { orders.AskedAgain = true })
+	database.report = hiddenRows
+	reconcileSource(t, r)
+	database.report = passing
+	reconcileSource(t, r)
+	snapshots.notifications = append(snapshots.notifications, scanned("public.orders"))
+	reconcileSource(t, r)
+	if orders := getSource(t, c).Status.Tables[0]; orders.Snapshot != v1alpha1.SnapshotDone || orders.SignalledAt == nil || len(snapshots.signals) != 1 {
+		t.Errorf("orders = %+v, signals %v; want it done, and signalled while the last signal's scan may run", orders, snapshots.signals)
+	}
+}
+
 // connectorOf returns the source's connector as it is now.
 func connectorOf(t *testing.T, c client.Client, source *v1alpha1.PostgresSource) *unstructured.Unstructured {
 	t.Helper()
@@ -1029,7 +1170,7 @@ func TestSourceSignalsNoTableAfterAFailedScanUntilTheTaskRestarted(t *testing.T)
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			source := handedOver()
-			database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+			database := &fakeSlots{report: passing}
 			r, k := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 			snapshots := &fakeSnapshots{}
 			r.Snapshots = snapshots
@@ -1064,7 +1205,7 @@ func TestSourceSignalsNoTableAfterAFailedScanUntilTheTaskRestarted(t *testing.T)
 func TestSourceKeepsResyncsWaitingAfterAFailedScan(t *testing.T) {
 	source := handedOver()
 	source.Spec.Tables = source.Spec.Tables[:1]
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots

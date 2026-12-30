@@ -4,7 +4,7 @@
 //
 // Usage: go run ./cmd/cdcsql -step role|tables|add|remove|cleanup -source app -id x1y2z3 \
 //
-//	[-provider generic] [-password ...] [-tables public.orders,public.customers] [-remaining ...]
+//	[-provider generic] [-password ...] [-tables public.orders,public.customers] [-row-security ...] [-remaining ...]
 package main
 
 import (
@@ -37,6 +37,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	password := fs.String("password", "", "the role's password, for the role step")
 	tableList := fs.String("tables", "", "comma-separated schema.table names: the source's, or those added or removed")
 	remainingList := fs.String("remaining", "", "comma-separated schema.table names the source keeps, for the remove step")
+	rowSecurityList := fs.String("row-security", "", "comma-separated schema.table names among them with row-level security, for the tables and add steps")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -52,14 +53,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	rowSecurity, err := parseTables(*rowSecurityList)
+	if err != nil {
+		return err
+	}
 	var script cdc.Script
 	switch *step {
 	case "role":
 		script, err = cdc.RoleSQL(cdc.Provider(*provider), names, *password)
 	case "tables":
-		script, err = cdc.TablesSQL(names, tables)
+		script, err = cdc.TablesSQL(names, tables, rowSecurity)
 	case "add":
-		script, err = cdc.AddTablesSQL(names, tables)
+		script, err = cdc.AddTablesSQL(names, tables, rowSecurity)
 	case "remove":
 		script, err = cdc.RemoveTablesSQL(names, tables, remaining)
 	case "cleanup":

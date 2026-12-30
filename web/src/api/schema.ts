@@ -1529,12 +1529,16 @@ export interface components {
             /** @description The source's ID from the role step, for the tables step */
             id?: string;
             tables?: components["schemas"]["TableRef"][];
+            /** @description Those of the tables whose row-level security hides rows from the role, which get a policy that shows it every row */
+            rowSecurity?: components["schemas"]["TableRef"][];
         };
         SourceSQLRequest: {
             /** @enum {string} */
             step: "add" | "remove" | "password" | "cleanup" | "dropSlot";
             /** @description The tables to add or remove */
             tables?: components["schemas"]["TableRef"][];
+            /** @description Those of the added tables whose row-level security hides rows from the role, which get a policy that shows it every row */
+            rowSecurity?: components["schemas"]["TableRef"][];
         };
         SourceSQL: {
             id: string;
@@ -1590,6 +1594,8 @@ export interface components {
             keyed: boolean;
             /** @description Why the table cannot be synced */
             reason?: string;
+            /** @description Whether row-level security hides rows from the source's role until a policy shows it every row */
+            rowSecurity: boolean;
             /** @description The table's topic, if it is synced */
             topic: string;
             /** @description Why the table's topic cannot be created, such as a name that collides */
@@ -1652,7 +1658,7 @@ export interface components {
             name: string;
             topic: string;
             /** @enum {string} */
-            snapshot: "Pending" | "Running" | "Done" | "Failed";
+            snapshot: "Pending" | "Running" | "Verifying" | "Done" | "Failed";
             /** Format: int64 */
             rowsCopied?: number;
             /** Format: int64 */
@@ -2423,7 +2429,7 @@ export interface components {
              * @description How far copying the table's existing rows is
              * @enum {string}
              */
-            snapshot: "Pending" | "Running" | "Done" | "Failed";
+            snapshot: "Pending" | "Running" | "Verifying" | "Done" | "Failed";
             /** @description While the source is behind, how long ago it last had read all of its database; else how long ago the last change it read happened there, while the source runs and reports it */
             sourceBehindSeconds?: number;
             /** @description Whether the source runs without confirming what its database held 20 seconds before, so that changes may not be in Kafka */

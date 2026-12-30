@@ -75,6 +75,7 @@ describe("a pipeline's hops", () => {
     expect(sourceHop(pipeline({ sourceState: "Failed" })).tone).toBe("problem");
     expect(sourceHop(pipeline({ sourceState: "Stopped" })).text).toBe("source paused");
     expect(sourceHop(pipeline({ snapshot: "Running" })).text).toBe("copying its rows");
+    expect(sourceHop(pipeline({ snapshot: "Verifying" })).text).toBe("checking its copied rows");
     expect(warehouseHop({ ...warehouse, state: "Stopped" }, now)).toEqual({
       text: "stopped",
       tone: "problem",

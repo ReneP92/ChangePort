@@ -687,7 +687,7 @@ func resyncStatus(live, attempt *offsetsRow, scan Scan, destination string, stop
 // Scan is the source's snapshot of a table, as the source's status has it:
 // the resyncs it copies the table again for.
 type Scan struct {
-	// State is the snapshot's: Pending, Running, Done or Failed.
+	// State is the snapshot's: Pending, Running, Verifying, Done or Failed.
 	State string
 	// Resyncs are the keys of the resyncs it serves.
 	Resyncs []string
@@ -724,6 +724,8 @@ func (s Scan) waiting(key string) string {
 		return "Waiting for the source to copy the table again."
 	case s.State == v1alpha1.SnapshotPending && s.Message != "":
 		return "The source waits to copy the table again: " + s.Message
+	case s.State == v1alpha1.SnapshotVerifying:
+		return s.Message
 	case s.State == v1alpha1.SnapshotDone:
 		return "The source copied the table; the copy catches up, then replaces the warehouse table's rows."
 	}

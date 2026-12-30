@@ -21,17 +21,24 @@ import {
 // customer runs it.
 
 let fixtures: ReturnType<typeof readFixtures>;
-// The source, and a table of the test's own that it adds later.
+// The source, and two tables of the test's own whose row-level security shows
+// no row to anyone but their owner: one it starts with, one it adds later.
 let name: string;
+let members: string;
 let items: string;
 
 test.beforeAll(() => {
   fixtures = readFixtures();
   name = `src-${fixtures.run}`;
+  members = `members_${fixtures.run}`;
   items = `items_${fixtures.run}`;
   psql(
     `CREATE TABLE public.${items} (id integer PRIMARY KEY, label text NOT NULL);
-     INSERT INTO public.${items} SELECT g, 'item ' || g FROM generate_series(1, 50) g;`,
+     INSERT INTO public.${items} SELECT g, 'item ' || g FROM generate_series(1, 50) g;
+     ALTER TABLE public.${items} ENABLE ROW LEVEL SECURITY;
+     CREATE TABLE public.${members} (id integer PRIMARY KEY);
+     INSERT INTO public.${members} SELECT generate_series(1, 20);
+     ALTER TABLE public.${members} ENABLE ROW LEVEL SECURITY;`,
   );
 });
 
@@ -48,7 +55,7 @@ test.afterAll(() => {
   ]);
   kubectl(["-n", namespace, "wait", "--for=delete", `postgressource/${name}`, "--timeout=3m"]);
   psql(sourceLeftovers(`changeport_${name.replaceAll("-", "_")}_`));
-  psql(`DROP TABLE IF EXISTS public.${items}`);
+  psql(`DROP TABLE IF EXISTS public.${items}, public.${members}`);
 });
 
 /** The source page's phase badge. */
@@ -110,6 +117,7 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({
   );
   await main.getByRole("checkbox", { name: /public\.customers/ }).check();
   await main.getByRole("checkbox", { name: /public\.orders/ }).check();
+  await main.getByRole("checkbox", { name: new RegExp(`public\\.${members}`) }).check();
   await main.getByRole("combobox", { name: "Topics keep messages for" }).click();
   await page.getByRole("option", { name: "1 hour" }).click();
   await main.getByRole("button", { name: "Continue" }).click();
@@ -118,6 +126,9 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({
   await expect(main.getByRole("heading", { name: "Grant and publish" })).toBeVisible();
   const tablesSQL = await shownSQL(main);
   expect(tablesSQL).toContain("CREATE PUBLICATION");
+  expect(tablesSQL.match(/CREATE POLICY .*/g)).toHaveLength(1);
+  await expect(main.getByText(`public.${members} has row-level security`)).toBeVisible();
+  await expectNoSidewaysScroll(page);
   psql(tablesSQL);
   await main.getByRole("button", { name: "I ran it" }).click();
 
@@ -138,6 +149,9 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({
   const customers = Number(psql("SELECT count(*) FROM customers"));
   await expect(tables.getByRole("listitem").filter({ hasText: "public.customers" })).toContainText(
     `Copied ${customers.toLocaleString("en-US")}`,
+  );
+  await expect(tables.getByRole("listitem").filter({ hasText: `public.${members}` })).toContainText(
+    "Copied 20",
   );
   await expect(main.getByText("Topics keep messages for")).toBeVisible();
   await expect(main.getByText(`changeport_${name.replaceAll("-", "_")}_`).first()).toBeVisible();
@@ -367,7 +381,13 @@ test("an admin adds a Postgres source, changes it and deletes it", async ({
       `SELECT count(*) FROM pg_replication_slots WHERE starts_with(slot_name, 'changeport_${name.replaceAll("-", "_")}_')`,
     ),
   ).toBe("0");
+  // It also drops the policy of the table removed before.
   psql(cleanupSQL);
+  expect(
+    psql(
+      `SELECT count(*) FROM pg_policies WHERE starts_with(policyname, 'changeport_${name.replaceAll("-", "_")}_')`,
+    ),
+  ).toBe("0");
 
   // Every change is in the console's audit log, with the user.
   const logs = kubectl([

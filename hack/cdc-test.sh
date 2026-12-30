@@ -398,12 +398,26 @@ wait_snapshot() {
   die "the snapshot of table $1 is \"$state\", not $2: $(source_field .status.conditions)"
 }
 
-log "An added table's existing rows arrive, and only its"
+log "An added table whose row-level security hides rows waits, rather than being copied without them"
 wait_message "$customers_topic" "$marker-while-stopped"
 customers_before=$(message_count "$customers_topic")
+# The SQL as the console makes it for a table without row-level security,
+# which the customer turned on since: the source's role reads one row in ten.
 cdcsql -step add -tables "public.$invoices" | pg
+pg -c "ALTER TABLE $invoices ENABLE ROW LEVEL SECURITY; CREATE POLICY tenth ON $invoices FOR SELECT USING (id % 10 = 0)"
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type json \
   -p "[{\"op\":\"add\",\"path\":\"/spec/tables/-\",\"value\":{\"schema\":\"public\",\"name\":\"$invoices\"}}]" >/dev/null
+policy=$(cdcsql -step add -tables "public.$invoices" -row-security "public.$invoices" | grep '^CREATE POLICY')
+for _ in $(seq 60); do
+  waiting=$(source_field ".status.tables[?(@.name==\"$invoices\")].message")
+  [[ $waiting == *"Row-level security hides rows of public.$invoices"* ]] && break
+  sleep 2
+done
+[[ $waiting == *"$policy"* ]] || die "the added table says \"$waiting\", want the policy it waits for: $policy"
+[[ $(source_field ".status.tables[?(@.name==\"$invoices\")].snapshot") == Pending ]] || die "a table whose rows are hidden is copied"
+
+log "Once the policy it asks for shows them, all of its existing rows arrive, and only its"
+pg -c "$policy"
 wait_snapshot "$invoices" Done
 invoices_rows=$(pg -c "SELECT count(*) FROM $invoices")
 [[ $(source_field ".status.tables[?(@.name==\"$invoices\")].rowsCopied") == "$invoices_rows" &&

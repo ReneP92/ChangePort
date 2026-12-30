@@ -12,6 +12,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { chosenWithRowSecurity } from "@/lib/tables";
 import { SqlBlock } from "@/pages/sources/SqlBlock";
 import { TablePicker } from "@/pages/sources/TablePicker";
 
@@ -109,7 +110,14 @@ function AddTables({
       className="flex flex-col gap-5"
       onSubmit={(event) => {
         event.preventDefault();
-        sql.mutate({ step: "add", tables: chosen }, { onSuccess: setScript });
+        sql.mutate(
+          {
+            step: "add",
+            tables: chosen,
+            rowSecurity: chosenWithRowSecurity(catalog.data?.tables ?? [], chosen),
+          },
+          { onSuccess: setScript },
+        );
       }}
     >
       <DialogHeader>

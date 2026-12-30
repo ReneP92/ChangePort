@@ -365,6 +365,7 @@ func (r *PostgresSourceReconciler) followSnapshots(ctx context.Context, source *
 		r.askAgainUnanswered(ctx, source, status)
 		settle(status.Tables, r.now())
 	}
+	r.verifyCopies(ctx, source, names, status)
 	if outstanding, err := r.outstandingResyncs(ctx, source); err != nil {
 		log.Info("could not read the destinations' resyncs", "source", source.Name, "error", err.Error())
 	} else {
@@ -441,7 +442,7 @@ func copyingCondition(status *v1alpha1.PostgresSourceStatus) (metav1.Condition, 
 	message := fmt.Sprintf("Copying the existing rows of %d of %s, while changes stream.", copying, tables(len(status.Tables)))
 	// The first table that waits says what for.
 	if i := slices.IndexFunc(status.Tables, func(t v1alpha1.TableStatus) bool {
-		return t.Snapshot == v1alpha1.SnapshotPending && t.Message != ""
+		return (t.Snapshot == v1alpha1.SnapshotPending || t.Snapshot == v1alpha1.SnapshotVerifying) && t.Message != ""
 	}); i >= 0 {
 		t := status.Tables[i]
 		message = fmt.Sprintf("%s %s.%s waits: %s", message, t.Schema, t.Name, t.Message)
@@ -491,15 +492,9 @@ func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *
 	}
 	for _, table := range pending {
 		t := tableStatus(table)
-		report := r.Database.Check(ctx, cdc.Target{Provider: cdc.Provider(source.Spec.Provider), Connection: connection, Names: names, Tables: []cdc.Table{table}})
+		report := r.Database.Check(ctx, checkTarget(source, connection, names, table))
 		if !report.OK() {
-			t.Message = "The database checks did not finish."
-			for _, result := range report.Results {
-				if result.Status == cdc.Fail {
-					t.Message = result.Message
-					break
-				}
-			}
+			t.Message = firstFailure(report)
 			continue
 		}
 		asked := ptr.To(metav1.NewTime(r.now()))
@@ -521,6 +516,65 @@ func (r *PostgresSourceReconciler) requestSnapshot(ctx context.Context, source *
 		return nil
 	}
 	return nil
+}
+
+// verifyCopies checks that the role still sees every row of the tables whose
+// copy has finished: row-level security turned on meanwhile hides rows from
+// the rest of a copy without an error. A table whose rows are hidden is
+// pending again, and one the database does not answer for is verified later.
+func (r *PostgresSourceReconciler) verifyCopies(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names, status *v1alpha1.PostgresSourceStatus) {
+	for i := range status.Tables {
+		t := &status.Tables[i]
+		if t.Snapshot != v1alpha1.SnapshotVerifying {
+			continue
+		}
+		table := cdc.Table{Schema: t.Schema, Name: t.Name}
+		access, problem := r.readAccess(ctx, source, names, table)
+		switch access {
+		case cdc.Pass:
+			t.Snapshot, t.Copied, t.Message = v1alpha1.SnapshotDone, true, ""
+		case cdc.Fail:
+			ctrl.LoggerFrom(ctx).Info("copying a table again whose rows were hidden from the role", "source", source.Name, "table", table.String(), "reason", problem)
+			t.Snapshot, t.RowsCopied, t.RowsEstimated, t.Message = v1alpha1.SnapshotPending, 0, 0, problem
+			// Still signalled, an earlier signal may yet start a scan.
+			t.AskedAgain = t.SignalledAt != nil
+			r.forget(source, table)
+		default:
+			t.Message = "The rows are copied, but Changeport could not check yet that its role sees all of them: " + problem
+		}
+	}
+}
+
+// readAccess is the result of checking that the role reads every row of a
+// table, and what is wrong if it did not pass. It is skipped if the database
+// gave no answer about the table.
+func (r *PostgresSourceReconciler) readAccess(ctx context.Context, source *v1alpha1.PostgresSource, names cdc.Names, table cdc.Table) (cdc.Status, string) {
+	connection, err := r.connection(ctx, source, names)
+	if err != nil {
+		return cdc.Skipped, capitalizeFirst(err.Error()) + "."
+	}
+	report := r.Database.Check(ctx, checkTarget(source, connection, names, table))
+	switch access, _ := report.Result(cdc.ReadAccess); access.Status {
+	case cdc.Pass:
+		return cdc.Pass, ""
+	case cdc.Fail:
+		return cdc.Fail, access.Message
+	default:
+		return cdc.Skipped, firstFailure(report)
+	}
+}
+
+func checkTarget(source *v1alpha1.PostgresSource, connection cdc.Connection, names cdc.Names, table cdc.Table) cdc.Target {
+	return cdc.Target{Provider: cdc.Provider(source.Spec.Provider), Connection: connection, Names: names, Tables: []cdc.Table{table}}
+}
+
+func firstFailure(report cdc.Report) string {
+	for _, result := range report.Results {
+		if result.Status == cdc.Fail {
+			return result.Message
+		}
+	}
+	return "The database checks did not finish."
 }
 
 // unansweredAfter is how long the controller waits for Debezium to answer
@@ -822,7 +876,7 @@ func (r *PostgresSourceReconciler) listCatalog(ctx context.Context, source *v1al
 	for i, t := range tables {
 		catalog.Tables[i] = v1alpha1.CatalogTable{
 			Schema: t.Schema, Name: t.Name, Partitioned: t.Partitioned, EstimatedRows: t.EstimatedRows,
-			Readable: t.Readable, Keyed: t.Keyed, Reason: t.Reason,
+			Readable: t.Readable, Keyed: t.Keyed, Reason: t.Reason, RowSecurity: t.RowSecurity,
 		}
 	}
 	return nil

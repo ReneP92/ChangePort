@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -243,6 +244,7 @@ func TestAgainstPostgres(t *testing.T) {
 			port := startPostgres(t, run.image, certs, run.settings...)
 			admin(t, port, certs, seed)
 			sourceLifecycle(t, port, certs, run.keepSize)
+			rowSecurity(t, port, certs, run.keepSize)
 			certificates(t, port, certs)
 		})
 	}
@@ -344,7 +346,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 		WALKeepSize: keepSize, Keys: Fail, ReadAccess: Fail, Publication: Fail, Published: Skipped,
 	})
 
-	tablesSQL, err := TablesSQL(names, target.Tables)
+	tablesSQL, err := TablesSQL(names, target.Tables, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +369,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	expect(t, "after publishing truncates", local.Check(t.Context(), target), map[CheckID]Status{WALKeepSize: keepSize})
 
 	// Adding and removing tables.
-	add, err := AddTablesSQL(names, []Table{invoices})
+	add, err := AddTablesSQL(names, []Table{invoices}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,6 +460,185 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if result, _ := local.Check(t.Context(), target).Result(Authentication); result.Status != Fail {
 		t.Errorf("the role logs in after the cleanup: %+v", result)
 	}
+}
+
+// rowSecurity checks tables whose row-level security hides rows from the
+// source's role, which reads the rest without an error: a copy would miss
+// them.
+func rowSecurity(t *testing.T, port int, certs pki, keepSize Status) {
+	names, err := NamesFor("secured", NewID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := GeneratePassword()
+	connection := Connection{Host: "localhost", Port: port, Database: "app", User: names.Role, Password: password, TLSMode: VerifyFull, CA: certs.caPEM}
+	open, hidden, partial, parted := Table{"secured", "open"}, Table{"secured", "hidden"}, Table{"secured", "Partly Hidden"}, Table{"secured", "parted"}
+	target := Target{Provider: Generic, Connection: connection, Names: names, Tables: []Table{open, hidden, partial, parted}}
+	secured := []Table{hidden, partial, parted}
+	admin(t, port, certs, `
+CREATE SCHEMA secured;
+CREATE TABLE secured.open (id bigint PRIMARY KEY);
+CREATE TABLE secured.hidden (id bigint PRIMARY KEY);
+CREATE TABLE secured."Partly Hidden" (id bigint PRIMARY KEY);
+CREATE TABLE secured.parted (id bigint PRIMARY KEY) PARTITION BY RANGE (id);
+CREATE TABLE secured.parted_1 PARTITION OF secured.parted FOR VALUES FROM (1) TO (1000);
+INSERT INTO secured.open SELECT generate_series(1, 100);
+INSERT INTO secured.hidden SELECT generate_series(1, 100);
+INSERT INTO secured."Partly Hidden" SELECT generate_series(1, 100);
+INSERT INTO secured.parted SELECT generate_series(1, 100);
+ALTER TABLE secured.hidden ENABLE ROW LEVEL SECURITY;
+ALTER TABLE secured."Partly Hidden" ENABLE ROW LEVEL SECURITY;
+CREATE POLICY few ON secured."Partly Hidden" FOR SELECT USING (id <= 30);
+CREATE POLICY writers ON secured.hidden FOR INSERT WITH CHECK (true);
+CREATE POLICY updaters ON secured.hidden FOR UPDATE USING (true);
+ALTER TABLE secured.parted ENABLE ROW LEVEL SECURITY;`)
+	role, err := RoleSQL(Generic, names, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin(t, port, certs, role.SQL)
+
+	check := func(step string, status Status, text string) {
+		t.Helper()
+		report := local.Check(t.Context(), target)
+		want := map[CheckID]Status{WALKeepSize: keepSize}
+		if status != Pass {
+			want[ReadAccess] = status
+		}
+		expect(t, step, report, want)
+		if got := message(t, report, ReadAccess); got != text {
+			t.Errorf("%s: read access message =\n%s\nwant\n%s", step, got, text)
+		}
+	}
+	listed := func(step string, want ...Table) {
+		t.Helper()
+		tables, err := local.ListTables(t.Context(), connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []Table
+		for _, info := range tables {
+			if info.RowSecurity {
+				got = append(got, info.Table)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the tables with row security are %v, want %v", step, got, want)
+		}
+	}
+	// rows are how many of a table's 100 rows the role reads.
+	rows := func(table Table) (n int) {
+		t.Helper()
+		var trace connectTrace
+		config, err := local.config(connection, false, &trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := pgx.ConnectConfig(t.Context(), config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(t.Context()) }()
+		if err := conn.QueryRow(t.Context(), "SELECT count(*) FROM "+identifier(table.Schema)+"."+identifier(table.Name)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	everyRow := names.Role + " may read every table."
+
+	listed("before the tables' SQL", partial, hidden, parted)
+	unaware, err := TablesSQL(names, target.Tables, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin(t, port, certs, unaware.SQL)
+	policyOf := func(table string) string {
+		return `CREATE POLICY "` + names.Role + `" ON "secured"."` + table + `" FOR SELECT TO "` + names.Role + `" USING (true);`
+	}
+	check("without policies", Fail, "Row-level security hides rows of secured.hidden, secured.Partly Hidden, secured.parted from "+names.Role+
+		", so copying them would miss those rows. Run "+policyOf("hidden")+" as the owner of the table, and the same for secured.Partly Hidden, secured.parted.")
+
+	// The tables' SQL with the tables' row security known, on a source that
+	// starts over.
+	admin(t, port, certs, "DROP PUBLICATION "+identifier(names.Publication))
+	aware, err := TablesSQL(names, target.Tables, secured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin(t, port, certs, aware.SQL)
+	check("with the policies", Pass, everyRow)
+	listed("with the policies")
+	for _, table := range target.Tables {
+		if n := rows(table); n != 100 {
+			t.Errorf("the role reads %d rows of %s, want 100", n, table)
+		}
+	}
+
+	// A restrictive policy hides rows whatever other policies allow.
+	admin(t, port, certs, `CREATE POLICY tenants ON secured.hidden AS RESTRICTIVE USING (id > 50)`)
+	if n := rows(hidden); n != 50 {
+		t.Errorf("the role reads %d rows through a restrictive policy, want 50", n)
+	}
+	check("a restrictive policy", Fail, "The restrictive policy tenants hides rows of secured.hidden from "+names.Role+
+		", so copying it would miss those rows. Run ALTER ROLE \""+names.Role+"\" BYPASSRLS; as a role that may, or limit the policy to other roles.")
+	admin(t, port, certs, `ALTER ROLE `+identifier(names.Role)+` BYPASSRLS`)
+	check("a role that bypasses row security", Pass, everyRow)
+	admin(t, port, certs, `ALTER ROLE `+identifier(names.Role)+` NOBYPASSRLS; DROP POLICY tenants ON secured.hidden;
+CREATE POLICY others ON secured.hidden AS RESTRICTIVE TO postgres USING (false)`)
+	check("a restrictive policy of another role", Pass, everyRow)
+
+	// Row security turned on after the source started.
+	admin(t, port, certs, `ALTER TABLE secured.open ENABLE ROW LEVEL SECURITY`)
+	check("row security turned on later", Fail, "Row-level security hides rows of secured.open from "+names.Role+
+		", so copying it would miss those rows. Run "+policyOf("open")+" as the owner of the table.")
+	admin(t, port, certs, `CREATE POLICY everyone ON secured.open FOR SELECT USING (true)`)
+	check("a policy of the customer's own that shows every row", Pass, everyRow)
+
+	// A policy of a role that the source's role belongs to counts only if it
+	// inherits that role's rights.
+	admin(t, port, certs, `DROP POLICY everyone ON secured.open; CREATE ROLE readers; GRANT readers TO `+identifier(names.Role)+`;
+CREATE POLICY readers ON secured.open FOR SELECT TO readers USING (true)`)
+	check("a policy of an inherited role", Pass, everyRow)
+	if n := rows(open); n != 100 {
+		t.Errorf("the role reads %d rows through an inherited role's policy, want 100", n)
+	}
+	// From PostgreSQL 16 on a membership says whether it inherits, before
+	// only the role does.
+	notInherited := map[bool]string{true: "GRANT readers TO " + identifier(names.Role) + " WITH INHERIT FALSE", false: "ALTER ROLE " + identifier(names.Role) + " NOINHERIT"}
+	admin(t, port, certs, notInherited[serverVersion(t, port, certs) >= 160000])
+	if n := rows(open); n != 0 {
+		t.Errorf("the role reads %d rows through the policy of a role it does not inherit, want none", n)
+	}
+	check("a policy of a role not inherited", Fail, "Row-level security hides rows of secured.open from "+names.Role+
+		", so copying it would miss those rows. Run "+policyOf("open")+" as the owner of the table.")
+
+	cleanup, err := CleanupSQL(Generic, names, target.Tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin(t, port, certs, cleanup.SQL)
+	conn, err := adminConnect(t.Context(), port, certs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var left int
+	if err := conn.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM pg_roles WHERE rolname = $1) + (SELECT count(*) FROM pg_policies WHERE policyname = $1)`, names.Role).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the cleanup leaves %d roles and policies, %v", left, err)
+	}
+}
+
+func serverVersion(t *testing.T, port int, certs pki) (version int) {
+	t.Helper()
+	conn, err := adminConnect(t.Context(), port, certs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	if err := conn.QueryRow(t.Context(), "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	return version
 }
 
 // createSlot creates a logical replication slot over a replication

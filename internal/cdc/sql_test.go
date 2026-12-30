@@ -1,6 +1,7 @@
 package cdc
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,7 +88,7 @@ func TestQuoting(t *testing.T) {
 var chosen = []Table{{"public", "orders"}, {"Sales", "Order Lines"}, {"public", "customers"}}
 
 func TestTablesSQL(t *testing.T) {
-	script, err := TablesSQL(testNames(t), chosen)
+	script, err := TablesSQL(testNames(t), chosen, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +108,40 @@ CREATE PUBLICATION "changeport_app_x1y2z3" FOR TABLE
 	if script.SQL != want {
 		t.Errorf("TablesSQL() =\n%s\nwant\n%s", script.SQL, want)
 	}
-	if _, err := TablesSQL(testNames(t), nil); err == nil {
+	if _, err := TablesSQL(testNames(t), nil, nil); err == nil {
 		t.Error("TablesSQL accepted no tables")
+	}
+}
+
+func TestSQLForTablesWithRowSecurity(t *testing.T) {
+	names := testNames(t)
+	policies := `CREATE POLICY "changeport_app_x1y2z3" ON "Sales"."Order Lines" FOR SELECT TO "changeport_app_x1y2z3" USING (true);
+CREATE POLICY "changeport_app_x1y2z3" ON "public"."customers" FOR SELECT TO "changeport_app_x1y2z3" USING (true);
+`
+	step := "Sales.Order Lines, public.customers have row-level security: the policies let changeport_app_x1y2z3, and no other role, read every row."
+	// A table that is not chosen gets no policy.
+	secured := []Table{{"public", "customers"}, {"public", "other"}, {"Sales", "Order Lines"}}
+	for name, sql := range map[string]func(Names, []Table, []Table) (Script, error){"TablesSQL": TablesSQL, "AddTablesSQL": AddTablesSQL} {
+		plain, err := sql(names, chosen, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script, err := sql(names, chosen, secured)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := plain.SQL + policies; script.SQL != want {
+			t.Errorf("%s() =\n%s\nwant\n%s", name, script.SQL, want)
+		}
+		if want := append(slices.Clone(plain.Steps), step); !slices.Equal(script.Steps, want) {
+			t.Errorf("%s()'s steps = %q, want %q", name, script.Steps, want)
+		}
 	}
 }
 
 func TestAddAndRemoveTablesSQL(t *testing.T) {
 	names := testNames(t)
-	add, err := AddTablesSQL(names, []Table{{"billing", "invoices"}})
+	add, err := AddTablesSQL(names, []Table{{"billing", "invoices"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +198,16 @@ REVOKE SELECT ON TABLE
   "public"."orders"
 FROM "changeport_app_x1y2z3";
 REVOKE USAGE ON SCHEMA "public" FROM "changeport_app_x1y2z3";
+DO $$
+DECLARE drop_policy text;
+BEGIN
+  FOR drop_policy IN
+    SELECT format('DROP POLICY %I ON %I.%I', policyname, schemaname, tablename)
+    FROM pg_policies WHERE policyname = 'changeport_app_x1y2z3'
+  LOOP
+    EXECUTE drop_policy;
+  END LOOP;
+END $$;
 DROP ROLE IF EXISTS "changeport_app_x1y2z3";
 `
 	if script.SQL != want {

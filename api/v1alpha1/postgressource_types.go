@@ -54,8 +54,11 @@ const (
 const (
 	SnapshotPending = "Pending"
 	SnapshotRunning = "Running"
-	SnapshotDone    = "Done"
-	SnapshotFailed  = "Failed"
+	// SnapshotVerifying is that of a table whose rows are copied, and whose
+	// source's role has yet to be seen to read every one of them.
+	SnapshotVerifying = "Verifying"
+	SnapshotDone      = "Done"
+	SnapshotFailed    = "Failed"
 )
 
 // PostgresPasswordKey is the key of the password in a PostgresSource's
@@ -286,9 +289,9 @@ type TableStatus struct {
 	// Topic is the table's topic.
 	Topic string `json:"topic"`
 
-	// Snapshot is Pending, Running, Done or Failed: how far copying the
+	// Snapshot is Pending, Running, Verifying, Done or Failed: how far copying the
 	// table's existing rows is.
-	// +kubebuilder:validation:Enum=Pending;Running;Done;Failed
+	// +kubebuilder:validation:Enum=Pending;Running;Verifying;Done;Failed
 	Snapshot string `json:"snapshot"`
 
 	// Copied says a snapshot has copied the table's existing rows in full
@@ -373,6 +376,11 @@ type CatalogTable struct {
 	// Reason says why the table is not keyed.
 	// +optional
 	Reason string `json:"reason,omitempty"`
+
+	// RowSecurity reports whether row-level security hides rows from the
+	// source's role until a policy shows it every row.
+	// +optional
+	RowSecurity bool `json:"rowSecurity,omitempty"`
 }
 
 // TableCatalog is the tables of a source's database, which the source

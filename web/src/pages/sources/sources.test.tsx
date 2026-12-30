@@ -17,6 +17,7 @@ const table = (name: string, extra: Partial<SourceTable> = {}): SourceTable => (
   estimatedRows: 1200,
   readable: true,
   keyed: true,
+  rowSecurity: false,
   topic: `shop.public.${name}`,
   ...extra,
 });
@@ -215,6 +216,24 @@ describe("SnapshotState", () => {
     );
     expect(screen.getByText("Starting the copy")).toBeDefined();
     expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  test("shows that a copy is made, and why it does not count yet", () => {
+    const message = "The rows are copied, but Changeport could not check yet: no answer.";
+    render(
+      <SnapshotState
+        table={{
+          schema: "public",
+          name: "orders",
+          topic: "shop.public.orders",
+          snapshot: "Verifying",
+          rowsCopied: 1200,
+          message,
+        }}
+      />,
+    );
+    expect(screen.getByText("Checking the copy")).toBeDefined();
+    expect(screen.getByText(message)).toBeDefined();
   });
 
   test("shows why a copy waits", () => {

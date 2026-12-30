@@ -2678,6 +2678,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TableRef"
+        rowSecurity:
+          type: array
+          description: Those of the tables whose row-level security hides rows from the role, which get a policy that shows it every row
+          items:
+            $ref: "#/components/schemas/TableRef"
     SourceSQLRequest:
       type: object
       required: [step]
@@ -2688,6 +2693,11 @@ components:
         tables:
           type: array
           description: The tables to add or remove
+          items:
+            $ref: "#/components/schemas/TableRef"
+        rowSecurity:
+          type: array
+          description: Those of the added tables whose row-level security hides rows from the role, which get a policy that shows it every row
           items:
             $ref: "#/components/schemas/TableRef"
     SourceSQL:
@@ -2775,7 +2785,7 @@ components:
             $ref: "#/components/schemas/CheckResult"
     SourceTable:
       type: object
-      required: [schema, name, partitioned, estimatedRows, readable, keyed, topic]
+      required: [schema, name, partitioned, estimatedRows, readable, keyed, rowSecurity, topic]
       properties:
         schema:
           type: string
@@ -2795,6 +2805,9 @@ components:
         reason:
           type: string
           description: Why the table cannot be synced
+        rowSecurity:
+          type: boolean
+          description: Whether row-level security hides rows from the source's role until a policy shows it every row
         topic:
           type: string
           description: The table's topic, if it is synced
@@ -2912,7 +2925,7 @@ components:
           type: string
         snapshot:
           type: string
-          enum: [Pending, Running, Done, Failed]
+          enum: [Pending, Running, Verifying, Done, Failed]
         rowsCopied:
           type: integer
           format: int64
@@ -4181,7 +4194,7 @@ components:
           description: The source's phase; Stopped is paused by the customer
         snapshot:
           type: string
-          enum: [Pending, Running, Done, Failed]
+          enum: [Pending, Running, Verifying, Done, Failed]
           description: How far copying the table's existing rows is
         sourceBehindSeconds:
           type: number
