@@ -1010,9 +1010,8 @@ check_alerts() {
 }
 
 # Fails unless the Snowflake test account's resource monitor caps its
-# credits as its trial, or the end of it, allows (cmd/snowflakesql -step
-# quota), before tests that use them, with the account's variables in the
-# environment (README.md, Snowflake).
+# credits (cmd/snowflakesql -step quota), before tests that use them, with
+# the account's variables in the environment (README.md, Snowflake).
 check_snowflake_quota() {
   local output
   if ! output=$(go -C "$ROOT" run ./cmd/snowflakesql -step quota 2>&1); then

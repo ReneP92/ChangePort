@@ -15,8 +15,8 @@
 // its input in turn, a statement ending with a semicolon at the end of a
 // line, and prints the last one's rows, a line each, their columns
 // separated by tabs. The quota step, which the tests that use the account
-// run first, fails unless its resource monitor caps its credits as its
-// trial, or the end of it, allows (quota.go).
+// run first, fails unless its resource monitor caps its credits
+// (quota.go).
 package main
 
 import (

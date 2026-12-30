@@ -3,30 +3,20 @@
 -- suspends after a minute, and a role and key-pair user for the tests.
 -- Run it in a Snowsight worksheet as ACCOUNTADMIN, with the test user's
 -- public key in place of the placeholder below; running it again changes
--- nothing but the key, which is how the key is rotated, and the cap once
--- the account's trial ends.
+-- nothing but the key, which is how the key is rotated.
 
 USE ROLE ACCOUNTADMIN;
 
--- The account stops at 50 credits a month, and at 130 during its 30-day
--- trial, until 27 December 2026 in UTC, when its free usage pays for them: a
--- warning email to the account admins at 75%, its warehouses suspended once
--- running queries finish at 100%, and at once at 110%. The tests check the
--- quota before they use the account (cmd/snowflakesql -step quota), so run
--- this again once the trial ends.
+-- The account stops at 50 credits a month: a warning email to the account
+-- admins at 75%, its warehouses suspended once running queries finish at
+-- 100%, and at once at 110%. The tests check the quota before they use the
+-- account (cmd/snowflakesql -step quota).
 CREATE RESOURCE MONITOR IF NOT EXISTS CHANGEPORT_MONTHLY
   WITH CREDIT_QUOTA = 50 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY;
 ALTER RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 50
   TRIGGERS ON 75 PERCENT DO NOTIFY
            ON 100 PERCENT DO SUSPEND
            ON 110 PERCENT DO SUSPEND_IMMEDIATE;
-EXECUTE IMMEDIATE $$
-BEGIN
-  IF (SYSDATE() < '2026-12-27') THEN
-    ALTER RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 130;
-  END IF;
-END;
-$$;
 ALTER ACCOUNT SET RESOURCE_MONITOR = CHANGEPORT_MONTHLY;
 
 CREATE WAREHOUSE IF NOT EXISTS CHANGEPORT_TEST_WH

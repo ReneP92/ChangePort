@@ -8,21 +8,14 @@ import (
 	"io"
 	"slices"
 	"strconv"
-	"time"
 )
 
 // The test account's resource monitor caps the credits it uses a month
-// (hack/snowflake-test-account.sql): more during its trial, whose free
-// usage balance pays for them, than after it, when they are paid for.
+// (hack/snowflake-test-account.sql).
 const (
-	testMonitor = "CHANGEPORT_MONTHLY"
-	trialQuota  = 130
-	paidQuota   = 50
+	testMonitor  = "CHANGEPORT_MONTHLY"
+	monthlyQuota = 50
 )
-
-// trialEnds is when the test account's 30-day trial, begun on 27 November
-// 2026, ends (README.md, Snowflake).
-var trialEnds = time.Date(2026, time.December, 27, 0, 0, 0, 0, time.UTC)
 
 // monitor is a resource monitor as SHOW RESOURCE MONITORS lists it; its
 // quota is -1 without one.
@@ -32,7 +25,7 @@ type monitor struct {
 }
 
 // checkQuotaStep fails unless the test account's resource monitor caps its
-// credits as its trial, or the end of it, allows, and says what it allows.
+// credits at monthlyQuota or less, and says what it allows.
 func checkQuotaStep(ctx context.Context, out io.Writer) error {
 	db, err := openTestAccount()
 	if err != nil {
@@ -43,12 +36,11 @@ func checkQuotaStep(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	if err := checkQuota(m, now); err != nil {
+	if err := checkQuota(m); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "The Snowflake test account's resource monitor %s allows %g credits a month, of the %d %s\n",
-		testMonitor, m.quota, allowedQuota(now), period(now))
+	_, err = fmt.Fprintf(out, "The Snowflake test account's resource monitor %s allows %g credits a month, at most %d\n",
+		testMonitor, m.quota, monthlyQuota)
 	return err
 }
 
@@ -109,9 +101,9 @@ func monitorIn(columns []string, shown [][]string) (*monitor, error) {
 	return m, nil
 }
 
-// checkQuota fails unless m caps the account's credits at no more than it
-// may use a month at now.
-func checkQuota(m *monitor, now time.Time) error {
+// checkQuota fails unless m caps the account's credits at monthlyQuota or
+// less.
+func checkQuota(m *monitor) error {
 	const rerun = "run hack/snowflake-test-account.sql again in Snowsight as ACCOUNTADMIN (README.md, Snowflake)"
 	switch {
 	case m == nil:
@@ -123,27 +115,10 @@ func checkQuota(m *monitor, now time.Time) error {
 		return fmt.Errorf("the resource monitor %s does not cap the Snowflake test account, only %s: %s", testMonitor, m.level, rerun)
 	case m.quota < 0:
 		return fmt.Errorf("the resource monitor %s has no credit quota, so the Snowflake test account's credits are not capped: %s", testMonitor, rerun)
-	}
-	if allowed := allowedQuota(now); m.quota > float64(allowed) {
-		return fmt.Errorf("the resource monitor %s allows %g credits a month, more than the %d of the Snowflake test account %s: "+
+	case m.quota > monthlyQuota:
+		return fmt.Errorf("the resource monitor %s allows %g credits a month, more than the Snowflake test account's %d: "+
 			"run ALTER RESOURCE MONITOR %s SET CREDIT_QUOTA = %d; in Snowsight as ACCOUNTADMIN, or %s",
-			testMonitor, m.quota, allowed, period(now), testMonitor, allowed, rerun)
+			testMonitor, m.quota, monthlyQuota, testMonitor, monthlyQuota, rerun)
 	}
 	return nil
-}
-
-// allowedQuota is the most credits a month the test account may use at now.
-func allowedQuota(now time.Time) int {
-	if now.Before(trialEnds) {
-		return trialQuota
-	}
-	return paidQuota
-}
-
-// period says when the quota for now applies.
-func period(now time.Time) string {
-	if now.Before(trialEnds) {
-		return "during its trial, until " + trialEnds.Format("2 January 2006")
-	}
-	return "since its trial ended on " + trialEnds.Format("2 January 2006")
 }

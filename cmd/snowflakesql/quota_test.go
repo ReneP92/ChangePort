@@ -5,29 +5,23 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestQuotaDuringAndAfterTheTrial(t *testing.T) {
-	during, after := trialEnds.Add(-time.Hour), trialEnds
+func TestQuotaCapsTheAccount(t *testing.T) {
 	for name, c := range map[string]struct {
 		monitor *monitor
-		now     time.Time
 		want    string
 	}{
-		"the trial's quota during the trial": {monitor: &monitor{quota: trialQuota, level: "ACCOUNT"}, now: during},
-		"the paid quota during the trial":    {monitor: &monitor{quota: paidQuota, level: "ACCOUNT"}, now: during},
-		"the paid quota after the trial":     {monitor: &monitor{quota: paidQuota, level: "ACCOUNT"}, now: after},
-		"less than the paid quota after it":  {monitor: &monitor{quota: 5, level: "ACCOUNT"}, now: after},
-		"the trial's quota after the trial":  {monitor: &monitor{quota: trialQuota, level: "ACCOUNT"}, now: after, want: "SET CREDIT_QUOTA = 50"},
-		"more than the trial's quota":        {monitor: &monitor{quota: trialQuota + 1, level: "ACCOUNT"}, now: during, want: "SET CREDIT_QUOTA = 130"},
-		"a monitor of warehouses only":       {monitor: &monitor{quota: paidQuota, level: "WAREHOUSE"}, now: after, want: "does not cap the Snowflake test account"},
-		"a monitor assigned to nothing":      {monitor: &monitor{quota: paidQuota}, now: after, want: "is not assigned to the Snowflake test account"},
-		"no monitor the test role can see":   {now: during, want: "cannot see the resource monitor"},
-		"a monitor without a quota":          {monitor: &monitor{quota: -1, level: "ACCOUNT"}, now: during, want: "has no credit quota"},
+		"the monthly quota":                {monitor: &monitor{quota: monthlyQuota, level: "ACCOUNT"}},
+		"less than the monthly quota":      {monitor: &monitor{quota: 5, level: "ACCOUNT"}},
+		"more than the monthly quota":      {monitor: &monitor{quota: monthlyQuota + 1, level: "ACCOUNT"}, want: "SET CREDIT_QUOTA = 50"},
+		"a monitor of warehouses only":     {monitor: &monitor{quota: monthlyQuota, level: "WAREHOUSE"}, want: "does not cap the Snowflake test account"},
+		"a monitor assigned to nothing":    {monitor: &monitor{quota: monthlyQuota}, want: "is not assigned to the Snowflake test account"},
+		"no monitor the test role can see": {want: "cannot see the resource monitor"},
+		"a monitor without a quota":        {monitor: &monitor{quota: -1, level: "ACCOUNT"}, want: "has no credit quota"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := checkQuota(c.monitor, c.now)
+			err := checkQuota(c.monitor)
 			switch {
 			case c.want == "" && err != nil:
 				t.Errorf("checkQuota: %v", err)
@@ -60,17 +54,15 @@ func TestMonitorFromItsShownRow(t *testing.T) {
 	}
 }
 
-// The setup script sets the quotas and the trial's end that the check
-// holds the account to.
-func TestTheAccountScriptSetsTheCheckedQuotas(t *testing.T) {
+// The setup script sets the quota that the check holds the account to.
+func TestTheAccountScriptSetsTheCheckedQuota(t *testing.T) {
 	script, err := os.ReadFile("../../hack/snowflake-test-account.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		fmt.Sprintf("CREDIT_QUOTA = %d ", paidQuota),
-		fmt.Sprintf("CREDIT_QUOTA = %d;", trialQuota),
-		"SYSDATE() < '" + trialEnds.Format(time.DateOnly) + "'",
+		fmt.Sprintf("WITH CREDIT_QUOTA = %d ", monthlyQuota),
+		fmt.Sprintf("SET CREDIT_QUOTA = %d\n", monthlyQuota),
 		"GRANT MONITOR ON RESOURCE MONITOR " + testMonitor + " TO ROLE CHANGEPORT_TEST;",
 	} {
 		if !strings.Contains(string(script), want) {
