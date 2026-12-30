@@ -127,7 +127,6 @@ func TestAScanAskedForTwiceStaysSignalledAWhile(t *testing.T) {
 	if tables[0].SignalledAt == nil || !tables[0].SignalledAt.Time.Equal(testNow) || tables[0].AskedAgain {
 		t.Fatalf("after the first scan, %+v", tables[0])
 	}
-	tables[0].Snapshot = v1alpha1.SnapshotDone
 	settle(tables, testNow.Add(4*time.Minute))
 	if tables[0].SignalledAt == nil {
 		t.Error("settled before a late signal would have started a scan")

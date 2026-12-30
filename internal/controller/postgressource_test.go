@@ -34,6 +34,8 @@ type fakeSlots struct {
 	err     error
 	dropErr error
 	report  cdc.Report
+	// reports are the reports of single tables, instead of report.
+	reports map[string]cdc.Report
 	tables  []cdc.TableInfo
 	listErr error
 	calls   []string
@@ -54,6 +56,9 @@ func (f *fakeSlots) Check(_ context.Context, target cdc.Target) cdc.Report {
 		tables[i] = t.String()
 	}
 	f.calls = append(f.calls, "check "+strings.Join(tables, ","))
+	if report, ok := f.reports[strings.Join(tables, ",")]; ok {
+		return report
+	}
 	return f.report
 }
 
@@ -1091,6 +1096,64 @@ func TestSourceVerifiesACopyOnceTheDatabaseAnswers(t *testing.T) {
 				t.Errorf("once it answers, phase %s, orders = %+v, signals %v; want it done with the one copy", status.Phase, orders, snapshots.signals)
 			}
 		})
+	}
+}
+
+// Hidden rows have the table copied again at once when they show, though it
+// was asked for just before.
+func TestSourceAsksAgainAtOnceForATableWhoseRowsShowAgain(t *testing.T) {
+	source := handedOver()
+	source.Spec.Tables = source.Spec.Tables[:1]
+	database := &fakeSlots{report: passing}
+	r, _ := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
+	snapshots := &fakeSnapshots{}
+	r.Snapshots = snapshots
+	reconcileSource(t, r)
+	snapshots.notifications = []Notification{scanned("public.orders")}
+	database.report = hiddenRows
+	reconcileSource(t, r)
+	database.report = passing
+	reconcileSource(t, r)
+	if len(snapshots.signals) != 2 {
+		t.Errorf("signals = %v, want the table asked for again", snapshots.signals)
+	}
+}
+
+// A table that cannot be verified holds up no other.
+func TestATableNotVerifiedLeavesTheOthersCopied(t *testing.T) {
+	source := handedOver()
+	source.Status.Tables = doneTables(source)
+	source.Status.Tables[0].Snapshot, source.Status.Tables[1].Snapshot = v1alpha1.SnapshotVerifying, v1alpha1.SnapshotPending
+	database := &fakeSlots{report: passing, reports: map[string]cdc.Report{"public.orders": timedOut}}
+	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
+	snapshots := &fakeSnapshots{}
+	r.Snapshots = snapshots
+	reconcileSource(t, r)
+	snapshots.notifications = []Notification{scanned("Sales.Order Lines")}
+	reconcileSource(t, r)
+	status := getSource(t, c).Status
+	if status.Tables[0].Snapshot != v1alpha1.SnapshotVerifying || status.Tables[1].Snapshot != v1alpha1.SnapshotDone || len(snapshots.signals) != 1 {
+		t.Errorf("tables = %+v, signals %v; want the second copied and done", status.Tables, snapshots.signals)
+	}
+	ready := sourceReady(t, getSource(t, c))
+	if want := "public.orders waits: " + unverified + firstFailure(timedOut); !strings.HasSuffix(ready.Message, want) {
+		t.Errorf("Ready says %q, want it to end with %q", ready.Message, want)
+	}
+}
+
+// Without the password, the copy waits to be verified, and is not made again.
+func TestACopyIsNotMadeAgainForWantOfThePassword(t *testing.T) {
+	r, c, database, snapshots := copiedOrders(t, nil)
+	secret := sourcesSecret()
+	if err := c.Delete(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
+	source := getSource(t, c)
+	status := source.Status.DeepCopy()
+	status.Tables[0].Snapshot = v1alpha1.SnapshotVerifying
+	r.verifyCopies(t.Context(), source, cdc.Names{}, status)
+	if orders := status.Tables[0]; orders.Snapshot != v1alpha1.SnapshotVerifying || !strings.HasPrefix(orders.Message, unverified) || len(database.calls) != 0 || len(snapshots.signals) != 0 {
+		t.Errorf("orders = %+v, calls %v; want it still to be verified", orders, database.calls)
 	}
 }
 

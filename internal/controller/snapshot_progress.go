@@ -186,7 +186,7 @@ func finished(t *v1alpha1.TableStatus, now time.Time) {
 func settle(tables []v1alpha1.TableStatus, now time.Time) {
 	for i := range tables {
 		t := &tables[i]
-		finished := t.Snapshot == v1alpha1.SnapshotDone || t.Snapshot == v1alpha1.SnapshotFailed
+		finished := t.Snapshot == v1alpha1.SnapshotVerifying || t.Snapshot == v1alpha1.SnapshotDone || t.Snapshot == v1alpha1.SnapshotFailed
 		if finished && t.SignalledAt != nil && now.Sub(t.SignalledAt.Time) >= unansweredAfter {
 			t.SignalledAt = nil
 		}
