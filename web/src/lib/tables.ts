@@ -21,6 +21,12 @@ export function unpickable(table: SourceTable): string | null {
   return table.topicProblem ?? null;
 }
 
+/** The chosen tables whose row-level security hides rows from the source's role. */
+export function chosenWithRowSecurity(tables: SourceTable[], chosen: TableRef[]): TableRef[] {
+  const secured = new Set(tables.filter((table) => table.rowSecurity).map(tableKey));
+  return chosen.filter((table) => secured.has(tableKey(table)));
+}
+
 /**
  * Why a table cannot be chosen beside the chosen ones, by name such as
  * public.orders, or null: it cannot be delivered, or another table that

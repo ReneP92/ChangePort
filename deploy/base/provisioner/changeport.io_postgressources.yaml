@@ -271,6 +271,11 @@ spec:
                         reason:
                           description: Reason says why the table is not keyed.
                           type: string
+                        rowSecurity:
+                          description: |-
+                            RowSecurity reports whether row-level security hides rows from the
+                            source's role until a policy shows it every row.
+                          type: boolean
                         schema:
                           description: Schema is the table's schema.
                           type: string
@@ -629,11 +634,12 @@ spec:
                       type: string
                     snapshot:
                       description: |-
-                        Snapshot is Pending, Running, Done or Failed: how far copying the
+                        Snapshot is Pending, Running, Verifying, Done or Failed: how far copying the
                         table's existing rows is.
                       enum:
                       - Pending
                       - Running
+                      - Verifying
                       - Done
                       - Failed
                       type: string

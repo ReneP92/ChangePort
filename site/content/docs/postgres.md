@@ -44,6 +44,12 @@ steps:
 5. **Verify:** every check, each with what it found or what to do.
 6. **Start.**
 
+If a table has row-level security, the SQL in step 4 also adds a policy
+that lets Changeport's role read every row. It changes nothing for your
+other roles. Without it, the rows your policies hide would be missing from
+the table's copy, so Changeport doesn't copy such a table until its role
+sees every row.
+
 Changeport never runs SQL that changes your database: you run every
 statement, and can read it first. It copies tables with read-only queries,
 without locks, and without holding a transaction open long enough to hold

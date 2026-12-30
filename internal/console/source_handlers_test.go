@@ -526,6 +526,11 @@ func TestSetupSQLChoosesTheIDAndPasswordOnce(t *testing.T) {
 	if status != 200 || tables.Id != first.Id || tables.Password != nil || !strings.Contains(tables.Sql, "CREATE PUBLICATION") {
 		t.Errorf("the tables step = %d %+v", status, tables)
 	}
+	_, body = send(t, f.handler, http.MethodPost, "/api/customer/sources/setup-sql", admin,
+		`{"step":"tables","name":"shop","provider":"generic","id":"`+first.Id+`","tables":[{"schema":"public","name":"orders"}],"rowSecurity":[{"schema":"public","name":"orders"}]}`)
+	if secured := decode[api.SourceSQL](t, body); !strings.Contains(secured.Sql, `CREATE POLICY "`+first.Role+`" ON "public"."orders"`) || len(secured.Steps) != 2 {
+		t.Errorf("the tables step of a table with row-level security = %+v, want a policy and the step that explains it", secured)
+	}
 
 	f.sources.addApp("public.orders")
 	for _, tt := range []struct{ name, body, field string }{
@@ -575,7 +580,7 @@ func TestTablePickerShowsEachTablesTopic(t *testing.T) {
 	f := newFixture(t)
 	f.clusters.topics["acme"] = []topics.Topic{{Name: "shop.public.invoices", Partitions: 1, ReplicationFactor: 1}}
 	f.databases.tables = []cdc.TableInfo{
-		{Table: cdc.Table{Schema: "public", Name: "orders"}, EstimatedRows: 1200, Readable: true, Keyed: true},
+		{Table: cdc.Table{Schema: "public", Name: "orders"}, EstimatedRows: 1200, Readable: true, Keyed: true, RowSecurity: true},
 		{Table: cdc.Table{Schema: "public", Name: "events"}, EstimatedRows: -1, Readable: true, Reason: "Its primary key has a timestamp column."},
 		{Table: cdc.Table{Schema: "public", Name: "invoices"}, Readable: false, Keyed: true},
 	}
@@ -586,10 +591,10 @@ func TestTablePickerShowsEachTablesTopic(t *testing.T) {
 		t.Fatalf("the tables = %d %s", status, body)
 	}
 	list := decode[api.SourceTableList](t, body).Tables
-	if len(list) != 3 || list[0].Topic != "shop.public.orders" || list[0].TopicProblem != nil || !list[0].Keyed || list[0].EstimatedRows != 1200 {
+	if len(list) != 3 || list[0].Topic != "shop.public.orders" || list[0].TopicProblem != nil || !list[0].Keyed || !list[0].RowSecurity || list[0].EstimatedRows != 1200 {
 		t.Errorf("orders = %+v", list[0])
 	}
-	if list[1].Keyed || list[1].Reason == nil || !strings.Contains(*list[1].Reason, "timestamp") {
+	if list[1].Keyed || list[1].RowSecurity || list[1].Reason == nil || !strings.Contains(*list[1].Reason, "timestamp") {
 		t.Errorf("events = %+v, want it unkeyed with the reason", list[1])
 	}
 	if list[2].Readable || list[2].TopicProblem == nil || !strings.Contains(*list[2].TopicProblem, "exists already") {
@@ -867,6 +872,11 @@ func TestSourceSQLSteps(t *testing.T) {
 			t.Errorf("the %s step = %d %s, want SQL with %q", tt.step, status, body, tt.want)
 		}
 	}
+	_, body := send(t, f.handler, http.MethodPost, "/api/customer/sources/app/sql", admin,
+		`{"step":"add","tables":[{"schema":"public","name":"notes"}],"rowSecurity":[{"schema":"public","name":"notes"}]}`)
+	if add := decode[api.SourceSQL](t, body); !strings.Contains(add.Sql, `ON "public"."notes" FOR SELECT TO "`+add.Role+`" USING (true);`) {
+		t.Errorf("the SQL that adds a table with row-level security = %q, want its policy", add.Sql)
+	}
 	if status, body := send(t, f.handler, http.MethodPost, "/api/customer/sources/app/sql", admin, `{"step":"add"}`); status != 400 {
 		t.Errorf("the add step without tables = %d %s, want 400", status, body)
 	}
@@ -1003,7 +1013,7 @@ func TestAddingTablesListsThemThroughTheController(t *testing.T) {
 		t.Errorf("an answer to an older request is ready: %s", body)
 	}
 	source.Status.Catalog = &v1alpha1.TableCatalog{RequestedAt: requested, ListedAt: metav1.Now(), Truncated: true, Tables: []v1alpha1.CatalogTable{
-		{Schema: "public", Name: "orders", EstimatedRows: 10, Readable: true, Keyed: true},
+		{Schema: "public", Name: "orders", EstimatedRows: 10, Readable: true, Keyed: true, RowSecurity: true},
 		{Schema: "public", Name: "invoices", EstimatedRows: 5, Keyed: true},
 		{Schema: "public", Name: "events", EstimatedRows: -1, Reason: "Its primary key has a timestamp column."},
 	}}
@@ -1012,8 +1022,8 @@ func TestAddingTablesListsThemThroughTheController(t *testing.T) {
 	if !catalog.Ready || !catalog.Truncated || catalog.ListedAt == nil || len(catalog.Tables) != 3 {
 		t.Fatalf("catalog %s", body)
 	}
-	if orders := catalog.Tables[0]; orders.Topic != "app.public.orders" || orders.TopicProblem != nil {
-		t.Errorf("orders %+v, want its own topic without a problem", orders)
+	if orders := catalog.Tables[0]; orders.Topic != "app.public.orders" || orders.TopicProblem != nil || !orders.RowSecurity {
+		t.Errorf("orders %+v, want its own topic without a problem, and its row-level security", orders)
 	}
 	if invoices := catalog.Tables[1]; invoices.TopicProblem == nil || !strings.Contains(*invoices.TopicProblem, "exists already") {
 		t.Errorf("invoices %+v, want its topic's collision", invoices)

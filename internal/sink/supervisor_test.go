@@ -153,6 +153,16 @@ func TestTheSupervisorRunsALandingDestinationsEngine(t *testing.T) {
 		t.Errorf("tables %+v", d.Tables)
 	}
 
+	// Copied but not verified, its rows may yet be copied again.
+	source.Status.Tables[0].Snapshot = v1alpha1.SnapshotVerifying
+	if err := c.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if d := e.latest(t); len(d.Tables) != 1 || !d.Tables[0].Snapshotting {
+		t.Errorf("before the snapshot is verified, tables %+v", d.Tables)
+	}
+
 	// The snapshot done, the running engine has it, without a restart.
 	source.Status.Tables[0].Snapshot = v1alpha1.SnapshotDone
 	if err := c.Status().Update(t.Context(), source); err != nil {

@@ -759,10 +759,11 @@ func (e SourceSQLRequestStep) Valid() bool {
 
 // Defines values for SourceTableStatusSnapshot.
 const (
-	SourceTableStatusSnapshotDone    SourceTableStatusSnapshot = "Done"
-	SourceTableStatusSnapshotFailed  SourceTableStatusSnapshot = "Failed"
-	SourceTableStatusSnapshotPending SourceTableStatusSnapshot = "Pending"
-	SourceTableStatusSnapshotRunning SourceTableStatusSnapshot = "Running"
+	SourceTableStatusSnapshotDone      SourceTableStatusSnapshot = "Done"
+	SourceTableStatusSnapshotFailed    SourceTableStatusSnapshot = "Failed"
+	SourceTableStatusSnapshotPending   SourceTableStatusSnapshot = "Pending"
+	SourceTableStatusSnapshotRunning   SourceTableStatusSnapshot = "Running"
+	SourceTableStatusSnapshotVerifying SourceTableStatusSnapshot = "Verifying"
 )
 
 // Valid indicates whether the value is a known member of the SourceTableStatusSnapshot enum.
@@ -775,6 +776,8 @@ func (e SourceTableStatusSnapshot) Valid() bool {
 	case SourceTableStatusSnapshotPending:
 		return true
 	case SourceTableStatusSnapshotRunning:
+		return true
+	case SourceTableStatusSnapshotVerifying:
 		return true
 	default:
 		return false
@@ -975,10 +978,11 @@ func (e TimelineEventKind) Valid() bool {
 
 // Defines values for TopologyPipelineSnapshot.
 const (
-	TopologyPipelineSnapshotDone    TopologyPipelineSnapshot = "Done"
-	TopologyPipelineSnapshotFailed  TopologyPipelineSnapshot = "Failed"
-	TopologyPipelineSnapshotPending TopologyPipelineSnapshot = "Pending"
-	TopologyPipelineSnapshotRunning TopologyPipelineSnapshot = "Running"
+	TopologyPipelineSnapshotDone      TopologyPipelineSnapshot = "Done"
+	TopologyPipelineSnapshotFailed    TopologyPipelineSnapshot = "Failed"
+	TopologyPipelineSnapshotPending   TopologyPipelineSnapshot = "Pending"
+	TopologyPipelineSnapshotRunning   TopologyPipelineSnapshot = "Running"
+	TopologyPipelineSnapshotVerifying TopologyPipelineSnapshot = "Verifying"
 )
 
 // Valid indicates whether the value is a known member of the TopologyPipelineSnapshot enum.
@@ -991,6 +995,8 @@ func (e TopologyPipelineSnapshot) Valid() bool {
 	case TopologyPipelineSnapshotPending:
 		return true
 	case TopologyPipelineSnapshotRunning:
+		return true
+	case TopologyPipelineSnapshotVerifying:
 		return true
 	default:
 		return false
@@ -2295,9 +2301,12 @@ type SetupSQLRequest struct {
 	Name string  `json:"name"`
 
 	// Provider Where the database runs
-	Provider Provider            `json:"provider"`
-	Step     SetupSQLRequestStep `json:"step"`
-	Tables   *[]TableRef         `json:"tables,omitempty"`
+	Provider Provider `json:"provider"`
+
+	// RowSecurity Those of the tables whose row-level security hides rows from the role, which get a policy that shows it every row
+	RowSecurity *[]TableRef         `json:"rowSecurity,omitempty"`
+	Step        SetupSQLRequestStep `json:"step"`
+	Tables      *[]TableRef         `json:"tables,omitempty"`
 }
 
 // SetupSQLRequestStep defines model for SetupSQLRequest.Step.
@@ -2426,7 +2435,9 @@ type SourceSQL struct {
 
 // SourceSQLRequest defines model for SourceSQLRequest.
 type SourceSQLRequest struct {
-	Step SourceSQLRequestStep `json:"step"`
+	// RowSecurity Those of the added tables whose row-level security hides rows from the role, which get a policy that shows it every row
+	RowSecurity *[]TableRef          `json:"rowSecurity,omitempty"`
+	Step        SourceSQLRequestStep `json:"step"`
 
 	// Tables The tables to add or remove
 	Tables *[]TableRef `json:"tables,omitempty"`
@@ -2448,7 +2459,10 @@ type SourceTable struct {
 
 	// Reason Why the table cannot be synced
 	Reason *string `json:"reason,omitempty"`
-	Schema string  `json:"schema"`
+
+	// RowSecurity Whether row-level security hides rows from the source's role until a policy shows it every row
+	RowSecurity bool   `json:"rowSecurity"`
+	Schema      string `json:"schema"`
 
 	// Topic The table's topic, if it is synced
 	Topic string `json:"topic"`

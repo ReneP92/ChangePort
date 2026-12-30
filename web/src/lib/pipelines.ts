@@ -73,7 +73,9 @@ export function sourceHop(p: TopologyPipeline): Hop {
       ? "waiting to copy its rows"
       : p.snapshot === "Running"
         ? "copying its rows"
-        : undefined;
+        : p.snapshot === "Verifying"
+          ? "checking its copied rows"
+          : undefined;
   if (copying !== undefined) {
     return { text: p.sourceBehind && behind ? `${copying}, ${behind}` : copying, tone };
   }

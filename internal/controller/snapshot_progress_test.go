@@ -40,7 +40,7 @@ func TestApplyNotifications(t *testing.T) {
 	tables := pendingTables("customers", "orders", "notes")
 	applyNotifications(tables, snapshotOfTwoTables, testNow)
 	want := []v1alpha1.TableStatus{
-		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotDone, Copied: true, RowsCopied: 100, RowsEstimated: 100},
+		{Schema: "public", Name: "customers", Snapshot: v1alpha1.SnapshotVerifying, RowsCopied: 100, RowsEstimated: 100},
 		{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, RowsCopied: 2048, RowsEstimated: 3000},
 		{Schema: "public", Name: "notes", Snapshot: v1alpha1.SnapshotPending},
 	}
@@ -58,8 +58,8 @@ func TestApplyNotifications(t *testing.T) {
 		note("TABLE_SCAN_COMPLETED", map[string]string{"scanned_collection": "public.orders", "total_rows_scanned": "3017", "status": "SUCCEEDED"}),
 		note("COMPLETED", nil),
 	}, testNow)
-	if tables[1].Snapshot != v1alpha1.SnapshotDone || tables[1].RowsCopied != 3017 || tables[1].RowsEstimated != 3017 {
-		t.Errorf("orders = %+v, want done with its 3017 rows", tables[1])
+	if tables[1].Snapshot != v1alpha1.SnapshotVerifying || tables[1].RowsCopied != 3017 || tables[1].RowsEstimated != 3017 {
+		t.Errorf("orders = %+v, want its 3017 rows copied, to be verified", tables[1])
 	}
 
 	// A chunk read twice, as read-only snapshots do while transactions
@@ -87,7 +87,7 @@ func TestApplyNotificationsOfFailures(t *testing.T) {
 		{Type: "TABLE_SCAN_COMPLETED", AggregateType: "Initial Snapshot", Data: map[string]string{"scanned_collection": "public.c", "status": "SUCCEEDED"}},
 	}, testNow)
 	for i, want := range []struct{ state, message string }{
-		{v1alpha1.SnapshotDone, ""},
+		{v1alpha1.SnapshotVerifying, ""},
 		{v1alpha1.SnapshotFailed, "The table has no primary key, which the snapshot copies by."},
 		{v1alpha1.SnapshotFailed, "The snapshot was aborted."},
 	} {
@@ -160,12 +160,12 @@ func TestATableStaysCopiedOnceASnapshotSucceeded(t *testing.T) {
 		t.Errorf("after its first copy failed, the table is %+v, want it not copied", *table)
 	}
 	applyNotifications(status.Tables, scanned("SUCCEEDED"), time.Now())
-	if table.Snapshot != v1alpha1.SnapshotDone || !table.Copied {
-		t.Errorf("after a copy succeeded, the table is %+v, want it copied", *table)
+	if table.Snapshot != v1alpha1.SnapshotVerifying || table.Copied {
+		t.Errorf("after a copy ended, the table is %+v, want it copied only once that is verified", *table)
 	}
 
 	// Done before the status said so, as by an earlier version.
-	table.Copied = false
+	table.Snapshot = v1alpha1.SnapshotDone
 	serveResyncs(&status, map[cdc.Table][]string{orders: {"lake/1"}})
 	if table.Snapshot != v1alpha1.SnapshotPending || !table.Copied {
 		t.Errorf("as a resync copies it again, the table is %+v, want it copied still", *table)

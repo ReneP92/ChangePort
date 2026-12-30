@@ -117,7 +117,7 @@ const (
 	// Keys: each chosen table has a primary key that Changeport can key
 	// its messages and copy its rows by.
 	Keys CheckID = "keys"
-	// ReadAccess: the role may read each chosen table.
+	// ReadAccess: the role may read each chosen table, every row of it.
 	ReadAccess CheckID = "read_access"
 	// Publication: the source's publication exists and publishes inserts,
 	// updates, deletes and truncates, partitioned tables as themselves.
@@ -629,11 +629,20 @@ type TableInfo struct {
 	Keyed bool `json:"keyed"`
 	// Reason says why a table is not keyed.
 	Reason string `json:"reason,omitempty"`
+	// RowSecurity reports whether the table has row-level security without a
+	// policy that shows the role every row. The role then reads the rows it
+	// may see, if any, without an error.
+	RowSecurity bool `json:"rowSecurity,omitempty"`
+	// restrictive is a restrictive policy that hides rows from the role
+	// whatever the table's other policies show it.
+	restrictive string
 }
 
 // tablesQuery lists the tables a source can sync: ordinary and partitioned
 // tables, without the partitions, which sync through their partitioned
-// table, and without Postgres's own. With $1 and $2, only those tables.
+// table, and without Postgres's own. With $1 and $2, only those tables. A
+// policy shows every row when its expression is true, as in the one TablesSQL
+// adds; any other expression may hide rows.
 const tablesQuery = `
 SELECT n.nspname,
        c.relname,
@@ -651,9 +660,19 @@ SELECT n.nspname,
                  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
                  JOIN pg_type t ON t.oid = a.atttypid
                  JOIN pg_type base ON base.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END
-                 WHERE i.indrelid = c.oid AND i.indisprimary), '{}')
+                 WHERE i.indrelid = c.oid AND i.indisprimary), '{}'),
+       row_security_active(c.oid) AND NOT coalesce(policies.shows_all, false),
+       CASE WHEN row_security_active(c.oid) THEN coalesce(policies.restrictive, '') ELSE '' END
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN LATERAL (
+  SELECT bool_or(p.polpermissive AND pg_get_expr(p.polqual, p.polrelid) = 'true') AS shows_all,
+         min(p.polname::text) FILTER (WHERE NOT p.polpermissive AND pg_get_expr(p.polqual, p.polrelid) <> 'true') AS restrictive
+  FROM pg_policy p
+  WHERE p.polrelid = c.oid
+    AND p.polcmd IN ('r', '*')
+    AND EXISTS (SELECT 1 FROM unnest(p.polroles) AS r(oid) WHERE r.oid = 0 OR pg_has_role(r.oid, 'USAGE'))
+) policies ON true
 WHERE c.relkind IN ('r', 'p')
   AND NOT c.relispartition
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -690,7 +709,7 @@ func listTables(ctx context.Context, conn *pgx.Conn, only []Table) ([]TableInfo,
 		var identity string
 		var primaryKey bool
 		var keyTypes []string
-		if err := row.Scan(&t.Schema, &t.Name, &t.Partitioned, &t.EstimatedRows, &t.Readable, &identity, &primaryKey, &keyTypes); err != nil {
+		if err := row.Scan(&t.Schema, &t.Name, &t.Partitioned, &t.EstimatedRows, &t.Readable, &identity, &primaryKey, &keyTypes, &t.RowSecurity, &t.restrictive); err != nil {
 			return t, err
 		}
 		t.Keyed, t.Reason = keyed(identity, primaryKey, keyTypes)
@@ -740,6 +759,8 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 		byTable[info.Table] = info
 	}
 	var missing, unkeyed, unreadable []string
+	var hidden []Table
+	var restricted *TableInfo
 	partitioned := false
 	for _, table := range target.Tables {
 		info, ok := byTable[table]
@@ -752,6 +773,12 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 		}
 		if !info.Readable {
 			unreadable = append(unreadable, table.String())
+		}
+		if info.RowSecurity {
+			hidden = append(hidden, table)
+		}
+		if info.restrictive != "" && restricted == nil {
+			restricted = &info
 		}
 		partitioned = partitioned || info.Partitioned
 	}
@@ -766,10 +793,22 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 	} else {
 		report.add(Keys, Pass, "Every table has a primary key Changeport can copy it by.")
 	}
-	if len(unreadable) > 0 {
-		report.add(ReadAccess, Fail, "%s may not read %s. Run the second step's SQL.", target.Connection.User, strings.Join(unreadable, ", "))
-	} else {
-		report.add(ReadAccess, Pass, "%s may read every table.", target.Connection.User)
+	role := target.Connection.User
+	switch {
+	case len(unreadable) > 0:
+		report.add(ReadAccess, Fail, "%s may not read %s. Run the second step's SQL.", role, strings.Join(unreadable, ", "))
+	case len(hidden) > 0:
+		others, it := "", "it"
+		if len(hidden) > 1 {
+			others, it = ", and the same for "+tableNames(hidden[1:]), "them"
+		}
+		report.add(ReadAccess, Fail, "Row-level security hides rows of %s from %s, so copying %s would miss those rows. Run %s as the owner of the table%s.",
+			tableNames(hidden), role, it, readPolicy(role, hidden[0]), others)
+	case restricted != nil:
+		report.add(ReadAccess, Fail, "The restrictive policy %s hides rows of %s from %s, so copying it would miss those rows. Run ALTER ROLE %s BYPASSRLS; as a role that may, or limit the policy to other roles.",
+			restricted.restrictive, restricted.Table, role, identifier(role))
+	default:
+		report.add(ReadAccess, Pass, "%s may read every table.", role)
 	}
 
 	var pub publicationState
@@ -843,6 +882,15 @@ func reportPublished(report *Report, target Target, published []Table) {
 	default:
 		report.add(Published, Pass, "The publication %s publishes all %d tables.", target.Names.Publication, len(target.Tables))
 	}
+}
+
+// tableNames lists tables as messages name them.
+func tableNames(tables []Table) string {
+	names := make([]string, len(tables))
+	for i, table := range tables {
+		names[i] = table.String()
+	}
+	return strings.Join(names, ", ")
 }
 
 // joinAnd joins words as a sentence lists them: "a", "a and b", "a, b and c".

@@ -72,7 +72,7 @@ func resyncingDestination(attempt string) *v1alpha1.SnowflakeDestination {
 func TestADestinationsResyncCopiesTheTableAgain(t *testing.T) {
 	source := handedOver()
 	source.Status.Tables = doneTables(source)
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source), resyncingDestination("a1"))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
@@ -115,7 +115,7 @@ func TestADestinationsResyncCopiesTheTableAgain(t *testing.T) {
 // write lost, a resync could join a snapshot already copying rows.
 func TestNoSignalWithoutTheStatusSayingSo(t *testing.T) {
 	source := handedOver()
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{}
 	r.Snapshots = snapshots
@@ -137,7 +137,7 @@ func TestNoAskingAgainWhileTheNotificationsCannotBeRead(t *testing.T) {
 	asked := metav1.NewTime(testNow.Add(-time.Hour))
 	source.Status.Tables = doneTables(source)
 	source.Status.Tables[0].Snapshot, source.Status.Tables[0].AskedAt, source.Status.Tables[0].SignalledAt = v1alpha1.SnapshotRunning, &asked, &asked
-	database := &fakeSlots{report: cdc.Report{Results: []cdc.Result{{Check: cdc.Published, Status: cdc.Pass}}}}
+	database := &fakeSlots{report: passing}
 	r, c := newSourceReconciler(t, database, source, sourcesSecret(), runningConnector(source))
 	snapshots := &fakeSnapshots{notificationsErr: errors.New("the registry is down")}
 	r.Snapshots = snapshots

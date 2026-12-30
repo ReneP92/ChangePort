@@ -40,7 +40,7 @@ import { CustomerArea } from "@/pages/CustomerArea";
 import { CheckList } from "@/pages/sources/CheckList";
 import { EgressAddresses } from "@/pages/sources/EgressAddresses";
 import { SqlBlock } from "@/pages/sources/SqlBlock";
-import { tableKey, tableName } from "@/lib/tables";
+import { chosenWithRowSecurity, tableKey, tableName } from "@/lib/tables";
 import { TablePicker } from "@/pages/sources/TablePicker";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
 
@@ -228,6 +228,7 @@ function Wizard({ options }: { options: SourceOptions }) {
             provider: draft.provider,
             id: role.sql.id,
             tables: draft.tables,
+            rowSecurity: chosenWithRowSecurity(tables ?? [], draft.tables),
           });
           setGrants(sql);
           setStep(3);

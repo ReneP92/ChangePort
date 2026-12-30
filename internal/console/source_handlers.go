@@ -263,7 +263,7 @@ func (s *Server) GetSetupSQL(ctx context.Context, request api.GetSetupSQLRequest
 		if err := cdc.ValidateTables(tables); err != nil {
 			return bad(invalidSource("tables", capitalizeFirst(err.Error())+"."))
 		}
-		script, err = cdc.TablesSQL(names, tables)
+		script, err = cdc.TablesSQL(names, tables, toTables(body.RowSecurity))
 	default:
 		return bad(invalidSource("step", "Choose the role or the tables step."))
 	}
@@ -481,7 +481,7 @@ func (s *Server) pickerTables(ctx context.Context, customerID, source string, ta
 	for i, t := range tables {
 		table := api.SourceTable{
 			Schema: t.Schema, Name: t.Name, Partitioned: t.Partitioned, EstimatedRows: t.EstimatedRows,
-			Readable: t.Readable, Keyed: t.Keyed, Topic: topicOf[i].Topic,
+			Readable: t.Readable, Keyed: t.Keyed, RowSecurity: t.RowSecurity, Topic: topicOf[i].Topic,
 		}
 		if t.Reason != "" {
 			table.Reason = ptr.To(t.Reason)
@@ -566,7 +566,7 @@ func (s *Server) toAPICatalog(ctx context.Context, caller *customerContext, sour
 	for i, t := range catalog.Tables {
 		tables[i] = cdc.TableInfo{
 			Table: cdc.Table{Schema: t.Schema, Name: t.Name}, Partitioned: t.Partitioned, EstimatedRows: t.EstimatedRows,
-			Readable: t.Readable, Keyed: t.Keyed, Reason: t.Reason,
+			Readable: t.Readable, Keyed: t.Keyed, Reason: t.Reason, RowSecurity: t.RowSecurity,
 		}
 	}
 	list, err := s.pickerTables(ctx, caller.id(), source.Name, tables, specTables(source))
@@ -935,7 +935,7 @@ func (s *Server) GetSourceSQL(ctx context.Context, request api.GetSourceSQLReque
 	var password string
 	switch request.Body.Step {
 	case api.Add:
-		script, err = cdc.AddTablesSQL(names, tables)
+		script, err = cdc.AddTablesSQL(names, tables, toTables(request.Body.RowSecurity))
 	case api.Remove:
 		remaining := slices.DeleteFunc(specTables(source), func(t cdc.Table) bool { return slices.Contains(tables, t) })
 		script, err = cdc.RemoveTablesSQL(names, tables, remaining)

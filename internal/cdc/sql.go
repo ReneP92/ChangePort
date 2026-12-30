@@ -181,26 +181,30 @@ const publish = "WITH (publish = 'insert, update, delete, truncate', publish_via
 
 // TablesSQL is the second step: letting the role read the chosen tables and
 // publishing them. It is run as the tables' owner, since only an owner may
-// publish a table.
-func TablesSQL(names Names, tables []Table) (Script, error) {
+// publish a table. Those of rowSecurity among the tables get a policy that
+// shows the role every row (TableInfo.RowSecurity).
+func TablesSQL(names Names, tables, rowSecurity []Table) (Script, error) {
 	if err := ValidateTables(tables); err != nil {
 		return Script{}, err
 	}
 	var sql strings.Builder
 	writeGrants(&sql, names, tables)
 	fmt.Fprintf(&sql, "CREATE PUBLICATION %s FOR TABLE\n%s\n  %s;\n", identifier(names.Publication), tableList(tables), publish)
-	return Script{Steps: []string{"Run the SQL as the owner of the tables."}, SQL: sql.String()}, nil
+	steps := writePolicies(&sql, names, tables, rowSecurity)
+	return Script{Steps: append([]string{"Run the SQL as the owner of the tables."}, steps...), SQL: sql.String()}, nil
 }
 
-// AddTablesSQL adds tables to a running source.
-func AddTablesSQL(names Names, added []Table) (Script, error) {
+// AddTablesSQL adds tables to a running source, those of rowSecurity with a
+// policy, as TablesSQL.
+func AddTablesSQL(names Names, added, rowSecurity []Table) (Script, error) {
 	if err := ValidateTables(added); err != nil {
 		return Script{}, err
 	}
 	var sql strings.Builder
 	writeGrants(&sql, names, added)
 	fmt.Fprintf(&sql, "ALTER PUBLICATION %s ADD TABLE\n%s;\n", identifier(names.Publication), tableList(added))
-	return Script{Steps: []string{"Run the SQL as the owner of the tables."}, SQL: sql.String()}, nil
+	steps := writePolicies(&sql, names, added, rowSecurity)
+	return Script{Steps: append([]string{"Run the SQL as the owner of the tables."}, steps...), SQL: sql.String()}, nil
 }
 
 // RemoveTablesSQL removes tables from a source, which keeps the remaining
@@ -249,7 +253,9 @@ func dropSlot(names Names) string {
 
 // CleanupSQL removes what a deleted source left in the customer's database:
 // its slot, its publication, and its role with the role's access to the
-// source's tables.
+// source's tables. The policies are found by the role's name, which they
+// share: they may be of tables the source no longer has, and Postgres drops
+// no role that a policy names.
 func CleanupSQL(p Provider, names Names, tables []Table) (Script, error) {
 	if err := checkProvider(p); err != nil {
 		return Script{}, err
@@ -264,6 +270,7 @@ func CleanupSQL(p Provider, names Names, tables []Table) (Script, error) {
 	for _, schema := range schemas(tables) {
 		fmt.Fprintf(&sql, "REVOKE USAGE ON SCHEMA %s FROM %s;\n", identifier(schema), identifier(names.Role))
 	}
+	fmt.Fprintf(&sql, dropPolicies, literal(names.Role))
 	script := Script{Steps: []string{"Run the SQL as the owner of the tables."}, SQL: sql.String()}
 	if p.PasswordFromCustomer() {
 		script.Steps = append(script.Steps, fmt.Sprintf("Then delete the role %s in the provider's console.", names.Role))
@@ -272,6 +279,46 @@ func CleanupSQL(p Provider, names Names, tables []Table) (Script, error) {
 		script.SQL = sql.String()
 	}
 	return script, nil
+}
+
+const dropPolicies = `DO $$
+DECLARE drop_policy text;
+BEGIN
+  FOR drop_policy IN
+    SELECT format('DROP POLICY %%I ON %%I.%%I', policyname, schemaname, tablename)
+    FROM pg_policies WHERE policyname = %s
+  LOOP
+    EXECUTE drop_policy;
+  END LOOP;
+END $$;
+`
+
+// readPolicy lets the role, and no other, read every row of a table with
+// row-level security.
+func readPolicy(role string, table Table) string {
+	return fmt.Sprintf("CREATE POLICY %[1]s ON %[2]s.%[3]s FOR SELECT TO %[1]s USING (true);", identifier(role), identifier(table.Schema), identifier(table.Name))
+}
+
+// writePolicies adds a policy to each of the tables that rowSecurity has, and
+// returns the step that explains them, if any. It comes last in a script: one
+// that fails before it, as for a right the customer lacks, can then be run
+// again, which an existing policy would stop.
+func writePolicies(sql *strings.Builder, names Names, tables, rowSecurity []Table) []string {
+	var secured []Table
+	for _, table := range tables {
+		if slices.Contains(rowSecurity, table) {
+			secured = append(secured, table)
+			sql.WriteString(readPolicy(names.Role, table) + "\n")
+		}
+	}
+	switch len(secured) {
+	case 0:
+		return nil
+	case 1:
+		return []string{fmt.Sprintf("%s has row-level security: the policy lets %s, and no other role, read every row.", secured[0], names.Role)}
+	default:
+		return []string{fmt.Sprintf("%s have row-level security: the policies let %s, and no other role, read every row.", tableNames(secured), names.Role)}
+	}
 }
 
 // writeGrants lets the role use the tables' schemas and read the tables.

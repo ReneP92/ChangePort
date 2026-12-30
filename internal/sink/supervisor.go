@@ -220,7 +220,8 @@ func tablesOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource)
 		}
 		// A copy for a resync is no first copy: the other destinations of
 		// the source merge its rows as changes.
-		snapshotting := (scan.State == v1alpha1.SnapshotPending || scan.State == v1alpha1.SnapshotRunning) && len(scan.Resyncs) == 0
+		copied := scan.State == "" || scan.State == v1alpha1.SnapshotDone || scan.State == v1alpha1.SnapshotFailed
+		snapshotting := !copied && len(scan.Resyncs) == 0
 		table := DestinationTable{
 			Table: cdc.Table{Schema: t.Schema, Name: t.Name}, Warehouse: t.WarehouseTable,
 			Snapshotting: snapshotting, CopyOnly: copyOnly, Scan: scan, Stopped: t.State == v1alpha1.TableStopped,

@@ -278,8 +278,8 @@ include, so `Ready` keeps meaning that clients can connect.
         after asking again (`askedAgain`).
     - It follows the progress in the notification topic, decoding the
       notifications' Avro with their schemas from the registry.
-    - Each table's status shows its snapshot, Pending, Running, Done or
-      Failed, and the rows copied of its rows when the snapshot started.
+    - Each table's status shows its snapshot, Pending, Running, Verifying,
+      Done or Failed, and the rows copied of its rows when the snapshot started.
     - The status keeps how far the notifications were read together with
       the states they set, so none counts twice.
   - Snapshot rows arrive at least once, unlike changes. While transactions
@@ -813,6 +813,36 @@ helps a customer through them. Whatever the provider:
    paused for longer loses its slot and needs a new copy of its tables
    ([runbook](runbook.md#a-lost-replication-slot)).
 
+### Row-level security
+
+A table with row-level security shows the source's role only the rows its
+policies allow, and Postgres reports no error for the others. A copy of the
+table would miss them, while their later changes stream, as logical decoding
+ignores policies. So the role must see every row:
+
+- **The policy:** the SQL that lets the role read the chosen tables adds, to
+  those with row-level security, `CREATE POLICY <role> ON <table> FOR SELECT
+  TO <role> USING (true)`. The table's owner may run it at any provider and
+  it changes nothing for other roles. `BYPASSRLS` would show the role every
+  table's rows, and only a superuser may give it, or from PostgreSQL 16 on a
+  role that has it.
+- **The check** (`read_access`) fails while a table's policies may hide rows
+  from the role, with the statement that shows them. It passes for a role
+  with `BYPASSRLS`, or with a policy of the customer's own for the role whose
+  expression is `true`. A restrictive policy with any other expression fails
+  it, as no other policy overrides one.
+- **Every copy** is checked again just before it starts, a resync's too, so a
+  table whose row-level security was turned on since waits, saying why. Its
+  changes stream meanwhile.
+- **A copy that ends** counts only if the role still sees every row: hidden
+  during the copy, the rest of the rows would be missing. The table is then
+  copied again. While the database gives no answer, the table's snapshot
+  stays `Verifying`, neither done nor made again.
+  Row-level security turned on and off again within one copy goes unnoticed.
+- **Cleaning up** drops the policies named after the role, also those of
+  tables removed from the source before: Postgres drops no role that a
+  policy names.
+
 ## The console's checks
 
 The console runs these checks before a source starts and again on request
@@ -826,7 +856,8 @@ it failed, what to do. The checks:
 - a replication connection (`IDENTIFY_SYSTEM`), which catches a missing
   `pg_hba.conf` entry;
 - the chosen tables: each exists, has a primary key Changeport can copy it by
-  (see below), and is readable by the role;
+  (see below), and is readable by the role, every row of it (see
+  [Row-level security](#row-level-security));
 - the chosen tables' keys, as the table picker shows them:
   - Debezium keys a table's messages by its primary key, so a unique index as
     replica identity is not enough;

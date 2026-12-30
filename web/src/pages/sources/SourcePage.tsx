@@ -249,6 +249,9 @@ export function SnapshotState({ table }: { table: PostgresSource["tables"][numbe
       );
       break;
     }
+    case "Verifying":
+      state = <span className="text-muted-foreground">Checking the copy</span>;
+      break;
     case "Failed":
       state = <Badge variant="destructive">Failed</Badge>;
       break;

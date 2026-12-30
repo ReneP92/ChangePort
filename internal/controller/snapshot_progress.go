@@ -87,7 +87,10 @@ func applyNotifications(tables []v1alpha1.TableStatus, notifications []Notificat
 				// A read-only snapshot reads a chunk again while transactions
 				// commit during it, so it may scan a row more than once:
 				// rows arrive at least once. The rows copied are the table's.
-				t.Snapshot, t.Copied, t.Message, t.FailedScans = v1alpha1.SnapshotDone, true, "", 0
+				t.Message, t.FailedScans = "", 0
+				if t.Snapshot != v1alpha1.SnapshotDone {
+					t.Snapshot = v1alpha1.SnapshotVerifying
+				}
 				t.RowsCopied = number(n.Data, "total_rows_scanned")
 				if _, ok := n.Data["total_rows"]; ok {
 					t.RowsEstimated = number(n.Data, "total_rows")
@@ -151,11 +154,13 @@ func scanFailure(status string) string {
 	}
 }
 
-// snapshotting counts the tables whose snapshot is pending or running.
+// snapshotting counts the tables whose snapshot is pending, running or to be
+// verified.
 func snapshotting(tables []v1alpha1.TableStatus) int {
 	count := 0
 	for _, t := range tables {
-		if t.Snapshot == v1alpha1.SnapshotPending || t.Snapshot == v1alpha1.SnapshotRunning {
+		switch t.Snapshot {
+		case v1alpha1.SnapshotPending, v1alpha1.SnapshotRunning, v1alpha1.SnapshotVerifying:
 			count++
 		}
 	}
@@ -181,7 +186,7 @@ func finished(t *v1alpha1.TableStatus, now time.Time) {
 func settle(tables []v1alpha1.TableStatus, now time.Time) {
 	for i := range tables {
 		t := &tables[i]
-		finished := t.Snapshot == v1alpha1.SnapshotDone || t.Snapshot == v1alpha1.SnapshotFailed
+		finished := t.Snapshot == v1alpha1.SnapshotVerifying || t.Snapshot == v1alpha1.SnapshotDone || t.Snapshot == v1alpha1.SnapshotFailed
 		if finished && t.SignalledAt != nil && now.Sub(t.SignalledAt.Time) >= unansweredAfter {
 			t.SignalledAt = nil
 		}
