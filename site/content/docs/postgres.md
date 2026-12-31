@@ -21,9 +21,14 @@ no changes to your application.
 - **Your database reachable over TLS** from Changeport's fixed addresses,
   which the console lists, so that you can allow just those in.
 - **Tables with a primary key** of integer, numeric, text, varchar, char,
-  uuid or date columns. Changeport copies a table in chunks by its key, and
-  keys messages by it. The console lists other tables, with why they can't
-  be picked.
+  uuid or date columns, none of them generated. Changeport copies a table in
+  chunks by its key, and keys messages by it. The console lists other
+  tables, with why they can't be picked.
+- **A replica identity that includes the primary key,** on those tables and
+  their partitions. It decides what your database publishes about a deleted
+  row. The default almost always does; for a table where it doesn't, the
+  console shows the SQL to run. Don't change it while a source streams the
+  table.
 
 The console knows the steps for Amazon RDS and Aurora, Google Cloud SQL,
 Azure Database for PostgreSQL, Supabase, Neon and plain PostgreSQL.
@@ -212,8 +217,8 @@ region)`: between two, your database refuses the table's updates and
   deletes.
 - **Don't drop a table's primary key.** The source's publication publishes
   updates and deletes, which a table needs a replica identity for, so,
-  unless you set its replica identity to `FULL` or another unique index, your database
-  then refuses the table's updates and deletes.
+  unless it is `FULL` or another unique index, your database then refuses
+  the table's updates and deletes.
 - **Decode with each message's own schema,** as Confluent's deserializers
   do, so that a message always decodes. A table's schema refers to others,
   such as its rows', by registry references, which those deserializers

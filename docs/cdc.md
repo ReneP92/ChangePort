@@ -736,7 +736,9 @@ helps a customer through them. Whatever the provider:
   certificates come from their provider's own CA need that CA. `verify-ca`
   checks only the CA, for certificates that do not name the host.
 - **Tables:** each needs a primary key of integer, numeric, text, varchar,
-  char, uuid or date columns. The table picker shows the others, with why.
+  char, uuid or date columns, none of them generated, and a replica identity
+  with all of it, as the default usually is. The table picker shows the
+  others, with why.
 - **Two pieces of SQL**, which the console generates for the source: the
   first creates its role, which may replicate and nothing else; the second,
   run as the tables' owner, lets the role read the chosen tables and
@@ -861,6 +863,24 @@ it failed, what to do. The checks:
 - the chosen tables' keys, as the table picker shows them:
   - Debezium keys a table's messages by its primary key, so a unique index as
     replica identity is not enough;
+  - Postgres publishes a delete, and an update that changes the key, with the
+    old row's replica identity only. If that is an index without all of the
+    primary key's columns, Debezium fills in the default value of the ones it
+    is not given: on kind, deleting the row with ID 3 left it in Snowflake and
+    marked the row with ID 0 deleted. If there is none, Postgres refuses the
+    table's updates and deletes once it is published: with `NOTHING`, an index
+    since dropped, or `DEFAULT` and a deferrable primary key, which Postgres
+    does not use. Postgres 18 also refuses them if it has a generated column,
+    as `FULL` has on a table with one. All of these fail the check, for a
+    partitioned table also if only one partition has it, as Postgres goes by
+    the partition's own. The reason gives the SQL that puts it right:
+    `DEFAULT` if that has the whole key, else `FULL`, else an index made for
+    it. The check runs before a table is copied, so a replica
+    identity changed later, or a new partition with such a one, goes
+    unnoticed. The tests hold each verdict to what Postgres publishes
+    (`internal/cdc/identity_test.go`);
+  - a primary key with a generated column fails too: the publication leaves
+    generated columns out, so two rows could look the same;
   - its read-only snapshots page through a table by the key, comparing it
     with the last chunk's key, which they bind as text or a number. Postgres
     refuses that for timestamps and enums, so only keys of integers,

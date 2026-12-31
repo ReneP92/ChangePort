@@ -244,6 +244,7 @@ func TestAgainstPostgres(t *testing.T) {
 			port := startPostgres(t, run.image, certs, run.settings...)
 			admin(t, port, certs, seed)
 			sourceLifecycle(t, port, certs, run.keepSize)
+			replicaIdentities(t, port, certs)
 			rowSecurity(t, port, certs, run.keepSize)
 			certificates(t, port, certs)
 		})

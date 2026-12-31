@@ -108,6 +108,7 @@ export function DestinationTablePicker({
                 className={cn(
                   "flex min-w-0 flex-1 flex-col items-start gap-1 font-normal",
                   disabled && "cursor-not-allowed",
+                  problem !== null && "peer-disabled:opacity-100",
                 )}
               >
                 <span

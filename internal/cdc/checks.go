@@ -625,7 +625,8 @@ type TableInfo struct {
 	// Readable reports whether the role may read the table yet.
 	Readable bool `json:"readable"`
 	// Keyed reports whether the table has a primary key that Changeport
-	// can key its messages and copy its existing rows by.
+	// can key its messages and copy its existing rows by, and that Postgres
+	// publishes with every update and delete.
 	Keyed bool `json:"keyed"`
 	// Reason says why a table is not keyed.
 	Reason string `json:"reason,omitempty"`
@@ -643,6 +644,14 @@ type TableInfo struct {
 // table, and without Postgres's own. With $1 and $2, only those tables. A
 // policy shows every row when its expression is true, as in the one TablesSQL
 // adds; any other expression may hide rows.
+//
+// Postgres logs a change by the replica identity of the partition it is in,
+// whatever the partitioned table's own: of an index only the columns it is
+// by, not those it includes, and nothing by an invalid or a deferrable one.
+// A partition's primary key may differ from its table's, whose key was then
+// added with ALTER TABLE ONLY. Sources do not publish generated columns:
+// before Postgres 18 a delete lacks those of the replica identity, and from
+// it on Postgres refuses the delete.
 const tablesQuery = `
 SELECT n.nspname,
        c.relname,
@@ -652,19 +661,67 @@ SELECT n.nspname,
                            JOIN pg_class l ON l.oid = t.relid WHERE t.isleaf), 0)
             ELSE c.reltuples END::bigint,
        has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT'),
-       c.relreplident::text,
+       coalesce(identities.name, ''),
+       coalesce(identities.problem, ''),
+       coalesce(identities.fix, ''),
+       coalesce(identities.others, 0),
        EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary),
+       EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY ((i.indkey::int2[])[0:i.indnkeyatts - 1])
+               WHERE i.indrelid = c.oid AND i.indisprimary AND a.attgenerated <> ''),
        coalesce((SELECT array_agg(base.typname::text ORDER BY k.ord)
                  FROM pg_index i
                  CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
                  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
                  JOIN pg_type t ON t.oid = a.atttypid
                  JOIN pg_type base ON base.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END
-                 WHERE i.indrelid = c.oid AND i.indisprimary), '{}'),
+                 WHERE i.indrelid = c.oid AND i.indisprimary AND k.ord <= i.indnkeyatts), '{}'),
        row_security_active(c.oid) AND NOT coalesce(policies.shows_all, false),
        CASE WHEN row_security_active(c.oid) THEN coalesce(policies.restrictive, '') ELSE '' END
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN (
+  SELECT DISTINCT ON (root) root, name, problem, fix, count(*) OVER (PARTITION BY root) - 1 AS others
+  FROM (
+    SELECT key.indrelid AS root,
+           format('%I.%I', rn.nspname, r.relname) AS name,
+           CASE WHEN r.relreplident <> 'f' AND ri.indexrelid IS NULL THEN 'missing'
+                WHEN logged.generated AND server.refuses_generated THEN 'generated'
+                ELSE 'partial' END AS problem,
+           CASE WHEN key_columns.names <@ own_columns.names AND NOT (own_columns.generated AND server.refuses_generated)
+                THEN format('ALTER TABLE %I.%I REPLICA IDENTITY DEFAULT;', rn.nspname, r.relname)
+                WHEN NOT (server.refuses_generated AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = r.oid AND a.attgenerated <> ''))
+                THEN format('ALTER TABLE %I.%I REPLICA IDENTITY FULL;', rn.nspname, r.relname)
+                ELSE format('CREATE UNIQUE INDEX CONCURRENTLY changeport_identity_%s ON %I.%I (%s); ALTER TABLE %2$I.%3$I REPLICA IDENTITY USING INDEX changeport_identity_%1$s;',
+                            r.oid, rn.nspname, r.relname, key_columns.list) END AS fix
+    FROM pg_class r
+    CROSS JOIN (SELECT current_setting('server_version_num')::int >= 180000 AS refuses_generated) server
+    JOIN pg_namespace rn ON rn.oid = r.relnamespace
+    JOIN pg_index key ON key.indisprimary AND key.indrelid = CASE WHEN r.relispartition THEN pg_partition_root(r.oid) ELSE r.oid END
+    LEFT JOIN pg_index own ON own.indrelid = r.oid AND own.indisprimary AND own.indisvalid AND own.indimmediate
+    LEFT JOIN pg_index ri ON ri.indrelid = r.oid AND ri.indisvalid AND ri.indimmediate
+      AND (r.relreplident = 'd' AND ri.indisprimary OR r.relreplident = 'i' AND ri.indisreplident)
+    CROSS JOIN LATERAL (
+      SELECT array_agg(a.attname) AS names,
+             string_agg(quote_ident(a.attname), ', ' ORDER BY array_position(key.indkey::int2[], a.attnum)) AS list
+      FROM pg_attribute a
+      WHERE a.attrelid = key.indrelid AND a.attnum = ANY ((key.indkey::int2[])[0:key.indnkeyatts - 1])
+    ) key_columns
+    CROSS JOIN LATERAL (
+      SELECT array_agg(a.attname) FILTER (WHERE a.attgenerated = '') AS names, bool_or(a.attgenerated <> '') AS generated
+      FROM pg_attribute a
+      WHERE a.attrelid = r.oid AND a.attnum = ANY ((own.indkey::int2[])[0:own.indnkeyatts - 1])
+    ) own_columns
+    CROSS JOIN LATERAL (
+      SELECT array_agg(a.attname) FILTER (WHERE a.attgenerated = '') AS names, bool_or(a.attgenerated <> '') AS generated
+      FROM pg_attribute a
+      WHERE a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
+        AND (r.relreplident = 'f' OR a.attnum = ANY ((ri.indkey::int2[])[0:ri.indnkeyatts - 1]))
+    ) logged
+    WHERE r.relkind = 'r'
+      AND ((key_columns.names <@ logged.names) IS NOT TRUE OR logged.generated AND server.refuses_generated)
+  ) unfit
+  ORDER BY root, name
+) identities ON identities.root = c.oid
 LEFT JOIN LATERAL (
   SELECT bool_or(p.polpermissive AND pg_get_expr(p.polqual, p.polrelid) = 'true') AS shows_all,
          min(p.polname::text) FILTER (WHERE NOT p.polpermissive AND pg_get_expr(p.polqual, p.polrelid) <> 'true') AS restrictive
@@ -706,13 +763,12 @@ func listTables(ctx context.Context, conn *pgx.Conn, only []Table) ([]TableInfo,
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TableInfo, error) {
 		var t TableInfo
-		var identity string
-		var primaryKey bool
-		var keyTypes []string
-		if err := row.Scan(&t.Schema, &t.Name, &t.Partitioned, &t.EstimatedRows, &t.Readable, &identity, &primaryKey, &keyTypes, &t.RowSecurity, &t.restrictive); err != nil {
+		var identity identity
+		var key primaryKey
+		if err := row.Scan(&t.Schema, &t.Name, &t.Partitioned, &t.EstimatedRows, &t.Readable, &identity.table, &identity.problem, &identity.fix, &identity.others, &key.exists, &key.generated, &key.types, &t.RowSecurity, &t.restrictive); err != nil {
 			return t, err
 		}
-		t.Keyed, t.Reason = keyed(identity, primaryKey, keyTypes)
+		t.Keyed, t.Reason = keyed(identity, key)
 		return t, nil
 	})
 }
@@ -723,17 +779,75 @@ func listTables(ctx context.Context, conn *pgx.Conn, only []Table) ([]TableInfo,
 // timestamps and enums, among others; these were tried on kind.
 var keyTypes = []string{"int2", "int4", "int8", "numeric", "text", "varchar", "bpchar", "uuid", "date"}
 
-// keyed reports whether a table can be synced: Debezium keys its messages,
-// and copies its existing rows, by its primary key. The types are the key
-// columns' types, domains as their base type.
-func keyed(identity string, primaryKey bool, types []string) (bool, string) {
-	switch {
-	case identity == "n":
-		return false, "Its replica identity is NOTHING, so Postgres publishes none of its updates and deletes."
-	case !primaryKey:
-		return false, "It has no primary key, which Changeport keys its messages by. Add one."
+// identity is a table or a partition whose replica identity does not give
+// Postgres the whole primary key to publish a delete or a changed key with.
+// Debezium fills in the default value of a key column it is not given, so a
+// delete would reach another row.
+type identity struct {
+	// table is quoted for SQL, and empty if every replica identity fits.
+	table   string
+	problem identityProblem
+	// fix is the SQL that gives it one that fits.
+	fix string
+	// others counts the table's other partitions that do not fit.
+	others int
+}
+
+// identityProblem is what is wrong with a replica identity, as tablesQuery
+// tells it.
+type identityProblem string
+
+const (
+	// missingIdentity: there is none, or its index is not one Postgres uses.
+	missingIdentity identityProblem = "missing"
+	// generatedIdentity: it has a generated column, on Postgres 18 or newer.
+	generatedIdentity identityProblem = "generated"
+	// partialIdentity: it lacks a column of the primary key.
+	partialIdentity identityProblem = "partial"
+)
+
+func (i identity) String() string {
+	const refused = "so your database would refuse its updates and deletes once the table is published."
+	var problem string
+	switch i.problem {
+	case missingIdentity:
+		problem = i.table + " has no replica identity, " + refused
+	case generatedIdentity:
+		problem = "The replica identity of " + i.table + " has a generated column, " + refused
+	case partialIdentity:
+		problem = "The replica identity of " + i.table + " lacks a column of the primary key, so Changeport could not tell which rows are deleted."
 	}
-	for _, t := range types {
+	switch i.others {
+	case 0:
+	case 1:
+		problem += " Another partition needs a new one too."
+	default:
+		problem += fmt.Sprintf(" %d other partitions need a new one too.", i.others)
+	}
+	return problem + " Run " + i.fix
+}
+
+// primaryKey is a table's primary key.
+type primaryKey struct {
+	exists bool
+	// generated reports whether a column of it is a generated one.
+	generated bool
+	// types are its columns' types, domains as their base type.
+	types []string
+}
+
+// keyed reports whether a table can be synced: Debezium keys its messages,
+// and copies its existing rows, by its primary key.
+func keyed(identity identity, key primaryKey) (bool, string) {
+	switch {
+	case !key.exists:
+		return false, "It has no primary key, which Changeport keys its messages by. Add one."
+	case key.generated:
+		return false, "Its primary key has a generated column, which Postgres does not publish, so Changeport could not tell its rows apart."
+	case identity.table != "":
+		return false, identity.String()
+	}
+	for _, t := range key.types {
 		if !slices.Contains(keyTypes, t) {
 			return false, fmt.Sprintf("Its primary key has a column of type %s, by which Changeport cannot copy the table's existing rows yet. Keys of integers, numeric, text, uuid and date work.", t)
 		}
@@ -789,7 +903,7 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 	}
 	report.add(Tables, Pass, "All %d tables exist.", len(target.Tables))
 	if len(unkeyed) > 0 {
-		report.add(Keys, Fail, "Changeport syncs only tables with a primary key it can copy them by. %s", strings.Join(unkeyed, " "))
+		report.add(Keys, Fail, "Changeport cannot sync every table by its primary key. %s", strings.Join(unkeyed, " "))
 	} else {
 		report.add(Keys, Pass, "Every table has a primary key Changeport can copy it by.")
 	}
