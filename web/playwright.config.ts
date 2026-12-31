@@ -40,6 +40,10 @@ export default defineConfig({
   use: {
     baseURL,
     trace: "retain-on-failure",
+    // Without a GPU, as on CI, drawing the topology map's moving edges took
+    // half a core while a test beside it sent messages, and clicks on the
+    // overview timed out.
+    contextOptions: { reducedMotion: "reduce" },
     // Playwright waits for these until the test's own timeout by default,
     // which is up to half an hour here and doesn't say what it waited for.
     actionTimeout: 2 * 60_000,

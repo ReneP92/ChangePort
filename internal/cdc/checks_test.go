@@ -137,29 +137,37 @@ func TestCheckIncompleteConnection(t *testing.T) {
 }
 
 func TestKeyed(t *testing.T) {
+	key := func(types ...string) primaryKey { return primaryKey{exists: true, types: types} }
+	unfit := identity{table: "public.orders", problem: partialIdentity, fix: "ALTER TABLE public.orders REPLICA IDENTITY DEFAULT;"}
 	for _, c := range []struct {
-		identity   string
-		primaryKey bool
-		types      []string
-		keyed      bool
+		identity identity
+		key      primaryKey
+		// reason is how the reason starts, empty for a table that can be synced.
+		reason string
 	}{
-		{"d", true, []string{"int8"}, true},
-		{"d", true, []string{"int8", "text", "uuid", "date", "numeric", "bpchar", "varchar", "int2", "int4"}, true},
-		{"f", true, []string{"uuid"}, true},
-		{"i", true, []string{"int4"}, true},
-		{"d", false, nil, false},
-		{"i", false, nil, false}, // a unique replica identity alone: Debezium needs the primary key
-		{"n", true, []string{"int8"}, false},
-		{"d", true, []string{"int8", "timestamptz"}, false},
-		{"d", true, []string{"timestamp"}, false},
-		{"d", true, []string{"mood"}, false},
+		{identity{}, key("int8"), ""},
+		{identity{}, key("int8", "text", "uuid", "date", "numeric", "bpchar", "varchar", "int2", "int4"), ""},
+		{identity{}, primaryKey{}, "It has no primary key"},
+		{unfit, primaryKey{}, "It has no primary key"}, // a unique replica identity alone: Debezium needs the primary key
+		{unfit, key("int8"), "The replica identity of public.orders lacks a column of the primary key"},
+		{unfit, primaryKey{exists: true, generated: true, types: []string{"int8"}}, "Its primary key has a generated column"},
+		{identity{}, key("int8", "timestamptz"), "Its primary key has a column of type timestamptz,"},
+		{identity{}, key("timestamp"), "Its primary key has a column of type timestamp,"},
+		{identity{}, key("mood"), "Its primary key has a column of type mood,"},
 	} {
-		keyed, reason := keyed(c.identity, c.primaryKey, c.types)
-		if keyed != c.keyed || keyed == (reason != "") {
-			t.Errorf("keyed(%q, %t, %v) = %t, %q", c.identity, c.primaryKey, c.types, keyed, reason)
+		keyed, reason := keyed(c.identity, c.key)
+		if keyed != (c.reason == "") || keyed != (reason == "") || !strings.HasPrefix(reason, c.reason) {
+			t.Errorf("keyed(%+v, %+v) = %t, %q, want a reason starting %q", c.identity, c.key, keyed, reason, c.reason)
 		}
 	}
-	if _, reason := keyed("d", true, []string{"int8", "timestamptz"}); !strings.HasPrefix(reason, "Its primary key has a column of type timestamptz,") {
-		t.Errorf("reason = %q", reason)
+	for others, want := range map[int]string{
+		0: "deleted. Run ALTER",
+		1: "deleted. Another partition needs a new one too. Run ALTER",
+		2: "deleted. 2 other partitions need a new one too. Run ALTER",
+	} {
+		unfit.others = others
+		if reason := unfit.String(); !strings.Contains(reason, want) {
+			t.Errorf("with %d other partitions, reason = %q, want %q", others, reason, want)
+		}
 	}
 }

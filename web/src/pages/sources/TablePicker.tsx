@@ -85,6 +85,7 @@ export function TablePicker({
                 className={cn(
                   "flex min-w-0 flex-1 flex-col items-start gap-1 font-normal",
                   disabled && !isSynced && "cursor-not-allowed",
+                  problem !== null && "peer-disabled:opacity-100",
                 )}
               >
                 <span className="flex flex-wrap items-center gap-2">
@@ -106,7 +107,9 @@ export function TablePicker({
                   {problem === null && <> · topic {table.topic}</>}
                 </span>
                 {problem !== null && (
-                  <span className="leading-snug text-muted-foreground">{problem}</span>
+                  <span className="cursor-text leading-snug [overflow-wrap:anywhere] text-muted-foreground select-text">
+                    {problem}
+                  </span>
                 )}
               </Label>
             </li>
