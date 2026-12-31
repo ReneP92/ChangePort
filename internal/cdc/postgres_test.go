@@ -108,7 +108,7 @@ chown -R postgres /tls && chmod 600 /tls/server.key && exec docker-entrypoint.sh
 		t.Fatalf("starting %s: %v\n%s", image, err, stderr.String())
 	}
 	container := strings.TrimSpace(string(out))
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", container).Run() })
 	// Docker publishes the port a moment after the container starts.
 	deadline := time.Now().Add(90 * time.Second)
 	var portText string

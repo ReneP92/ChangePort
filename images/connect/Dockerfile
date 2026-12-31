@@ -10,9 +10,9 @@
 #   limits how long it waits for the registry (registry-client).
 # Build it with just connect-image.
 
-# Strimzi 1.3.0 with Kafka 4.3.1, as images/kafka builds on, pinned by the
+# Strimzi 1.4.0 with Kafka 4.3.1, as images/kafka builds on, pinned by the
 # digest of its multi-architecture index.
-ARG STRIMZI_KAFKA_IMAGE=quay.io/strimzi/kafka:1.3.0-kafka-4.3.1@sha256:1f189b1f0f32684302d8b018b1d21b411e2469a9c465fbdc18fa3599cb5bbdad
+ARG STRIMZI_KAFKA_IMAGE=quay.io/strimzi/kafka:1.4.0-kafka-4.3.1@sha256:93441c9f6fd03e989490b19f3b2e1857d2155f442e89939df961a9f0dad55490
 
 # Debezium 3.7 is built against Kafka 4.3.1, the version Strimzi runs here.
 # The plugin archives come from Maven Central, checked against the SHA-256 of

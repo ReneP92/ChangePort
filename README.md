@@ -76,7 +76,7 @@ which has the issues and their progress; see the plan for the scope of each.
 | `site` | The landing site: plain HTML and Tailwind built by Vite, with one small script for its animations and demos (see [docs/site.md](docs/site.md)) |
 | `terraform` | Base infrastructure per environment: VPC, EKS, S3, IAM, and ECR in prod (modules written; nothing applied yet; see [terraform/README.md](terraform/README.md)) |
 | `deploy` | Kubernetes manifests: the kind cluster, and the platform components (Strimzi, cert-manager) with one overlay per environment |
-| `images` | Container images we build: Strimzi's Kafka image plus the tiered storage plugin and client telemetry, Kafka Connect with Debezium's Postgres connector, the Kafka agent, the provisioner and the console. `.github/workflows/publish-images.yml` publishes them to ECR from main, and `cmd/eksimages` sets the digests the EKS platforms run |
+| `images` | Container images we build: Strimzi's Kafka image plus the tiered storage plugin, Kafka Connect with Debezium's Postgres connector, the Kafka agent, the provisioner and the console. `.github/workflows/publish-images.yml` publishes them to ECR from main, and `cmd/eksimages` sets the digests the EKS platforms run |
 | `hack` | Local development scripts behind the justfile |
 | `tools` | Go module pinning the tools (kind, golangci-lint); `just tools` builds them into `bin/` |
 
@@ -100,13 +100,12 @@ just dev-up
 ```
 
 This builds the Kafka broker image (`images/kafka`, Strimzi's image plus the
-Aiven tiered storage plugin and Strimzi's metrics reporter with client
-telemetry; the first build takes about 10 minutes) and
+Aiven tiered storage plugin; the first build takes minutes) and
 creates the `changeport` kind cluster on Kubernetes 1.37: a control plane and
 three workers, one per zone like the three availability zones on EKS, with
 [cloud-provider-kind](https://github.com/kubernetes-sigs/cloud-provider-kind)
 for load balancers. It then installs the platform components from
-`deploy/overlays/kind` (Strimzi 1.3.0 watching all namespaces, cert-manager
+`deploy/overlays/kind` (Strimzi 1.4.0 watching all namespaces, cert-manager
 with a local CA, Strimzi Drain Cleaner, SeaweedFS as the S3 store for tiered
 storage, VictoriaMetrics for metrics with vmalert and Alertmanager for
 alerts, which go to a local alert receiver, and a Postgres 17 in `source-postgres`

@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	// KafkaVersion is the newest Kafka 4.x supported by the pinned Strimzi release.
+	// KafkaVersion is a Kafka 4.x that the pinned Strimzi release supports
+	// (docs/runbook.md, Upgrading Kafka).
 	KafkaVersion = "4.3.1"
 	// MetadataVersion is the KRaft metadata version matching KafkaVersion.
 	MetadataVersion = "4.3-IV0"

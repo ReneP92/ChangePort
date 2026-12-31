@@ -108,9 +108,10 @@ the agent ([metrics-labels.md](../metrics-labels.md)).
 
 ## Images
 
-The platform builds four images: the Kafka broker image (Strimzi's, plus the
-tiered storage plugin and the KIP-714 metrics reporter), the agent, the
-provisioner and the console. `.github/workflows/publish-images.yml`
+The platform builds seven images: the Kafka broker image (Strimzi's, plus the
+tiered storage plugin), the Kafka Connect image (Strimzi's, plus Debezium's
+Postgres connector and Apicurio's converter), the agent, the registry
+gateway, the sink, the provisioner and the console. `.github/workflows/publish-images.yml`
 publishes them to ECR in prod for amd64 and arm64, and the EKS platforms run
 them by digest from `internal/provisioning/eks-images.json`, which changes
 only through reviewed pull requests.

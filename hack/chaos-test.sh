@@ -5,15 +5,17 @@
 # arriving exactly once (hack/load.sh):
 # - the active KRaft controller crashes, and another takes over without
 #   KafkaNoActiveController firing;
-# - one broker loses the network to the others, while clients still reach
-#   it: the controllers fence it and its partitions get new leaders, which
-#   the console's health and KafkaBrokersDown must show, but it keeps the
-#   leadership it knew, so clients that keep asking it can stall on those
-#   partitions until their metadata is refreshed (up to
-#   metadata.max.age.ms), which Kafka cannot help. The broker is cut off for
-#   90 seconds, under the producers' delivery.timeout.ms of 2 minutes;
-#   once it is back every message arrives exactly once (docs/runbook.md, A
-#   broker is cut off from the others);
+# - the active controller's broker loses the network to the others, while
+#   clients still reach it and the Strimzi operator checks the cluster,
+#   which must not restart another broker (Strimzi 1.3.0 did, when the
+#   setting it kept rewriting, its issue #13375, timed out): the controllers
+#   fence it and its partitions get new leaders, which the console's health
+#   and KafkaBrokersDown must show, but it keeps the leadership it knew, so
+#   clients that keep asking it can stall on those partitions until their
+#   metadata is refreshed (up to metadata.max.age.ms), which Kafka cannot
+#   help. The broker is cut off for 90 seconds, under the producers'
+#   delivery.timeout.ms of 2 minutes; once it is back every message arrives
+#   exactly once (docs/runbook.md, A broker is cut off from the others);
 # - the Kafka agent is down while a topic is created, which it tiers once
 #   it is back;
 # - the provisioning controller restarts while it creates a customer and
@@ -152,6 +154,29 @@ pod_uids() {
     -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort
 }
 
+# The brokers other than $1, with their pods' UIDs, which change when a pod is
+# replaced, and when their deletion was asked for.
+peer_uids() {
+  kubectl -n "$namespace" get pods -l "strimzi.io/cluster=$customer,strimzi.io/broker-role=true" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{" "}{.metadata.deletionTimestamp}{"\n"}{end}' |
+    grep -v "^$1 " | sort
+}
+
+# Has the Strimzi operator check the customer's cluster now rather than at its
+# next two-minute check, and waits until it does. It drops a check asked for
+# while another one runs for over 10 seconds, so this asks again.
+strimzi_checks() {
+  local since
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  for _ in $(seq 6); do
+    kubectl -n "$namespace" annotate kafka "$customer" "changeport.io/chaos-check=$(date +%s)" --overwrite >/dev/null
+    sleep 5
+    kubectl -n strimzi logs deployment/strimzi-cluster-operator --since-time="$since" |
+      grep "Kafka($namespace/$customer): Kafka $customer will be checked" >/dev/null && return
+  done
+  die "the Strimzi operator did not check customer $customer's cluster within 30 seconds"
+}
+
 log "The active controller crashes under load"
 start_load "controller-$run"
 leader=$(controller)
@@ -172,9 +197,12 @@ stop_load "controller-$run"
 never_fired KafkaNoActiveController $(($(date +%s) - started + 60))
 check_alerts "$customer" "" ""
 
-log "A broker loses the network to the other brokers under load"
+log "The active controller's broker loses the network to the other brokers under load"
 start_load "partition-$run"
-broker="$customer-dual-role-1"
+leader=$(controller)
+[[ -n $leader ]] || die "could not find the active controller of customer $customer"
+broker="$customer-dual-role-$leader"
+peers_before=$(peer_uids "$broker")
 partitioned=$(broker_node "$broker")
 ip=$(kubectl -n "$namespace" get pod "$broker" -o jsonpath='{.status.podIP}')
 for peer in $(kubectl -n "$namespace" get pods -l "strimzi.io/cluster=$customer,strimzi.io/broker-role=true" \
@@ -188,6 +216,8 @@ for rule in "${partition_rules[@]}"; do
 done
 cut_off=$(date +%s)
 before=$(consumed "partition-$run")
+# While the others elect a controller.
+strimzi_checks
 # The controllers fence it once its heartbeats stop, and the console's
 # health must say so from the active controller's counts, not the stale
 # ones the cut-off broker reports.
@@ -204,6 +234,10 @@ done
 log "The console counts 2 active brokers and 1 fenced, and the fleet view says the cluster is degraded"
 sleep $((cut_off + 90 - $(date +%s) > 0 ? cut_off + 90 - $(date +%s) : 0))
 log "While the broker was cut off, clients consumed $(($(consumed "partition-$run") - before)) messages in $(($(date +%s) - cut_off)) seconds"
+peers_after=$(peer_uids "$broker")
+[[ $peers_after == "$peers_before" ]] ||
+  die "a healthy broker was restarted while $broker was cut off; before:"$'\n'"$peers_before"$'\n'"after:"$'\n'"$peers_after"
+log "The Strimzi operator checked the cluster and left the other brokers running"
 for rule in "${partition_rules[@]}"; do
   # shellcheck disable=SC2086 # the rule's words are iptables' arguments
   docker exec "$partitioned" iptables -w -D FORWARD $rule
