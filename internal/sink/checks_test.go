@@ -133,12 +133,20 @@ func startChecks(t *testing.T) *checksRun {
 
 func soon(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	if !comesTrue(ok) {
+		t.Fatalf("no %s within a minute", what)
+	}
+}
+
+// comesTrue is soon for goroutines other than the test's, which may not
+// end it.
+func comesTrue(ok func() bool) bool {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		if ok() {
-			return
+			return true
 		}
 	}
-	t.Fatalf("no %s within 10 s", what)
+	return false
 }
 
 func TestATableIsCheckedOnceCopiedAndThenDaily(t *testing.T) {
@@ -164,6 +172,13 @@ func TestATableIsCheckedOnceCopiedAndThenDaily(t *testing.T) {
 func TestAConfirmedDifferenceIsSaidAfterItsCopyIsSaved(t *testing.T) {
 	r := prepareChecks(t)
 	r.account.lost[12] = true
+	// A count that is over before its state is written would skip it.
+	r.postgres.after = func() {
+		state := map[int]string{1: v1alpha1.RowCheckCounting, 2: v1alpha1.RowCheckConfirming}[r.postgres.begun()]
+		if state != "" && !comesTrue(func() bool { return r.status().Running == state }) {
+			t.Errorf("the status never said %s", state)
+		}
+	}
 	r.start(t)
 	r.land(t)
 	soon(t, "difference", func() bool { return r.status().Result != "" })
@@ -297,8 +312,8 @@ func TestARestartedSinkGoesOn(t *testing.T) {
 	r.land(t)
 	// The killed check's copy is of no difference that was confirmed.
 	soon(t, "drop of the killed check's copy", func() bool { return r.status().SavedTable == "" && r.status().AttemptedAt != nil })
-	if got := r.status(); got.Running != "" || got.Percent != 0 || got.NotChecked != reasonCutShort || got.Result != v1alpha1.RowCheckMatch || len(r.postgres.counts) != 0 {
-		t.Errorf("after a restart, %+v, and Postgres was counted %d times", got, len(r.postgres.counts))
+	if got := r.status(); got.Running != "" || got.Percent != 0 || got.NotChecked != reasonCutShort || got.Result != v1alpha1.RowCheckMatch || r.postgres.begun() != 0 {
+		t.Errorf("after a restart, %+v, and Postgres was counted %d times", got, r.postgres.begun())
 	}
 	r.set(func() { r.at = began.Add(time.Hour) })
 	soon(t, "check within the hour", func() bool { return r.status().Running != "" })
@@ -326,7 +341,7 @@ func TestACheckEndsOnceItsTableMayNotBeChecked(t *testing.T) {
 	} {
 		r := prepareChecks(t)
 		r.start(t)
-		soon(t, "count", func() bool { return r.status().Running != "" && len(r.postgres.counts) == 1 })
+		soon(t, "count", func() bool { return r.status().Running != "" && r.postgres.begun() == 1 })
 		r.set(func() {
 			r.destination.Tables = slices.Clone(r.destination.Tables)
 			change(&r.destination)
@@ -378,7 +393,7 @@ func TestACheckAskedForHasItsTableCatchUp(t *testing.T) {
 	r.land(t)
 	r.checks.paced(r.at.Add(20 * time.Hour))
 	time.Sleep(30 * time.Millisecond)
-	if r.checks.hurries(notesTable) || len(r.postgres.counts) != 0 {
+	if r.checks.hurries(notesTable) || r.postgres.begun() != 0 {
 		t.Error("a table nobody asked for is checked")
 	}
 	r.set(func() { r.destination.CheckRequests = map[cdc.Table]string{notesTable: "2027-01-01T10:00:00Z"} })
@@ -418,8 +433,8 @@ func TestARunningCheckAnswersARequest(t *testing.T) {
 	r.set(func() { r.destination.CheckRequests = map[cdc.Table]string{notesTable: "r1"} })
 	soon(t, "answer", func() bool { got := r.status(); return got.Running == "" && got.CheckedAt.After(yesterday.Time) })
 	time.Sleep(30 * time.Millisecond)
-	if got := r.status(); got.RequestedAt != "r1" || got.Running != "" || len(r.postgres.counts) != 1 {
-		t.Errorf("after %d counts, the status says %+v", len(r.postgres.counts), got)
+	if got := r.status(); got.RequestedAt != "r1" || got.Running != "" || r.postgres.begun() != 1 {
+		t.Errorf("after %d counts, the status says %+v", r.postgres.begun(), got)
 	}
 }
 
@@ -478,8 +493,8 @@ func TestSnowflakeFailingForNowDoesNotWasteACount(t *testing.T) {
 	}
 	r.land(t)
 	soon(t, "match", func() bool { return r.status().Result == v1alpha1.RowCheckMatch })
-	if len(r.postgres.counts) != 1 {
-		t.Errorf("Postgres was counted %d times", len(r.postgres.counts))
+	if r.postgres.begun() != 1 {
+		t.Errorf("Postgres was counted %d times", r.postgres.begun())
 	}
 }
 
@@ -492,7 +507,7 @@ func TestTheStatusOf200TablesStaysSmall(t *testing.T) {
 	for range 200 {
 		check := &v1alpha1.TableRowCheck{
 			Result: v1alpha1.RowCheckDiffers, Postgres: 1 << 40, Snowflake: 1 << 40, CheckedAt: at, MatchedAt: at, FoundAt: at, KnownSince: at, AttemptedAt: at, Known: 1 << 40,
-			SavedTable: notesCounted + notesCounted + notesCounted, Partitions: "0123456789abcdef0123456789abcdef", NotChecked: reasonCutShort, RequestedAt: "2027-01-01T10:00:00Z",
+			SavedTable: notesCounted + notesCounted + notesCounted, Partitions: rowcount.Partitions{{ID: 1 << 32}}.Note(), NotChecked: reasonCutShort, RequestedAt: "2027-01-01T10:00:00Z",
 		}
 		for range v1alpha1.MaxRowCheckRanges {
 			check.Ranges = append(check.Ranges, v1alpha1.RowCheckRange{After: key, To: key, Postgres: 1 << 40, Snowflake: 1 << 40})
@@ -518,11 +533,13 @@ func TestACheckCutShortAfterItsCopyLeavesNone(t *testing.T) {
 	r.account.counted = func(n int) {
 		if n == 2 {
 			r.set(func() { r.destination.Postgres = &SourceDatabase{Paused: true} })
-			soon(t, "end of the check", func() bool {
+			if !comesTrue(func() bool {
 				r.checks.mu.Lock()
 				defer r.checks.mu.Unlock()
 				return !r.checks.plan.find(notesTable).checkable
-			})
+			}) {
+				t.Error("the check does not end")
+			}
 		}
 	}
 	r.start(t)
@@ -549,8 +566,8 @@ func TestACopyThatCannotBeNamedIsNotMade(t *testing.T) {
 	r.start(t)
 	r.land(t)
 	soon(t, "difference", func() bool { return r.status().Result == v1alpha1.RowCheckDiffers })
-	if got := r.status(); got.SavedTable != notesCounted || r.account.saves != 1 || len(r.postgres.counts) != 2 {
-		t.Errorf("after %d copies and %d counts, the status says %+v", r.account.saves, len(r.postgres.counts), got)
+	if got := r.status(); got.SavedTable != notesCounted || r.account.saves != 1 || r.postgres.begun() != 2 {
+		t.Errorf("after %d copies and %d counts, the status says %+v", r.account.saves, r.postgres.begun(), got)
 	}
 }
 

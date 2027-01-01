@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +31,9 @@ type counting struct {
 	after  func()
 	// unordered has the keys compared by comparer, as texts are.
 	unordered bool
-	// counts are the ranges of each count made.
+	// counts are the ranges of each count made; while one may be made, begun
+	// says how many were.
+	mu     sync.Mutex
 	counts [][]keyRange
 	err    error
 	// partitions are the table's, asked for described times.
@@ -38,8 +41,16 @@ type counting struct {
 	described  int
 }
 
+func (c *counting) begun() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.counts)
+}
+
 func (c *counting) count(_ context.Context, _ Destination, _ DestinationTable, ranges []keyRange, progress func(rows, estimated int64)) (*postgresCount, error) {
+	c.mu.Lock()
 	c.counts = append(c.counts, ranges)
+	c.mu.Unlock()
 	if c.err != nil {
 		return nil, c.err
 	}
