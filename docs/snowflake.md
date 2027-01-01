@@ -763,8 +763,9 @@ types alone are the same. Where Snowflake cannot hold a value exactly:
   allows.
   The docs say so, and that a precision of 38 or fewer digits on the column
   makes it a number.
-- **`NaN` in a `numeric`** arrives as null: Debezium writes no `NaN` for a
-  decimal. A `NaN` or an infinity in a `real` or `double precision` lands
+- **`NaN` and infinities in a `numeric`** arrive as null, and a row with one in
+  its key does not arrive
+  ([cdc.md](cdc.md#numbers-that-cannot-be-written)). A `NaN` or an infinity in a `real` or `double precision` lands
   as Snowflake's, but in an array as the text `"NaN"`, `"inf"` or `"-inf"`,
   as JSON has no such numbers.
 - **`infinity` and `-infinity`** in dates and timestamps land as the last
@@ -950,7 +951,9 @@ Custom sources' topics have no database to compare with.
 1. Postgres is counted in pieces along the primary key, each a query of its
    own, with the snapshot it saw. A piece aims at 100 ms, between 1,000 and
    100,000 rows, and the check rests three times as long after each, so that
-   it keeps one connection busy for at most a quarter of the time. No
+   it keeps one connection busy for at most a quarter of the time. Rows with
+   a `NaN` or an infinity in their key are not counted, as the source leaves
+   them out and says so ([cdc.md](cdc.md#numbers-that-cannot-be-written)). No
    transaction spans two pieces, so nothing holds back the database's
    cleanup.
 2. Once the source has read up to where the count ended, and the warehouse

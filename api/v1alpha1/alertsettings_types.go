@@ -140,6 +140,15 @@ type SourceSchemaChangeAlert struct {
 	Enabled bool `json:"enabled"`
 }
 
+// SourceNumbersLeftOutAlert is the alert on a Postgres source whose tables
+// have numbers that cannot be written, such as NaN.
+type SourceNumbersLeftOutAlert struct {
+	// Enabled turns the alert on.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+}
+
 // DestinationBehindAlert is the alert on a Snowflake destination's table
 // that has not caught up with its source for longer than its destination's
 // pace allows.
@@ -273,6 +282,12 @@ type AlertSettingsSpec struct {
 	// +optional
 	SourceSchemaChange SourceSchemaChangeAlert `json:"sourceSchemaChange"`
 
+	// SourceNumbersLeftOut is the alert on a Postgres source whose tables
+	// have numbers that cannot be written, such as NaN.
+	// +kubebuilder:default={}
+	// +optional
+	SourceNumbersLeftOut SourceNumbersLeftOutAlert `json:"sourceNumbersLeftOut"`
+
 	// DestinationBehind is the alert on a Snowflake destination's table
 	// that has not caught up with its source for longer than its pace.
 	// +kubebuilder:default={}
@@ -315,6 +330,8 @@ var DefaultAlertSettings = AlertSettingsSpec{
 	SourceRetainedWAL:  SourceRetainedWALAlert{Enabled: true, Gigabytes: 20},
 	SourceSlotFilling:  SourceSlotFillingAlert{Enabled: true, Percent: 50},
 	SourceSchemaChange: SourceSchemaChangeAlert{Enabled: true},
+
+	SourceNumbersLeftOut: SourceNumbersLeftOutAlert{Enabled: true},
 
 	DestinationBehind:  DestinationBehindAlert{Enabled: true, Seconds: 1800},
 	DestinationStopped: DestinationStoppedAlert{Enabled: true},

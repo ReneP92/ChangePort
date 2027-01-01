@@ -120,7 +120,7 @@ func TestMembersReadAlertsAndOnlyAdminsChangeThem(t *testing.T) {
 const defaultThresholds = `{"consumerLag":{"enabled":true,"seconds":600},"consumerStuck":{"enabled":true,"seconds":900},` +
 	`"throttling":{"enabled":true,"milliseconds":100},"errors":{"enabled":true,"percent":5},` +
 	`"sourceBehind":{"enabled":true,"seconds":901},"sourceRetainedWAL":{"enabled":true,"gigabytes":20},` +
-	`"sourceSlotFilling":{"enabled":true,"percent":50},"sourceSchemaChange":{"enabled":true},` +
+	`"sourceSlotFilling":{"enabled":true,"percent":50},"sourceSchemaChange":{"enabled":true},"sourceNumbersLeftOut":{"enabled":true},` +
 	`"destinationBehind":{"enabled":true,"seconds":1801},"destinationStreamBehind":{"enabled":true,"seconds":61},"destinationStopped":{"enabled":true},"destinationRowCounts":{"enabled":true}}`
 
 func TestAdminsChangeThresholds(t *testing.T) {
@@ -130,6 +130,7 @@ func TestAdminsChangeThresholds(t *testing.T) {
 		`"gigabytes":20`, `"gigabytes":2`, `"sourceSlotFilling":{"enabled":true`, `"sourceSlotFilling":{"enabled":false`,
 		`"destinationStopped":{"enabled":true`, `"destinationStopped":{"enabled":false`,
 		`"destinationRowCounts":{"enabled":true`, `"destinationRowCounts":{"enabled":false`,
+		`"sourceNumbersLeftOut":{"enabled":true`, `"sourceNumbersLeftOut":{"enabled":false`,
 		`"sourceSchemaChange":{"enabled":true`, `"sourceSchemaChange":{"enabled":false`).Replace(defaultThresholds)
 	status, body := send(t, f.handler, http.MethodPut, "/api/customer/alert-settings", admin, changed)
 	settings := decode[api.AlertSettings](t, body)
@@ -158,6 +159,9 @@ func TestAdminsChangeThresholds(t *testing.T) {
 	}
 	if stored == nil || stored.Spec.DestinationRowCounts.Enabled || settings.Thresholds.DestinationRowCounts.Enabled || !settings.Defaults.DestinationRowCounts.Enabled {
 		t.Errorf("the row counts alert reads back as %+v, default %+v", settings.Thresholds.DestinationRowCounts, settings.Defaults.DestinationRowCounts)
+	}
+	if stored == nil || stored.Spec.SourceNumbersLeftOut.Enabled || settings.Thresholds.SourceNumbersLeftOut.Enabled || !settings.Defaults.SourceNumbersLeftOut.Enabled {
+		t.Errorf("the alert on numbers left out reads back as %+v, default %+v", settings.Thresholds.SourceNumbersLeftOut, settings.Defaults.SourceNumbersLeftOut)
 	}
 	if stored != nil && stored.Spec.SourceSchemaChange.Enabled {
 		t.Errorf("stored the schema change alert on: %+v", stored.Spec.SourceSchemaChange)

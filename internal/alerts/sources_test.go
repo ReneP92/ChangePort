@@ -154,3 +154,63 @@ func TestSourceBehindRuleAgainstVictoriaMetrics(t *testing.T) {
 		t.Errorf("%s fires for %v with the alert off", rule.Alert, got)
 	}
 }
+
+// TestNumbersLeftOutRuleAgainstVictoriaMetrics: a source with a number that
+// was left out in the last day alerts once, counting its columns, also after
+// the Connect worker restarted and forgot them.
+func TestNumbersLeftOutRuleAgainstVictoriaMetrics(t *testing.T) {
+	base := os.Getenv("CHANGEPORT_VICTORIA_METRICS_URL")
+	if base == "" {
+		t.Skip("CHANGEPORT_VICTORIA_METRICS_URL is not set")
+	}
+	var rule Rule
+	for _, r := range load(t) {
+		if r.Alert == "PostgresSourceNumbersLeftOut" {
+			rule = r
+		}
+	}
+	now := time.Now().Truncate(time.Second)
+	exported := func(name string, labels map[string]string, end time.Time, value float64) series {
+		m := map[string]string{"__name__": name, "cluster": "c1", "env": "test"}
+		for k, v := range labels {
+			m[k] = v
+		}
+		return scraped(m, end, 10*time.Minute, 0, constant(value))
+	}
+	number := func(source, table, column, lost string, last, end time.Time) series {
+		return exported("changeport_source_unwritable_numeric_timestamp_seconds",
+			map[string]string{"source": source, "schema": "public", "table": table, "column": column, "lost": lost}, end, float64(last.Unix()))
+	}
+	staged := []series{
+		// shop's worker restarted two hours ago, after which one of its
+		// columns had another.
+		number("shop", "orders", "total", "value", now.Add(-3*time.Hour), now.Add(-2*time.Hour)),
+		number("shop", "orders", "total", "value", now.Add(-time.Hour), now),
+		number("shop", "rates", "id", "row", now.Add(-3*time.Hour), now.Add(-2*time.Hour)),
+		// billing's last one was two days ago, on a worker that runs since.
+		number("billing", "items", "price", "value", now.Add(-48*time.Hour), now),
+		// gone was deleted.
+		number("gone", "items", "price", "value", now.Add(-time.Hour), now.Add(-30*time.Minute)),
+	}
+	for _, source := range []string{"shop", "billing"} {
+		staged = append(staged, exported("changeport_source_phase", map[string]string{"source": source, "phase": "Streaming"}, now, 1),
+			exported("changeport_source_phase", map[string]string{"source": source, "phase": "Failed"}, now, 0))
+	}
+	bySource := func(m map[string]string) string { return m["source"] }
+	fires := func(tenant string) map[string]float64 {
+		for range 30 {
+			if len(evaluate(t, base, "changeport_source_phase", now, tenant, func(m map[string]string) string { return m["source"] + m["phase"] })) == 4 {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		return evaluate(t, base, rule.Expr, now, tenant, bySource)
+	}
+	on := exported("changeport_alert_threshold", map[string]string{"alert": rule.Alert}, now, 1)
+	if got := fires(importInto(t, base, append(staged, on)...)); len(got) != 1 || got["shop"] != 2 {
+		t.Errorf("%s fires for %v, want shop with 2 columns", rule.Alert, got)
+	}
+	if got := fires(importInto(t, base, staged...)); len(got) != 0 {
+		t.Errorf("%s fires for %v with the alert off", rule.Alert, got)
+	}
+}

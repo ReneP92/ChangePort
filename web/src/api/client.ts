@@ -45,6 +45,7 @@ export type SourceTable = components["schemas"]["SourceTable"];
 export type SlotHealth = components["schemas"]["SlotHealth"];
 export type SourceCatalog = components["schemas"]["SourceCatalog"];
 export type SourceChange = components["schemas"]["SourceChange"];
+export type NumbersLeftOut = components["schemas"]["NumbersLeftOut"];
 export type SchemaChangeNotice = components["schemas"]["SchemaChangeNotice"];
 export type SchemaChangeRef = components["schemas"]["SchemaChangeRef"];
 export type SchemaChangesAcknowledgement = components["schemas"]["SchemaChangesAcknowledgement"];

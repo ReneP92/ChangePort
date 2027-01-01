@@ -248,6 +248,7 @@ func (s *Server) ChangeAlertSettings(ctx context.Context, request api.ChangeAler
 	settings.Spec.SourceRetainedWAL = v1alpha1.SourceRetainedWALAlert{Enabled: t.SourceRetainedWAL.Enabled, Gigabytes: t.SourceRetainedWAL.Gigabytes}
 	settings.Spec.SourceSlotFilling = v1alpha1.SourceSlotFillingAlert{Enabled: t.SourceSlotFilling.Enabled, Percent: t.SourceSlotFilling.Percent}
 	settings.Spec.SourceSchemaChange = v1alpha1.SourceSchemaChangeAlert{Enabled: t.SourceSchemaChange.Enabled}
+	settings.Spec.SourceNumbersLeftOut = v1alpha1.SourceNumbersLeftOutAlert{Enabled: t.SourceNumbersLeftOut.Enabled}
 	settings.Spec.DestinationBehind = v1alpha1.DestinationBehindAlert{Enabled: t.DestinationBehind.Enabled, Seconds: t.DestinationBehind.Seconds}
 	settings.Spec.DestinationStreamBehind = v1alpha1.DestinationStreamBehindAlert{Enabled: t.DestinationStreamBehind.Enabled, Seconds: t.DestinationStreamBehind.Seconds}
 	settings.Spec.DestinationStopped = v1alpha1.DestinationStoppedAlert{Enabled: t.DestinationStopped.Enabled}
@@ -369,6 +370,8 @@ func toAPIThresholds(spec v1alpha1.AlertSettingsSpec) api.AlertThresholds {
 		SourceRetainedWAL:  api.GigabytesThreshold{Enabled: spec.SourceRetainedWAL.Enabled, Gigabytes: spec.SourceRetainedWAL.Gigabytes},
 		SourceSlotFilling:  api.PercentThreshold{Enabled: spec.SourceSlotFilling.Enabled, Percent: spec.SourceSlotFilling.Percent},
 		SourceSchemaChange: api.SwitchThreshold{Enabled: spec.SourceSchemaChange.Enabled},
+
+		SourceNumbersLeftOut: api.SwitchThreshold{Enabled: spec.SourceNumbersLeftOut.Enabled},
 
 		DestinationBehind:       api.SecondsThreshold{Enabled: spec.DestinationBehind.Enabled, Seconds: spec.DestinationBehind.Seconds},
 		DestinationStreamBehind: api.SecondsThreshold{Enabled: spec.DestinationStreamBehind.Enabled, Seconds: spec.DestinationStreamBehind.Seconds},

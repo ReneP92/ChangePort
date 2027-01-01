@@ -5,7 +5,9 @@
 # at the versions the image's labels name. The converter, with the settings
 # a source's connector gives it, must also survive a schema registry that
 # leaves a request unanswered: without a time limit, one lost answer stops a
-# source for good while Kafka Connect says that it runs (docs/cdc.md).
+# source for good while Kafka Connect says that it runs (docs/cdc.md). And our
+# own converter and transform must write numerics as Debezium does, but for the
+# NaNs and infinities on which it stops a source.
 # Usage: hack/connect-image-test.sh [image] (default changeport/connect:local)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -32,14 +34,16 @@ expect() {
 expect io.debezium.connector.postgresql.PostgresConnector source "$debezium"
 expect io.debezium.transforms.ExtractNewRecordState transformation "$debezium"
 expect io.apicurio.registry.utils.converter.AvroConverter converter ""
+expect io.changeport.connect.UnwritableNumerics transformation ""
 
 log "Converting messages while the schema registry leaves requests unanswered"
 work=$(mktemp -d)
 container=$(docker create "$image")
 trap 'docker rm "$container" >/dev/null; rm -rf "$work"' EXIT
 docker cp -q "$container:/opt/kafka/plugins/apicurio-converter" "$work/converter"
+docker cp -q "$container:/opt/kafka/plugins/debezium-connector-postgres" "$work/debezium"
 docker cp -q "$container:/opt/kafka/libs" "$work/libs"
-cp "$ROOT/hack/RegistryStallTest.java" "$work/"
+cp "$ROOT/hack/RegistryStallTest.java" "$ROOT/hack/UnwritableNumericsTest.java" "$work/"
 sed -n 's/^ *value\.converter\.\(apicurio\.[^:]*\): */\1=/p' "$ROOT/internal/provisioning/testdata/kind-dev-sources.golden.yaml" |
   sort -u >"$work/converter.properties"
 [[ -s $work/converter.properties ]] || die "the sources' golden file has no settings of the value converter"
@@ -48,4 +52,8 @@ pull_images "$jdk"
 docker run --rm -v "$work:/work:ro" "$jdk" java -cp "/work/converter/*:/work/libs/*" \
   /work/RegistryStallTest.java /work/converter.properties ||
   die "the converter does not survive a schema registry that leaves requests unanswered"
-log "Connect image test passed: $image has Debezium's Postgres connector $debezium and Apicurio's Avro converter, which a registry that does not answer cannot stop for good"
+
+log "Converting numerics, with NaNs and infinities among them"
+docker run --rm -v "$work:/work:ro" "$jdk" java -cp "/work/debezium/*:/work/libs/*" /work/UnwritableNumericsTest.java ||
+  die "numerics are not written as they should be"
+log "Connect image test passed: $image has Debezium's Postgres connector $debezium and Apicurio's Avro converter, which neither a registry that does not answer nor a NaN can stop for good"

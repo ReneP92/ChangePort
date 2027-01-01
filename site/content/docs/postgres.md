@@ -89,6 +89,32 @@ arrive twice. Consumers that upsert by key
 see each row once. See [How a table is copied](#how-a-table-is-copied) and
 [Delivery guarantees](delivery-guarantees.md#postgres-sources).
 
+### Numbers that can't be stored
+
+Postgres's `numeric` can hold `NaN`, `Infinity` and `-Infinity`. Decimals in
+Kafka can't, so Changeport leaves these out and keeps everything else
+syncing:
+
+- **In an ordinary column,** the value arrives as null, never as the column's
+  default. If the column doesn't allow null or has a default, it becomes one
+  that allows null and has none in the topic's schema, which the source's page
+  shows as a [change to the table](#what-a-change-does-to-the-apps-that-read-it).
+  In an array, only that element is null.
+- **In the primary key,** the whole row is left out, as nothing tells it apart
+  without its key. A row whose key changes to such a number arrives as
+  deleted, and arrives again once its key is an ordinary number.
+  [Row counts](snowflake.md#row-counts) leave these rows out too.
+
+The source's page names each table and column this happened to in the last 7
+days, and [an alert](alerts.md#a-source-has-numbers-that-cant-be-stored) tells
+you. To clear them up, set the values to null or an ordinary number in your
+database: `WHERE total IN ('NaN', 'Infinity', '-Infinity')` finds them, and a
+constraint `CHECK (total NOT IN ('NaN', 'Infinity', '-Infinity'))` keeps new
+ones out.
+
+Columns of type `real` and `double precision` hold these values in Kafka too,
+so they arrive as they are.
+
 ## How a table is copied
 
 A source copies a table's existing rows while it keeps streaming the

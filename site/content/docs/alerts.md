@@ -42,19 +42,20 @@ Admins set when the alerts about your applications,
 [Snowflake destinations](#snowflake-destinations) fire, on the Alerts page,
 and can turn each one off. Changes take effect within two minutes.
 
-| Alert                                | Fires when                                                                                                                                                     | Default    |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| A consumer group falls behind        | Its oldest unread message on a topic is older than the threshold, for a minute                                                                                 | 10 minutes |
-| A consumer group is stuck            | It has not committed on a topic for longer than the threshold, while messages wait for it and keep arriving                                                    | 15 minutes |
-| A client is throttled                | The brokers delay its requests for longer than the threshold at a time, for 5 minutes                                                                          | 100 ms     |
-| Requests fail                        | More than the threshold of a topic's requests, or of a producer's messages, fail, for 5 minutes                                                                | 5%         |
-| A source is behind its database      | A source has not read everything its database wrote for longer than the threshold, for 5 minutes                                                               | 15 minutes |
-| A source holds back a lot of history | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                                              | 20 GB      |
-| A source's slot is filling up        | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes                           | 50%        |
-| A schema change can break consumers  | A Postgres source's table, or a topic custom sources write, changed in a way that breaks consumers, until an admin acknowledges it; this one is only on or off | On         |
-| A destination's table is behind      | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                                             | 30 minutes |
-| A streaming table is behind          | A table of a streaming destination, or the source it follows, is behind for longer than the threshold, for 30 seconds                                          | 1 minute   |
-| A destination's table stopped        | A table is stopped, for 5 minutes; this one is only on or off                                                                                                  | On         |
+| Alert                                     | Fires when                                                                                                                                                     | Default    |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| A consumer group falls behind             | Its oldest unread message on a topic is older than the threshold, for a minute                                                                                 | 10 minutes |
+| A consumer group is stuck                 | It has not committed on a topic for longer than the threshold, while messages wait for it and keep arriving                                                    | 15 minutes |
+| A client is throttled                     | The brokers delay its requests for longer than the threshold at a time, for 5 minutes                                                                          | 100 ms     |
+| Requests fail                             | More than the threshold of a topic's requests, or of a producer's messages, fail, for 5 minutes                                                                | 5%         |
+| A source is behind its database           | A source has not read everything its database wrote for longer than the threshold, for 5 minutes                                                               | 15 minutes |
+| A source holds back a lot of history      | A database without `max_slot_wal_keep_size` keeps more of the source's history than the threshold, for 30 minutes                                              | 20 GB      |
+| A source's slot is filling up             | A database with `max_slot_wal_keep_size` keeps more of the source's history than the threshold's share of that limit, for 10 minutes                           | 50%        |
+| A schema change can break consumers       | A Postgres source's table, or a topic custom sources write, changed in a way that breaks consumers, until an admin acknowledges it; this one is only on or off | On         |
+| A source has numbers that can't be stored | A Postgres source read `NaN` or an infinite number in a `numeric` column, until a day after the last one; this one is only on or off                           | On         |
+| A destination's table is behind           | A table has not caught up with its source for longer than its destination's pace plus the threshold, for 5 minutes                                             | 30 minutes |
+| A streaming table is behind               | A table of a streaming destination, or the source it follows, is behind for longer than the threshold, for 30 seconds                                          | 1 minute   |
+| A destination's table stopped             | A table is stopped, for 5 minutes; this one is only on or off                                                                                                  | On         |
 
 ## A consumer group falls behind
 
@@ -209,6 +210,21 @@ how to make such changes safely.
 The alert resolves within two minutes of the last of the source's breaking
 and dangerous changes being acknowledged, and each topic's page keeps every
 change under Changes.
+
+### A source has numbers that can't be stored
+
+Columns of the source had `NaN` or an infinite number in the last day
+(`PostgresSourceNumbersLeftOut`), which Kafka's decimals can't hold. In an
+ordinary column the value arrived as null. In a table's primary key, the whole
+row was left out. Everything else keeps syncing.
+
+- The source's page names each table and column, and when it last happened.
+- [Numbers that can't be stored](postgres.md#numbers-that-cant-be-stored)
+  says how to replace them, and how to keep new ones out.
+
+The alert resolves a day after the last one. If your data has them on
+purpose, turn the alert off on the Alerts page; the source's page shows them
+still.
 
 ### A source has been paused for a day
 

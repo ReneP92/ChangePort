@@ -97,6 +97,7 @@ func recordAlertThresholds(tenant string, settings v1alpha1.AlertSettingsSpec) {
 		{"PostgresSourceSlotFilling", settings.SourceSlotFilling.Enabled, float64(settings.SourceSlotFilling.Percent) / 100},
 		{"PostgresSourceSchemaChangeBreaking", settings.SourceSchemaChange.Enabled, 1},
 		{"CustomSourceSchemaChangeBreaking", settings.SourceSchemaChange.Enabled, 1},
+		{"PostgresSourceNumbersLeftOut", settings.SourceNumbersLeftOut.Enabled, 1},
 		{"SnowflakeTableBehind", settings.DestinationBehind.Enabled, float64(settings.DestinationBehind.Seconds)},
 		{"SnowflakeStreamBehind", settings.DestinationStreamBehind.Enabled, float64(settings.DestinationStreamBehind.Seconds)},
 		{"SnowflakeTableStopped", settings.DestinationStopped.Enabled, 1},

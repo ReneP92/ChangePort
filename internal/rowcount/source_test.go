@@ -426,6 +426,28 @@ ALTER DATABASE app SET datestyle = 'German, DMY'; ALTER DATABASE app SET extra_f
 	}
 }
 
+// TestCountLeavesOutKeysThatCannotBeWritten: a row whose key has a NaN or an
+// infinity never reaches its topic, so it is not missing in the warehouse.
+func TestCountLeavesOutKeysThatCannotBeWritten(t *testing.T) {
+	postgrestest.Require(t)
+	s := startServer(t, postgrestest.OldestSupported)
+	s.run(t, `CREATE DOMAIN amount AS numeric;
+CREATE TABLE one (k numeric PRIMARY KEY); CREATE TABLE two (id int, k amount, v numeric, PRIMARY KEY (id, k));
+INSERT INTO one SELECT generate_series(-10, 10); INSERT INTO one VALUES ('NaN'), ('Infinity'), ('-Infinity');
+INSERT INTO two SELECT g, CASE g % 4 WHEN 0 THEN 'NaN' WHEN 1 THEN 'Infinity' WHEN 2 THEN '-Infinity' ELSE g::numeric END, 'NaN' FROM generate_series(1, 4000) g;`)
+	source := Source{Conn: s.role(t), Sleep: noRest, sizes: sizes{first: 100, least: 100, most: 100}}
+	for name, want := range map[string]int64{"one": 21, "two": 1000} {
+		shape, err := source.Describe(t.Context(), ordinary(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		count, err := source.Count(t.Context(), ordinary(name), shape, func(int64) {})
+		if err != nil || count.Rows() != want {
+			t.Errorf("%s has %d rows, %v, want %d", name, count.Rows(), err, want)
+		}
+	}
+}
+
 func TestDescribeNotesThePartitions(t *testing.T) {
 	postgrestest.Require(t)
 	for _, image := range []string{postgrestest.OldestSupported, postgrestest.Newest} {

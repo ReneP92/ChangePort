@@ -1689,6 +1689,21 @@ export interface components {
             message?: string;
             /** @description The changes of the table's schema that can hurt its topic's consumers and no admin acknowledged, oldest first */
             schemaChanges?: components["schemas"]["SchemaChangeNotice"][];
+            /** @description The columns that had a number in the last 7 days that cannot be written, such as NaN, by name; not in the list of sources, nor while Changeport cannot read its metrics */
+            numbersLeftOut?: components["schemas"]["NumbersLeftOut"][];
+        };
+        NumbersLeftOut: {
+            column: string;
+            /**
+             * @description Value, which arrived as null, or Row, as the column is in the table's key
+             * @enum {string}
+             */
+            lost: "Value" | "Row";
+            /**
+             * Format: date-time
+             * @description When the source last read one
+             */
+            lastAt: string;
         };
         SchemaChangeNotice: {
             /**
@@ -2203,6 +2218,7 @@ export interface components {
             sourceRetainedWAL: components["schemas"]["GigabytesThreshold"];
             sourceSlotFilling: components["schemas"]["PercentThreshold"];
             sourceSchemaChange: components["schemas"]["SwitchThreshold"];
+            sourceNumbersLeftOut: components["schemas"]["SwitchThreshold"];
             destinationBehind: components["schemas"]["SecondsThreshold"];
             destinationStreamBehind: components["schemas"]["SecondsThreshold"];
             destinationStopped: components["schemas"]["SwitchThreshold"];

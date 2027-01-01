@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import type { PostgresSource, SchemaChangeNotice, SourceTable, TableRef } from "@/api/client";
+import type {
+  NumbersLeftOut as LeftOut,
+  PostgresSource,
+  SchemaChangeNotice,
+  SourceTable,
+  TableRef,
+} from "@/api/client";
 import { CheckList } from "@/pages/sources/CheckList";
+import { withConfig } from "@/lib/withConfig";
+import { NumbersLeftOut } from "@/pages/sources/NumbersLeftOut";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
 import { SchemaChangeNotices } from "@/pages/sources/SchemaChanges";
 import { SnapshotState, StatusNote } from "@/pages/sources/SourcePage";
@@ -250,6 +258,36 @@ describe("SnapshotState", () => {
     );
     expect(screen.getByText("Waiting")).toBeDefined();
     expect(screen.getByText("The publication does not publish public.items.")).toBeDefined();
+  });
+});
+
+describe("NumbersLeftOut", () => {
+  const value: LeftOut = { column: "total", lost: "Value", lastAt: "2027-01-01T09:00:00Z" };
+  const row: LeftOut = { column: "id", lost: "Row", lastAt: "2027-01-01T09:01:00Z" };
+
+  test("names each column, and whether its value or its row was left out", () => {
+    render(withConfig(<NumbersLeftOut name="public.orders" columns={[row, value]} />));
+    const section = screen.getByRole("region", { name: "Numbers left out of public.orders" });
+    const [key, other, ...rest] = within(section).getAllByRole("listitem");
+    expect(rest).toHaveLength(0);
+    expect(key?.textContent).toStartWith(
+      "Row left outKey column id had NaN or an infinite number.",
+    );
+    expect(other?.textContent).toStartWith("NullColumn total had NaN or an infinite number, which");
+    expect(
+      within(section)
+        .getByRole("link", { name: /^What to do/ })
+        .getAttribute("href"),
+    ).toEndWith("/postgres.html#numbers-that-cant-be-stored");
+  });
+
+  test("shows nothing for a table without any, or while it is unknown", () => {
+    const { container, rerender } = render(
+      withConfig(<NumbersLeftOut name="public.orders" columns={[]} />),
+    );
+    expect(container.textContent).toBe("");
+    rerender(withConfig(<NumbersLeftOut name="public.orders" columns={undefined} />));
+    expect(container.textContent).toBe("");
   });
 });
 

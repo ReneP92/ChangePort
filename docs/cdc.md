@@ -334,6 +334,51 @@ include, so `Ready` keeps meaning that clients can connect.
     Debezium would skip but for `skipped.operations: none`: a Snowflake
     destination marks the table's rows deleted at it (snowflake.md).
 
+### Numbers that cannot be written
+
+Postgres's `numeric` holds `NaN` and, from Postgres 14 and without a
+precision, `Infinity` and `-Infinity`. Kafka Connect's decimals do not, and Debezium has no setting for
+them. Left alone (CHA-146, seen on Debezium 3.7.0):
+
+- in a primary key or a `NOT NULL` column, the connector's task fails, and
+  fails again on the same change after every restart, so the whole source
+  stops for good while its slot keeps WAL;
+- in a column with a default, the default lands in its place;
+- in an array, the whole array is null;
+- a table that has one in its key already cannot be copied.
+
+So each connector has two classes of ours (`images/connect/numerics`), which
+only work together:
+
+- **`NumericConverter`**, a Debezium converter, takes over `numeric` and
+  `numeric[]` columns. It gives them Debezium's own schemas and values, and
+  for the three numbers a marker, as a converter cannot tell whether a column
+  is in the key.
+- **`UnwritableNumerics`**, a transform that runs before the message is
+  written, takes the markers out. A row with one in its key is dropped, with
+  its deletes and tombstones. In any other column it writes null. A column
+  that may not be null, or has a default, which Apicurio's converter writes
+  for a null, becomes nullable without one, in that table's schema and until
+  the task starts again; the source controller notes it like a
+  `DROP NOT NULL` ([Schema changes](#schema-changes)). Other tables' messages
+  pass untouched, with the schemas they had.
+
+A marker that got past the transform would fail the task rather than be
+written. It also equals no number: Debezium holds each chunk of a copy by key,
+so a marker that equalled 0 would take the place of the row 0, which would
+then be dropped with it.
+
+**Telling the customer:** the transform keeps when a row last arrived with one
+in each column as a metric, `changeport_source_unwritable_numeric_timestamp_seconds`. The
+source's page lists the last 7 days', and `PostgresSourceNumbersLeftOut`
+alerts for a day. Row counts leave out the rows that were left out, so that
+they still find any other lost row (snowflake.md, Row counts).
+
+**Not covered:** an update that leaves a value above about 2 kB as it was does
+not send it again, and Debezium has no placeholder for that in a `numeric` or
+a `numeric[]`. As without our converter, it arrives as null, and in a
+`NOT NULL` column it stops the source.
+
 ### Hanging transactions
 
 A transaction hangs when a partition it wrote to never gets the marker that
@@ -1042,6 +1087,9 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
   - An added table, a partitioned one, arrives in full, and no other table
     is copied again.
   - A removed table's changes no longer reach its topic.
+  - A table with a `NaN` among its keys is copied without that row; `NaN`s
+    and infinities that stream into its key and a `NOT NULL` column leave the
+    source running, and the next row arrives.
   - A Confluent client decodes the messages through the registry gateway
     with the customer's credentials. It sees the gateway refuse deleting the
     source's schemas, changing their compatibility, a wrong password, and

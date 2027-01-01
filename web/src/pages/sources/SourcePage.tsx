@@ -22,6 +22,7 @@ import { CustomerArea } from "@/pages/CustomerArea";
 import { AddTablesDialog } from "@/pages/sources/AddTablesDialog";
 import { DeleteSourceDialog } from "@/pages/sources/DeleteSourceDialog";
 import { EgressAddresses } from "@/pages/sources/EgressAddresses";
+import { NumbersLeftOut } from "@/pages/sources/NumbersLeftOut";
 import { PasswordDialog } from "@/pages/sources/PasswordDialog";
 import { PhaseBadge } from "@/pages/sources/PhaseBadge";
 import { RemoveTablesDialog } from "@/pages/sources/RemoveTablesDialog";
@@ -195,6 +196,10 @@ function TablesCard({
                 </span>
               </div>
               <SnapshotState table={table} />
+              <NumbersLeftOut
+                name={`${table.schema}.${table.name}`}
+                columns={table.numbersLeftOut}
+              />
               <SchemaChanges
                 source={source.name}
                 target={{ schema: table.schema, name: table.name }}
