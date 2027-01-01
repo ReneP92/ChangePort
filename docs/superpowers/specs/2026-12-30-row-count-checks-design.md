@@ -258,16 +258,44 @@ the third run's data, one comparison per change gave the same result.
 destination without any change wakes it once a day for all of its tables, about
 a minute, or half a credit a month (calculated).
 
-## Check first
+## What the pipeline showed
 
-Before building on them, in the real pipeline on kind:
+On 31 December 2026, in the real pipeline on kind, with Postgres 14.24 and
+18.6 as sources:
 
-| Question | If the answer is bad |
-| --- | --- |
-| Does the transaction ID in Debezium's `source.txId` match Postgres' snapshots, also for savepoints and after it wraps at 4 billion? | Extend it with the epoch of the snapshots around it, or compare commit positions instead |
-| Is a change always in Kafka once the slot has confirmed its position? | Wait for a marker of our own in the topic |
-| How fast does the sink read a topic for keys and transaction IDs only? | Read it alongside the count, or limit runs on very busy tables |
-| Do pieces of a partitioned table stay short with many partitions? | Count partition by partition |
+- **The transaction ID matches.** `source.txId` was the lower half of
+  `pg_current_xact_id()` for all 10,800 rows, in plain transactions, with
+  savepoints, nested ones and ones rolled back, and across the 4 billion
+  mark, which both servers passed during the test. Widened with the
+  snapshots around it, it is exact.
+- **A change is in Kafka once the slot has confirmed it.** 4,000 rows,
+  written among 200 other changes a second, were all before the topic's end
+  by then, half of them while Kafka Connect was killed ten times. So the run
+  waits for the slot, without a marker of its own. The wait was 0.3 s in the
+  middle and 18 s at most after a kill.
+- **A quiet database** confirms within 19 s, thanks to the sources'
+  heartbeats.
+- **Reading the topic** runs at about 40,000 changes of 1 KB a second, where
+  the network is the limit: the sink's decoder is as fast as reading only the
+  key, the operation and the transaction ID. The heap stayed under 90 MB. A
+  table with 1,000 changes a second, counted for an hour, is read in a minute
+  and a half (calculated). It was measured with 200,000 changes.
+- **Partitions** are counted as one table. 20 million rows in 1,000
+  partitions, in pieces of 100,000 rows:
+
+| | Median | Slowest | In all |
+| --- | --- | --- | --- |
+| An ordinary table | 29 ms | 131 ms | 6.5 s |
+| The partitions' column first in the key | 31 ms | 337 ms | 7.0 s |
+| The partitions' column last in the key | 75 ms | 233 ms | 15.9 s |
+
+  The last is more than twice as slow as an ordinary table, as each piece
+  merges all partitions, but every piece stays far below its limits. Counting
+  partition by partition would need bounds for each, for little.
+- **Snowflake's count and position belong together:** 200 of 200 counts in
+  one statement, while a transaction of 1,000 rows committed all the time.
+- **Cloning** works as the destination's role for a table it made and for one
+  handed over to it.
 
 ## Proof
 
@@ -322,4 +350,4 @@ Two choices follow from what was found on the way:
 Names of fields, metrics and packages beyond those given; how a piece's
 boundary is written for keys of several columns; batch sizes for comparing
 keys; how the ranges are cut from the pieces; the order of work after the
-checks above.
+results above.
