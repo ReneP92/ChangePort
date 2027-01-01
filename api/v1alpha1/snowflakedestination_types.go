@@ -469,6 +469,10 @@ type TableRowCheck struct {
 	RequestedAt string `json:"requestedAt,omitempty"`
 }
 
+// Difference is how many rows more Snowflake has than Postgres, or less if
+// negative, besides those known since the table's partitions changed.
+func (c *TableRowCheck) Difference() int64 { return c.Snowflake - c.Postgres - c.Known }
+
 // RowCheckRange is a range of a table's keys whose rows differ.
 type RowCheckRange struct {
 	// After is the key the range begins after; empty for the first.

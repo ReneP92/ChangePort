@@ -297,3 +297,28 @@ destination's page says why for each table, and what to do; see
 [When a table stops](snowflake.md#when-a-table-stops). A stopped table's
 changes wait in Kafka for as long as its topic keeps them, and land once it
 resumes.
+
+### A destination's row counts differ
+
+Tables of the destination have fewer or more rows in Snowflake than in
+Postgres (`SnowflakeRowCountsDiffer`). Changeport
+[counts both](snowflake.md#row-counts) about once a day, and counted twice
+before telling you. We are told at the same moment, and look into it at once.
+
+The destination's page says which table, how many rows are missing or too
+many, when both were counted, and which ranges of keys they are in, where the
+key is a number, a UUID or a date.
+
+- **Did somebody change the warehouse table?** Rows deleted from it or
+  inserted into it by hand count as a difference. Snowflake's query history
+  says who did.
+- **The saved copy:** before it told you, Changeport saved a copy of the
+  warehouse table beside it, which the page names. It shows what was wrong
+  even after the table is repaired. Snowflake bills its storage only for what
+  the table has changed since, and Changeport drops it after 14 days.
+- **To repair the table,** [resync](snowflake.md#resyncing-a-table) it: it
+  then holds what Postgres has, and the alert ends with the check that
+  follows. The saved copy stays.
+
+The alert goes on while you pause the destination, as the rows still differ.
+Turning it off silences it for you only.

@@ -319,12 +319,14 @@ drops them. A destination that is deleted leaves them in place.
 - **What it may reach** (the template's NetworkPolicy): DNS, the brokers'
   internal listener, the schema registry, the Kubernetes API, and the
   internet on 443 for Snowflake and on 80 for the OCSP responders that tell
-  its driver whether Snowflake's certificates are revoked. Only
+  its driver whether Snowflake's certificates are revoked, and on the ports
+  of the Postgres databases whose rows it [counts](#row-counts). Only
   VictoriaMetrics may reach it, for its metrics.
 - **What it may do in Kubernetes** (its Role): read the namespace's
   destinations and sources, write the destinations' status, and read only
-  the destinations' key Secrets, by name. With no destination it would
-  read every Secret, so the template renders no sink then.
+  the destinations' key Secrets, by name, and, with a destination of a
+  Postgres source, the Secret of the sources' passwords. With no destination
+  it would read every Secret, so the template renders no sink then.
 - **Metrics:** each destination's tables' rows, batches and bytes merged,
   how long each batch took, latest change, last catch-up, whether stopped,
   and failures by kind (authentication, account, privileges, a suspended
@@ -337,7 +339,8 @@ drops them. A destination that is deleted leaves them in place.
 - **Alerts** ([alerts.md](alerts.md)): the customer hears when a
   destination's table is behind its source for longer than its pace and a
   threshold they set, unless nothing waits for it, or stopped; operators when the sink is down, keeps
-  restarting or failing, or a table is two hours later than its pace, each
+  restarting or failing, or a table is two hours later than its pace; and
+  both at once when a table's [row counts](#row-counts) differ, each
   with its section of [runbook.md](runbook.md). The rules are in
   `deploy/base/alerting/rules/snowflake-destinations.yaml`.
 - **The timeline** ([timeline.md](timeline.md)) shows a destination's
@@ -917,8 +920,8 @@ what is measured on the way:
 - **A custom source's topic** has no database to compare with: what its
   programs have not sent is not known.
 - **Nothing here reads Snowflake,** so watching costs the customer no
-  credits. Whether the rows themselves match is
-  [CHA-142](https://linear.app/personal-rp501/issue/CHA-142).
+  credits. Whether the rows are all there is what the
+  [row counts](#row-counts) tell.
 
 How soon it shows, at worst by the steps' intervals, and as the browser test
 measured it on kind (`web/e2e/clerk/destinations.spec.ts`, eight runs):
@@ -932,6 +935,74 @@ Once the source may read again, a table without changes says that it is up to
 date after 50 to 61 seconds (four runs): the connector reconnects, and then
 the lag is measured anew. Until the slot confirms again it says "Can't
 confirm", and from then until the new lag "Can't tell right now".
+
+## Row counts
+
+The sink counts each table of a Postgres source in Postgres and in Snowflake
+about once a day, and compares the two exactly, whatever is written
+meanwhile, so that a row Changeport lost, or landed twice, is found within a
+day (CHA-142; the design and its measurements are in
+[2026-12-30-row-count-checks-design.md](superpowers/specs/2026-12-30-row-count-checks-design.md)).
+Custom sources' topics have no database to compare with.
+
+**One check** (`internal/rowcount`, `internal/sink/checkrun.go`):
+
+1. Postgres is counted in pieces along the primary key, each a query of its
+   own, with the snapshot it saw. A piece aims at 100 ms, between 1,000 and
+   100,000 rows, and the check rests three times as long after each, so that
+   it keeps one connection busy for at most a quarter of the time. No
+   transaction spans two pieces, so nothing holds back the database's
+   cleanup.
+2. Once the source has read up to where the count ended, and the warehouse
+   table has the topic up to there, Snowflake is counted in one statement,
+   with the offset the table had then.
+3. The changes of the topic between the two, from 10 minutes before the
+   count, correct it: each transaction's changes count for a piece only if
+   its snapshot did not see them.
+4. If the counts differ, the sink first saves a copy of the warehouse table,
+   `_CHANGEPORT_COUNTED_<key>`, with Snowflake's `CLONE`. It then finds the
+   ranges of keys that differ, where the key is a number, a UUID or a date,
+   and counts both sides a second time. Only a difference found twice is
+   one; a first count that differed and a second that did not is logged, as
+   a fault of ours.
+
+**When** (`internal/sink/checks.go`, `checkplan.go`): as soon as a first
+copy or a resync has landed, daily after that, and when an admin asks
+(the annotation `changeport.io/row-check-requested`), which also has the
+table catch up at once. One table of a customer is counted in Postgres at a
+time. Snowflake is counted right after the table merged changes, while the
+warehouse runs anyway; the tables without changes are counted together, which
+wakes the warehouse once a day at most. An attempt without a result is made
+again after an hour, then after two, four and so on up to a day, as counting
+a large table in vain costs the database as much.
+
+**What is kept,** in the destination's status, per table: the last result
+(`Match`, `Known` or `Differs`), both counts, when, up to 10 ranges, the
+copy's name, and why the last attempt gave no result. A check without a
+result never replaces the last one: a difference stays, and its alerts fire,
+until a check matches or the table is resynced. Logs and status hold counts
+and ranges of keys, no other values, and never a range of text keys.
+
+**Partitions.** Postgres publishes nothing when a partition is dropped,
+detached, attached or truncated by itself, so Snowflake keeps, or lacks, its
+rows. A difference first seen after the table's partitions changed is
+`Known`, and does not alert; from then on the counts must differ by exactly
+that much. A loss between the same two checks as such a change is hidden in
+it.
+
+**What equal counts do not prove:** that the rows' values match, or that no
+row is missing while another is one too many. The console and the docs say
+that row counts match, never that tables are identical.
+
+**What it may do:** the sink signs in to the source's database as the
+source's role, with the password the Connect worker uses, from the same
+addresses; the setup SQL grants nothing more. `cdc.Guard` keeps it from
+private addresses, as it does the other programs that connect to customers'
+databases.
+
+**The alerts** ([alerts.md](alerts.md)): `SnowflakeRowCountsDiffer` tells
+the customer, and `SnowflakeRowsLostOrExtra` pages us, in the same
+evaluation ([runbook.md](runbook.md#a-snowflake-tables-row-counts-differ)).
 
 ## The console's API
 

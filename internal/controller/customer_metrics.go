@@ -100,6 +100,7 @@ func recordAlertThresholds(tenant string, settings v1alpha1.AlertSettingsSpec) {
 		{"SnowflakeTableBehind", settings.DestinationBehind.Enabled, float64(settings.DestinationBehind.Seconds)},
 		{"SnowflakeStreamBehind", settings.DestinationStreamBehind.Enabled, float64(settings.DestinationStreamBehind.Seconds)},
 		{"SnowflakeTableStopped", settings.DestinationStopped.Enabled, 1},
+		{"SnowflakeRowCountsDiffer", settings.DestinationRowCounts.Enabled, 1},
 	}
 	for _, t := range thresholds {
 		if t.enabled {

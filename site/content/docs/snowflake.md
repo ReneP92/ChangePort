@@ -246,6 +246,44 @@ A warehouse you run for other work anyway costs only the seconds each
 catch-up takes. The first copy of each table costs the time it takes,
 once.
 
+## Row counts
+
+About once a day, Changeport counts each table of a Postgres source in your
+database and in Snowflake, and compares the two. The destination's page shows
+the last result, such as "1,204,311 rows in both". A table is counted for the
+first time as soon as its first copy has landed, and again after every
+resync. Admins can also choose **Check now**, which brings the table up to
+date first.
+
+- **Writes meanwhile do not matter.** Changeport works out which changes each
+  count had seen, so a busy table compares as exactly as a quiet one. Rows
+  deleted in Postgres, which [stay marked](#deletes-and-changeports-columns)
+  in Snowflake, do not count.
+- **On your database** it reads the primary key in short queries, one table
+  at a time, over one connection that rests most of the time. It uses the
+  user and the access your source has already.
+- **In Snowflake** it counts right after a catch-up, while the warehouse runs
+  anyway. A destination without any changes wakes its warehouse for it once a
+  day at most.
+- **When the counts differ,** Changeport counts again to be sure, and then
+  [alerts](alerts.md#a-destinations-row-counts-differ) you and us at the same
+  time.
+- **"Not checked"** always says why, such as a policy that hides rows from
+  Changeport, and when the counts last matched. It is no match.
+
+**What matching counts do not prove:** that every value is the same, or that
+no row is missing while another is one too many.
+
+**Partitions you drop, detach, attach or truncate** in Postgres send no
+changes, so Snowflake keeps the rows of a dropped partition, and lacks those
+of one attached with rows in it. The page then shows the difference with its
+reason, without an alert, and the next checks expect exactly that difference.
+Rows lost between the same two checks as such a change would be hidden in it.
+A [resync](#resyncing-a-table) makes the table equal to Postgres again.
+
+A custom source's topics have no database to compare with, and are not
+counted.
+
 ## When a table stops
 
 A table that cannot land stops, with why and what to do on the

@@ -177,9 +177,10 @@ while IFS= read -r file; do
   # metrics' labels, which describe each metric the alerts use, all of which
   # Go's tests check.
   docs/runbook.md | docs/timeline.md | docs/metrics-labels.md) mark "$file" go ;;
-  # The other docs and notes, which only the text checks read; they run for
-  # every change.
-  docs/* | *.md) ;;
+  # The other docs and notes, which only the text checks read, and the
+  # alerts' tests, which only the alerting check runs; both run for every
+  # change.
+  docs/* | *.md | hack/alerting-tests/*) ;;
   # The platform: Go, the manifests, the scripts, and the images built from
   # Go.
   *) mark "$file" go "${suites[@]}" console images ;;

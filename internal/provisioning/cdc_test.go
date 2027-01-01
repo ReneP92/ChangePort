@@ -765,8 +765,8 @@ func TestRenderSnowflakeSink(t *testing.T) {
 			secrets, _, _ = unstructured.NestedStringSlice(rule, "resourceNames")
 		}
 	}
-	if strings.Join(secrets, " ") != "changeport-snowflake-key-warehouse" {
-		t.Errorf("the sink may read the Secrets %v, want only the destination's key", secrets)
+	if strings.Join(secrets, " ") != "changeport-snowflake-key-warehouse changeport-connect-sources" {
+		t.Errorf("the sink may read the Secrets %v, want only the destination's key and the sources' passwords", secrets)
 	}
 	// Only the topics of the sources the destinations deliver, of those the
 	// customer has.
@@ -809,7 +809,7 @@ func TestRenderSnowflakeSink(t *testing.T) {
 	}
 	containers, _, _ := unstructured.NestedSlice(objectNamed(t, objects, "Deployment", Sink).Object, "spec", "template", "spec", "containers")
 	args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
-	if want := "-namespace=customer-acme -bootstrap=acme-kafka-bootstrap.customer-acme.svc:9093 -registry-url=http://changeport-registry:8080"; strings.Join(args, " ") != want {
+	if want := "-namespace=customer-acme -bootstrap=acme-kafka-bootstrap.customer-acme.svc:9093 -registry-url=http://changeport-registry:8080 -allow-private-databases"; strings.Join(args, " ") != want {
 		t.Errorf("sink args = %v", args)
 	}
 
@@ -825,6 +825,72 @@ func TestRenderSnowflakeSink(t *testing.T) {
 				t.Errorf("%s renders %s %s", name, obj.GetKind(), obj.GetName())
 			}
 		}
+	}
+}
+
+// The sink counts the rows of the Postgres sources its destinations deliver
+// (docs/snowflake.md, Row counts): it reaches their databases' ports on the
+// internet, and reads their passwords. A customer who only has destinations
+// of custom sources gives it neither.
+func TestTheSinkReachesTheDatabasesItCounts(t *testing.T) {
+	at := func(name string, port int) Source {
+		connector := *sources[0].Connector
+		connector.Name, connector.Port = name+"-x1y2z3", port
+		return Source{Name: name, Connector: &connector}
+	}
+	spec := Spec{
+		CustomerID: "acme", Profile: ProductionProfile, Platform: EKSProdPlatform, KubernetesAPI: kindAPIServer,
+		Sources:       []Source{at("app", 6432), at("billing", 5432), at("crm", 6432), at("unread", 7432), {Name: "pending"}},
+		CustomSources: []CustomSource{{Name: "shop", Topics: []string{"orders"}}},
+		Destinations:  []Destination{{Name: "custom", CustomSource: "shop", Topics: []string{"orders"}}},
+	}
+	spec.Platform.ConnectImage, spec.Platform.SinkImage = "connect", "sink"
+	access := func(spec Spec) (ports []string, private, password bool) {
+		objects := renderSpec(t, spec)
+		egress, _, _ := unstructured.NestedSlice(objectNamed(t, objects, "NetworkPolicy", Sink).Object, "spec", "egress")
+		for _, e := range egress {
+			rule, _ := e.(map[string]any)
+			to, _, _ := unstructured.NestedSlice(rule, "to")
+			for _, peer := range to {
+				if cidr, _, _ := unstructured.NestedString(peer.(map[string]any), "ipBlock", "cidr"); cidr == "0.0.0.0/0" {
+					except, _, _ := unstructured.NestedStringSlice(peer.(map[string]any), "ipBlock", "except")
+					if !slices.Equal(except, privateRanges) {
+						t.Errorf("the sink reaches the internet except %v, want %v", except, privateRanges)
+					}
+					open, _, _ := unstructured.NestedSlice(rule, "ports")
+					for _, p := range open {
+						ports = append(ports, fmt.Sprint(p.(map[string]any)["port"]))
+					}
+				}
+				if name, _, _ := unstructured.NestedString(peer.(map[string]any), "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); name == "source-postgres" {
+					private = true
+				}
+			}
+		}
+		rules, _, _ := unstructured.NestedSlice(objectNamed(t, objects, "Role", Sink).Object, "rules")
+		for _, r := range rules {
+			names, _, _ := unstructured.NestedStringSlice(r.(map[string]any), "resourceNames")
+			password = password || slices.Contains(names, ConnectSourcesSecret)
+		}
+		return ports, private, password
+	}
+	if ports, private, password := access(spec); strings.Join(ports, " ") != "443 80" || private || password {
+		t.Errorf("for a custom source, the sink reaches the ports %v, private databases %v, and reads the passwords %v", ports, private, password)
+	}
+	for _, source := range []string{"app", "billing", "crm", "pending"} {
+		spec.Destinations = append(spec.Destinations, Destination{Name: "of-" + source, Source: source})
+	}
+	if ports, private, password := access(spec); strings.Join(ports, " ") != "443 80 5432 6432" || private || !password {
+		t.Errorf("for Postgres sources, the sink reaches the ports %v, private databases %v, and reads the passwords %v", ports, private, password)
+	}
+	// On kind, a database of the cluster stands in for customers'.
+	spec.Profile, spec.Platform = DevProfile, KindPlatform
+	if _, private, _ := access(spec); !private {
+		t.Error("on kind, the sink does not reach the databases that stand in for customers'")
+	}
+	spec.Destinations = spec.Destinations[:1]
+	if _, private, _ := access(spec); private {
+		t.Error("on kind, the sink reaches databases it does not count")
 	}
 }
 
@@ -859,7 +925,7 @@ func TestReconcilePrunesTheSinkWithTheLastDestination(t *testing.T) {
 		t.Errorf("removing one of two destinations deleted %v", cluster.deleted)
 	}
 	rules, _, _ := unstructured.NestedSlice(cluster.objects[fakeKey(roleGVK, spec.Namespace(), Sink)].Object, "rules")
-	if names, _, _ := unstructured.NestedStringSlice(rules[len(rules)-1].(map[string]any), "resourceNames"); !slices.Equal(names, []string{"changeport-snowflake-key-warehouse"}) {
+	if names, _, _ := unstructured.NestedStringSlice(rules[len(rules)-1].(map[string]any), "resourceNames"); !slices.Equal(names, []string{"changeport-snowflake-key-warehouse", ConnectSourcesSecret}) {
 		t.Errorf("the sink may read %v", names)
 	}
 

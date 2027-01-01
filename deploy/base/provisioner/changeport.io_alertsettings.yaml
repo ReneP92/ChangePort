@@ -107,6 +107,17 @@ spec:
                     minimum: 60
                     type: integer
                 type: object
+              destinationRowCounts:
+                default: {}
+                description: |-
+                  DestinationRowCounts is the alert on a Snowflake destination whose
+                  tables hold fewer or more rows than their Postgres source.
+                properties:
+                  enabled:
+                    default: true
+                    description: Enabled turns the alert on.
+                    type: boolean
+                type: object
               destinationStopped:
                 default: {}
                 description: |-

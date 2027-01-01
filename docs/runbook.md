@@ -1364,3 +1364,46 @@ alert. Its `reason` says where to look: `destination` is this section, and
    ```bash
    kubectl -n customer-c-7f3k2q rollout restart deploy/changeport-sink
    ```
+
+## A Snowflake table's row counts differ
+
+Alert: `SnowflakeRowsLostOrExtra` (for operators), and
+`SnowflakeRowCountsDiffer` (the customer's, which fires at the same time).
+
+The sink counted a table in Postgres and in Snowflake twice, and both times
+Snowflake had fewer or more rows ([snowflake.md](snowflake.md#row-counts)).
+No change of the table's partitions explains it. Either Changeport lost rows
+or landed them twice, or somebody changed the warehouse table by hand. The
+customer has been told, so answer them first, and do not ask them to resync
+before the cause is known, unless they need the rows now: the copy the sink
+saved keeps the evidence either way.
+
+1. **See what differs:** the table's status has both counts, when they were
+   taken, the ranges of keys that differ, and the copy's name.
+
+   ```bash
+   kubectl -n customer-c-7f3k2q get snowflakedestination warehouse -o json |
+     jq '.status.tables[] | select(.rowCheck.result == "Differs") | {schema, name, rowCheck}'
+   ```
+
+2. **Did somebody change the table?** Ask the customer for the statements on
+   it that Changeport's user did not run, from Snowflake's
+   `ACCOUNT_USAGE.QUERY_HISTORY` (up to 45 minutes late), such as a `DELETE`,
+   an `INSERT` or a restored table. That is the only cause that is not ours.
+3. **Which rows:** in the ranges, compare the keys in Postgres with those in
+   the saved copy. Only the customer can run that; rows too many have
+   `_CHANGEPORT_OFFSET` and `_CHANGEPORT_SYNCED_AT`, which say which
+   change landed them, and when.
+4. **Follow one missing key** through the topic, which keeps its changes for
+   the source's retention: is its change there
+   ([cdc.md](cdc.md))? If it is, the sink lost it; if not, the source did.
+   The sink's log says what it did at that time, with `destination` and
+   `table`.
+5. **Repair:** a resync from the destination's page replaces the table with
+   what Postgres has, and the check after it ends both alerts. The copy
+   stays for 14 days after the difference was found. Download what you need
+   of it before then.
+
+A difference of a whole partition's rows that alerted all the same is one
+whose partition was dropped after the source copied the table and before the
+destination was added: nothing had noted its partitions yet. A resync ends it.

@@ -36,6 +36,7 @@ expect "hack/terraform.sh" terraform
 expect "README.md" ""
 expect "docs/PROJECT_PLAN.md" ""
 expect "docs/runbook.md" go
+expect "hack/alerting-tests/snowflake-row-counts.yaml" ""
 expect "docs/metrics-labels.md" go
 expect "images/kafka/Dockerfile" kafka_image e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console console_destinations
 expect "images/connect/Dockerfile" connect_image e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations e2e_debezium console console_destinations

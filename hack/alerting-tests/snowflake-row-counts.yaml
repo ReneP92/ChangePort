@@ -1,0 +1,81 @@
+# The alerts on row counts that differ (docs/snowflake.md, Row counts), as
+# vmalert-tool evaluates them and renders their texts (hack/alerting-check.sh).
+# The provisioner's series: acme's warehouse differs in two tables from
+# minute 5 to minute 20, when a check of each matched, and its lake in one
+# row; globex turned the alert off. One of warehouse's tables is exported by
+# two pods of the provisioner, as while it rolls out.
+rule_files:
+  - /rules/snowflake-destinations.yaml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'changeport_alert_threshold{alert="SnowflakeRowCountsDiffer", tenant="acme", cluster="c1", env="test"}'
+        values: "1x80"
+      - series: 'changeport_destination_row_difference{tenant="acme", cluster="c1", env="test", instance="a", destination="warehouse", table="public.orders"}'
+        values: "_x9 1204311x29 stale"
+      - series: 'changeport_destination_row_difference{tenant="acme", cluster="c1", env="test", instance="b", destination="warehouse", table="public.orders"}'
+        values: "_x9 1204311x29 stale"
+      - series: 'changeport_destination_row_difference{tenant="acme", cluster="c1", env="test", instance="a", destination="warehouse", table="public.lines"}'
+        values: "_x9 12x29 stale"
+      - series: 'changeport_destination_row_difference{tenant="acme", cluster="c1", env="test", instance="a", destination="lake", table="public.orders"}'
+        values: "1x80"
+      - series: 'changeport_destination_row_difference{tenant="globex", cluster="c1", env="test", instance="a", destination="mart", table="public.orders"}'
+        values: "3x80"
+    alert_rule_test:
+      - eval_time: 4m
+        groupname: snowflake-destinations
+        alertname: SnowflakeRowCountsDiffer
+        exp_alerts:
+          - exp_labels: {severity: warn, audience: customer, cluster: c1, env: test, tenant: acme, destination: lake}
+            exp_annotations:
+              <<: &customer
+                description: "Counted twice, tables of the destination have fewer or more rows in Snowflake than in Postgres. The destination's page says which, how many rows, and where Changeport saved a copy of each table. Changeport's operators were told at the same time. A resync replaces a table with what Postgres has."
+                docs: alerts.html#a-destinations-row-counts-differ
+              summary: "1 row in 1 table of Snowflake destination lake differs from Postgres"
+      - eval_time: 4m
+        groupname: snowflake-destinations
+        alertname: SnowflakeRowsLostOrExtra
+        exp_alerts:
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: acme, destination: lake}
+            exp_annotations:
+              <<: &operator
+                description: "Counted twice, tables have fewer or more rows in Snowflake than in Postgres, which no partition change explains: Changeport lost or duplicated rows, or somebody else changed the warehouse table. The sink saved a copy of each table before the customer could resync it."
+                runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-tables-row-counts-differ
+              summary: "1 row in 1 table of acme's Snowflake destination lake differs from Postgres"
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: globex, destination: mart}
+            exp_annotations: {<<: *operator, summary: "3 rows in 1 table of globex's Snowflake destination mart differ from Postgres"}
+      # Both fire in the first evaluation that finds the difference.
+      - eval_time: 5m
+        groupname: snowflake-destinations
+        alertname: SnowflakeRowCountsDiffer
+        exp_alerts:
+          - exp_labels: {severity: warn, audience: customer, cluster: c1, env: test, tenant: acme, destination: lake}
+            exp_annotations: {<<: *customer, summary: "1 row in 1 table of Snowflake destination lake differs from Postgres"}
+          - exp_labels: {severity: warn, audience: customer, cluster: c1, env: test, tenant: acme, destination: warehouse}
+            exp_annotations: {<<: *customer, summary: "1204323 rows in 2 tables of Snowflake destination warehouse differ from Postgres"}
+      - eval_time: 5m
+        groupname: snowflake-destinations
+        alertname: SnowflakeRowsLostOrExtra
+        exp_alerts:
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: acme, destination: lake}
+            exp_annotations: {<<: *operator, summary: "1 row in 1 table of acme's Snowflake destination lake differs from Postgres"}
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: acme, destination: warehouse}
+            exp_annotations: {<<: *operator, summary: "1204323 rows in 2 tables of acme's Snowflake destination warehouse differ from Postgres"}
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: globex, destination: mart}
+            exp_annotations: {<<: *operator, summary: "3 rows in 1 table of globex's Snowflake destination mart differ from Postgres"}
+      # And end once the checks match.
+      - eval_time: 25m
+        groupname: snowflake-destinations
+        alertname: SnowflakeRowCountsDiffer
+        exp_alerts:
+          - exp_labels: {severity: warn, audience: customer, cluster: c1, env: test, tenant: acme, destination: lake}
+            exp_annotations: {<<: *customer, summary: "1 row in 1 table of Snowflake destination lake differs from Postgres"}
+      - eval_time: 25m
+        groupname: snowflake-destinations
+        alertname: SnowflakeRowsLostOrExtra
+        exp_alerts:
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: acme, destination: lake}
+            exp_annotations: {<<: *operator, summary: "1 row in 1 table of acme's Snowflake destination lake differs from Postgres"}
+          - exp_labels: {severity: page, audience: operator, cluster: c1, env: test, tenant: globex, destination: mart}
+            exp_annotations: {<<: *operator, summary: "3 rows in 1 table of globex's Snowflake destination mart differ from Postgres"}

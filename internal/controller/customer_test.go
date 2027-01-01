@@ -494,6 +494,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	if got := threshold("SnowflakeTableStopped"); got != 1 {
 		t.Errorf("the table stopped alert = %v, want 1 for on", got)
 	}
+	if got := threshold("SnowflakeRowCountsDiffer"); got != 1 {
+		t.Errorf("the row counts alert = %v, want 1 for on", got)
+	}
 	if got := threshold("SnowflakeStreamBehind"); got != 60 {
 		t.Errorf("default streaming threshold = %v, want 60 seconds", got)
 	}
@@ -508,6 +511,7 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	settings.Spec.SourceSlotFilling.Enabled = false
 	settings.Spec.DestinationStopped.Enabled = false
 	settings.Spec.DestinationStreamBehind.Enabled = false
+	settings.Spec.DestinationRowCounts.Enabled = false
 	settings.Spec.SourceSchemaChange.Enabled = false
 	if err := c.Create(t.Context(), settings); err != nil {
 		t.Fatal(err)
@@ -529,6 +533,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	}
 	if alertThreshold.DeleteLabelValues("acme", "SnowflakeTableStopped") {
 		t.Error("the table stopped alert is off, but has a threshold")
+	}
+	if alertThreshold.DeleteLabelValues("acme", "SnowflakeRowCountsDiffer") {
+		t.Error("the row counts alert is off, but has a threshold")
 	}
 	if alertThreshold.DeleteLabelValues("acme", "SnowflakeStreamBehind") {
 		t.Error("the streaming alert is off, but has a threshold")

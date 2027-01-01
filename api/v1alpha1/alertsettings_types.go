@@ -182,6 +182,15 @@ type DestinationStoppedAlert struct {
 	Enabled bool `json:"enabled"`
 }
 
+// DestinationRowCountsAlert is the alert on a Snowflake destination whose
+// tables hold fewer or more rows than their Postgres source.
+type DestinationRowCountsAlert struct {
+	// Enabled turns the alert on.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+}
+
 // AlertReceiver is where else a customer's alerts go: a write-once Secret of
 // type AlertReceiverSecretType in the customer's namespace, which the
 // console writes and only the provisioner reads.
@@ -282,6 +291,12 @@ type AlertSettingsSpec struct {
 	// +optional
 	DestinationStopped DestinationStoppedAlert `json:"destinationStopped"`
 
+	// DestinationRowCounts is the alert on a Snowflake destination whose
+	// tables hold fewer or more rows than their Postgres source.
+	// +kubebuilder:default={}
+	// +optional
+	DestinationRowCounts DestinationRowCountsAlert `json:"destinationRowCounts"`
+
 	// Receivers are where the alerts go besides the console.
 	// +kubebuilder:default={}
 	// +optional
@@ -303,6 +318,8 @@ var DefaultAlertSettings = AlertSettingsSpec{
 
 	DestinationBehind:  DestinationBehindAlert{Enabled: true, Seconds: 1800},
 	DestinationStopped: DestinationStoppedAlert{Enabled: true},
+
+	DestinationRowCounts: DestinationRowCountsAlert{Enabled: true},
 
 	DestinationStreamBehind: DestinationStreamBehindAlert{Enabled: true, Seconds: 60},
 }
