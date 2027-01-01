@@ -45,6 +45,9 @@ type Change struct {
 	// Row is the row's columns after the change, by field name, or for a
 	// delete those of the row's key before it; nil for a truncate.
 	Row map[string]any
+	// XID is the lower half of the ID of the Postgres transaction that made
+	// the change; 0 for a row a snapshot read.
+	XID uint32
 	// CommittedAt is when the change committed in Postgres, or when the
 	// snapshot read the row; for a custom source's topic, when it was
 	// written, as its Kafka timestamp says.
@@ -143,7 +146,7 @@ func (d *Decoder) Decode(ctx context.Context, at Place, key, value []byte) (Chan
 		return Change{}, false, fmt.Errorf("%w: the change at %s: %w", ErrUndecodable, at, err)
 	}
 	op, _ := envelope["op"].(string)
-	change := Change{Offset: at.Offset, Partition: at.Partition, partitioned: at.Partitioned, Op: Op(firstByte(op)), CommittedAt: committedAt(envelope)}
+	change := Change{Offset: at.Offset, Partition: at.Partition, partitioned: at.Partitioned, Op: Op(firstByte(op)), CommittedAt: committedAt(envelope), XID: transaction(envelope)}
 	switch change.Op {
 	case OpTruncate:
 		return change, true, nil
@@ -201,15 +204,21 @@ func record(v any) map[string]any {
 // microseconds where Debezium gives them.
 func committedAt(envelope map[string]any) time.Time {
 	source, _ := envelope["source"].(map[string]any)
-	if us, ok := source["ts_us"].(map[string]any); ok {
-		if n, ok := us["long"].(int64); ok {
-			return time.UnixMicro(n).UTC()
-		}
+	if us, ok := source["ts_us"].(int64); ok {
+		return time.UnixMicro(us).UTC()
 	}
 	if ms, ok := source["ts_ms"].(int64); ok {
 		return time.UnixMilli(ms).UTC()
 	}
 	return time.Time{}
+}
+
+// transaction is the lower half of a change's transaction's ID, from its
+// source, or 0 if it has none.
+func transaction(envelope map[string]any) uint32 {
+	source, _ := envelope["source"].(map[string]any)
+	n, _ := source["txId"].(int64)
+	return uint32(n) //nolint:gosec // G115: Postgres's 32 bits, as Debezium reads them
 }
 
 // table returns the table of a key and a value schema.
