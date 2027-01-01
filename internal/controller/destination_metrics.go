@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
@@ -30,7 +31,7 @@ var destinationCreated = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 }, []string{"tenant", "destination"})
 
 func init() {
-	metrics.Registry.MustRegister(destinationLands, destinationCreated, streaming)
+	metrics.Registry.MustRegister(destinationLands, destinationCreated, streaming, differing)
 }
 
 // streamingDestinations exports the streaming destinations that land, and
@@ -112,12 +113,76 @@ func recordStreaming(destination *v1alpha1.SnowflakeDestination, tables []v1alph
 	streaming.set(destinationKeyOf(destination.Namespace, destination.Name), d)
 }
 
+// differingDestinations exports by how many rows the tables of the
+// destinations differ from their source, by the last result of their row
+// checks (docs/snowflake.md, Row counts): the sink's own series would go
+// while it is down or a destination is paused, though the rows still
+// differ. A destination's series change at once, as those of
+// streamingDestinations do.
+type differingDestinations struct {
+	mu            sync.Mutex
+	byDestination map[destinationKey]map[string]int64
+}
+
+var (
+	differing = &differingDestinations{byDestination: map[destinationKey]map[string]int64{}}
+
+	destinationRowDifference = prometheus.NewDesc("changeport_destination_row_difference",
+		"By how many rows a table of a Snowflake destination differs from its Postgres source, missing or too many, while its last row check found a difference twice.",
+		[]string{"tenant", "destination", "table"}, nil)
+)
+
+// Describe implements prometheus.Collector.
+func (d *differingDestinations) Describe(descs chan<- *prometheus.Desc) {
+	descs <- destinationRowDifference
+}
+
+// Collect implements prometheus.Collector.
+func (d *differingDestinations) Collect(collected chan<- prometheus.Metric) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key, tables := range d.byDestination {
+		for table, rows := range tables {
+			collected <- prometheus.MustNewConstMetric(destinationRowDifference, prometheus.GaugeValue, float64(rows), key.tenant, key.name, table)
+		}
+	}
+}
+
+func (d *differingDestinations) set(key destinationKey, tables map[string]int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.byDestination[key] = tables
+}
+
+func (d *differingDestinations) forget(key destinationKey) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.byDestination, key)
+}
+
+// rowDifferencesOf are the tables a destination still delivers whose last
+// result is a difference, each with by how many rows.
+func rowDifferencesOf(destination *v1alpha1.SnowflakeDestination) map[string]int64 {
+	delivered := destination.SourceTables()
+	tables := map[string]int64{}
+	for _, status := range destination.Status.Tables {
+		check := status.RowCheck
+		if check == nil || check.Result != v1alpha1.RowCheckDiffers || !slices.Contains(delivered, v1alpha1.PostgresTable{Schema: status.Schema, Name: status.Name}) {
+			continue
+		}
+		rows := check.Difference()
+		tables[cdc.Table{Schema: status.Schema, Name: status.Name}.String()] = max(rows, -rows)
+	}
+	return tables
+}
+
 func destinationKeyOf(namespace, name string) destinationKey {
 	return destinationKey{tenant: strings.TrimPrefix(namespace, provisioning.NamespacePrefix), name: name}
 }
 
 // recordDestination records whether the sink should land a destination, when
-// it was made, and that it does not stream, if so.
+// it was made, which of its tables' rows differ, and that it does not
+// stream, if so.
 func recordDestination(destination *v1alpha1.SnowflakeDestination) {
 	lands := 0.0
 	if destination.Lands() {
@@ -127,6 +192,7 @@ func recordDestination(destination *v1alpha1.SnowflakeDestination) {
 	if !destination.Lands() || !destination.Streaming() {
 		streaming.forget(key)
 	}
+	differing.set(key, rowDifferencesOf(destination))
 	destinationLands.WithLabelValues(key.tenant, key.name).Set(lands)
 	destinationCreated.WithLabelValues(key.tenant, key.name).Set(float64(destination.CreationTimestamp.Unix()))
 }
@@ -136,5 +202,6 @@ func forgetDestinationMetrics(namespace, name string) {
 	key := destinationKeyOf(namespace, name)
 	destinationLands.DeleteLabelValues(key.tenant, key.name)
 	destinationCreated.DeleteLabelValues(key.tenant, key.name)
+	differing.forget(key)
 	streaming.forget(key)
 }

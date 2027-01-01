@@ -1773,7 +1773,9 @@ metadata:
 ---
 # The sink reads the destinations and their sources of both kinds, writes
 # the progress of the destinations' tables into their status, and reads
-# only the destinations' key Secrets, by name.
+# only the destinations' key Secrets, by name, and while it counts the rows
+# of Postgres sources (docs/snowflake.md, Row counts), the Secret of their
+# databases' passwords, which the Connect worker mounts.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -1797,6 +1799,7 @@ rules:
       - changeport-snowflake-key-warehouse
       - changeport-snowflake-key-shop-orders
       - changeport-snowflake-key-legacy
+      - changeport-connect-sources
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1863,6 +1866,7 @@ spec:
             - "-namespace=customer-acme"
             - "-bootstrap=acme-kafka-bootstrap.customer-acme.svc:9093"
             - "-registry-url=http://changeport-registry:8080"
+            - "-allow-private-databases"
           env:
             # Go collects garbage harder as it nears the memory limit, below
             # it, rather than letting the heap double between collections.
@@ -1917,7 +1921,8 @@ spec:
 # metrics, and reaches only DNS, the brokers, the registry, the Kubernetes
 # API and Snowflake on the internet: over HTTPS, and HTTP for the OCSP
 # responders that tell its driver whether Snowflake's certificates are
-# revoked.
+# revoked. It also reaches the ports of the Postgres databases whose rows it
+# counts, at the addresses the Connect worker may reach.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1972,3 +1977,25 @@ spec:
       ports:
         - {protocol: TCP, port: 443}
         - {protocol: TCP, port: 80}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/3
+      ports:
+        - {protocol: TCP, port: 5432}
+    # The databases that stand in for customers' on this platform.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: source-postgres}}

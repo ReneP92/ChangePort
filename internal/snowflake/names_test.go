@@ -50,6 +50,9 @@ func TestOffsetsTables(t *testing.T) {
 	if got := testNames(t).OffsetsTable("ORDERS"); got != "_CHANGEPORT_OFFSETS_SHOP_X1Y2Z3_"+TableKey("ORDERS") {
 		t.Errorf("the offsets table of ORDERS is %s", got)
 	}
+	if got := CountedTable("ORDERS"); got != "_CHANGEPORT_COUNTED_"+TableKey("ORDERS") {
+		t.Errorf("the saved copy of ORDERS is %s", got)
+	}
 }
 
 func TestNormalizeAccount(t *testing.T) {

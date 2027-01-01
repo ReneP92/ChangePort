@@ -809,6 +809,28 @@ export function useResyncTable(name: string) {
   });
 }
 
+/** Asks for a table's rows to be counted now; the table's row check answers it. */
+export function useCheckTableRows(name: string) {
+  const api = useApi();
+  const organization = useOrganizationKey();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async (table: { schema: string; name: string }) =>
+      unwrap(
+        await api.POST("/api/customer/destinations/{destination}/row-checks", {
+          params: { path: { destination: name } },
+          body: table,
+        }),
+      ),
+    // A refresh sent before the request would answer without it.
+    onMutate: () =>
+      queries.cancelQueries({ queryKey: ["customer", "destinations", organization, name] }),
+    onSuccess: (destination) => {
+      queries.setQueryData(["customer", "destinations", organization, name], destination);
+    },
+  });
+}
+
 /**
  * Skips the message a custom source's topic stopped its table at, which
  * the destination then passes over, so that the table resumes.

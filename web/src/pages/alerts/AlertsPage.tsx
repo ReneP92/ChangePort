@@ -269,6 +269,13 @@ const thresholds: Threshold[] = [
     description:
       "When, for 5 minutes, a table is stopped, as when the account no longer lets Changeport in or a change cannot land.",
   },
+  {
+    key: "destinationRowCounts",
+    group: "destinations",
+    title: "A destination's row counts differ",
+    description:
+      "When a table has fewer or more rows in Snowflake than in Postgres, counted twice. Changeport's operators are told too, also while this is off.",
+  },
 ];
 
 const groups = [

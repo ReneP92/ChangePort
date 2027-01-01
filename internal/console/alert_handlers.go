@@ -251,6 +251,7 @@ func (s *Server) ChangeAlertSettings(ctx context.Context, request api.ChangeAler
 	settings.Spec.DestinationBehind = v1alpha1.DestinationBehindAlert{Enabled: t.DestinationBehind.Enabled, Seconds: t.DestinationBehind.Seconds}
 	settings.Spec.DestinationStreamBehind = v1alpha1.DestinationStreamBehindAlert{Enabled: t.DestinationStreamBehind.Enabled, Seconds: t.DestinationStreamBehind.Seconds}
 	settings.Spec.DestinationStopped = v1alpha1.DestinationStoppedAlert{Enabled: t.DestinationStopped.Enabled}
+	settings.Spec.DestinationRowCounts = v1alpha1.DestinationRowCountsAlert{Enabled: t.DestinationRowCounts.Enabled}
 	if err := s.alertSettings.Save(ctx, caller.id(), settings); errors.Is(err, ErrAlertSettingsChanged) {
 		return api.ChangeAlertSettings409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(alertSettingsChanged)}, nil
 	} else if err != nil {
@@ -372,6 +373,7 @@ func toAPIThresholds(spec v1alpha1.AlertSettingsSpec) api.AlertThresholds {
 		DestinationBehind:       api.SecondsThreshold{Enabled: spec.DestinationBehind.Enabled, Seconds: spec.DestinationBehind.Seconds},
 		DestinationStreamBehind: api.SecondsThreshold{Enabled: spec.DestinationStreamBehind.Enabled, Seconds: spec.DestinationStreamBehind.Seconds},
 		DestinationStopped:      api.SwitchThreshold{Enabled: spec.DestinationStopped.Enabled},
+		DestinationRowCounts:    api.SwitchThreshold{Enabled: spec.DestinationRowCounts.Enabled},
 	}
 }
 

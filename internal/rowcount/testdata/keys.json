@@ -1,0 +1,699 @@
+[
+ {
+  "name": "int2",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "int2"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_int2.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": {
+      "type": "int",
+      "connect.type": "int16"
+     }
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_int2.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "-32768"
+    ],
+    "key": "//8D"
+   },
+   {
+    "values": [
+     "-1"
+    ],
+    "key": "AQ=="
+   },
+   {
+    "values": [
+     "0"
+    ],
+    "key": "AA=="
+   },
+   {
+    "values": [
+     "7"
+    ],
+    "key": "Dg=="
+   },
+   {
+    "values": [
+     "32767"
+    ],
+    "key": "/v8D"
+   }
+  ]
+ },
+ {
+  "name": "int4",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "int4"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_int4.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "int"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_int4.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "-2147483648"
+    ],
+    "key": "/////w8="
+   },
+   {
+    "values": [
+     "-1"
+    ],
+    "key": "AQ=="
+   },
+   {
+    "values": [
+     "0"
+    ],
+    "key": "AA=="
+   },
+   {
+    "values": [
+     "7"
+    ],
+    "key": "Dg=="
+   },
+   {
+    "values": [
+     "2147483647"
+    ],
+    "key": "/v///w8="
+   }
+  ]
+ },
+ {
+  "name": "int8",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "int8"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_int8.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "long"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_int8.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "-9223372036854775808"
+    ],
+    "key": "////////////AQ=="
+   },
+   {
+    "values": [
+     "-1"
+    ],
+    "key": "AQ=="
+   },
+   {
+    "values": [
+     "0"
+    ],
+    "key": "AA=="
+   },
+   {
+    "values": [
+     "9007199254740993"
+    ],
+    "key": "goCAgICAgCA="
+   },
+   {
+    "values": [
+     "9223372036854775807"
+    ],
+    "key": "/v//////////AQ=="
+   }
+  ]
+ },
+ {
+  "name": "numeric",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "numeric"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_numeric.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": {
+      "name": "io.debezium.data.VariableScaleDecimal",
+      "type": "record",
+      "fields": [
+       {
+        "name": "scale",
+        "type": "int"
+       },
+       {
+        "name": "value",
+        "type": "bytes"
+       }
+      ],
+      "connect.doc": "Variable scaled decimal",
+      "connect.name": "io.debezium.data.VariableScaleDecimal",
+      "connect.version": 1
+     }
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_numeric.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "-123456789012345678901234567890123456789012345.678901234567890123456789"
+    ],
+    "key": "MDr7a7UrlQEvWK2o+S1tYbD7OVDb1x7VHmfXUcZ+6w=="
+   },
+   {
+    "values": [
+     "0"
+    ],
+    "key": "AAIA"
+   },
+   {
+    "values": [
+     "0.10"
+    ],
+    "key": "AgIB"
+   },
+   {
+    "values": [
+     "1000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "key": "ADQAn08nJheaIkUB12JCLJRlkNkQAAAAAAAAAA=="
+   },
+   {
+    "values": [
+     "0.00000000000000000000000000000000000000000000000001"
+    ],
+    "key": "ZAIB"
+   }
+  ]
+ },
+ {
+  "name": "numeric_scaled",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "numeric"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_numeric_scaled.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": {
+      "type": "bytes",
+      "logicalType": "decimal",
+      "precision": 38,
+      "scale": 5,
+      "connect.name": "org.apache.kafka.connect.data.Decimal",
+      "connect.parameters": {
+       "connect.decimal.precision": "38",
+       "scale": "5"
+      },
+      "connect.version": 1
+     }
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_numeric_scaled.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "-999999999999999999999999999999999.99999"
+    ],
+    "key": "ILTEs1eleTuF9nXdwAAAAAE="
+   },
+   {
+    "values": [
+     "-0.00001"
+    ],
+    "key": "Av8="
+   },
+   {
+    "values": [
+     "0.00000"
+    ],
+    "key": "AgA="
+   },
+   {
+    "values": [
+     "12.50000"
+    ],
+    "key": "BhMS0A=="
+   },
+   {
+    "values": [
+     "999999999999999999999999999999999.99999"
+    ],
+    "key": "IEs7TKhahsR6CYoiP/////8="
+   }
+  ]
+ },
+ {
+  "name": "text",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "text"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_text.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "string"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_text.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     ""
+    ],
+    "key": "AA=="
+   },
+   {
+    "values": [
+     "  spaces "
+    ],
+    "key": "EiAgc3BhY2VzIA=="
+   },
+   {
+    "values": [
+     "it's \"quoted\"\\ \n\t"
+    ],
+    "key": "Iml0J3MgInF1b3RlZCJcIAoJ"
+   },
+   {
+    "values": [
+     "Zürich ß 日本語 🙂"
+    ],
+    "key": "MlrDvHJpY2ggw58g5pel5pys6KqeIPCfmYI="
+   },
+   {
+    "values": [
+     "ääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää"
+    ],
+    "key": "4BLDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6TDpMOkw6Q="
+   }
+  ]
+ },
+ {
+  "name": "varchar",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "varchar"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_varchar.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "string"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_varchar.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     ""
+    ],
+    "key": "AA=="
+   },
+   {
+    "values": [
+     "a"
+    ],
+    "key": "AmE="
+   },
+   {
+    "values": [
+     "A "
+    ],
+    "key": "BEEg"
+   },
+   {
+    "values": [
+     "{\"long\":\"1\"}"
+    ],
+    "key": "GHsibG9uZyI6IjEifQ=="
+   },
+   {
+    "values": [
+     "éééééééééééééééééééé"
+    ],
+    "key": "UMOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6k="
+   }
+  ]
+ },
+ {
+  "name": "bpchar",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "bpchar"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_bpchar.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "string"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_bpchar.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     ""
+    ],
+    "key": "ECAgICAgICAg"
+   },
+   {
+    "values": [
+     "a"
+    ],
+    "key": "EGEgICAgICAg"
+   },
+   {
+    "values": [
+     "ab c"
+    ],
+    "key": "EGFiIGMgICAg"
+   },
+   {
+    "values": [
+     "12345678"
+    ],
+    "key": "EDEyMzQ1Njc4"
+   },
+   {
+    "values": [
+     "ö"
+    ],
+    "key": "EsO2ICAgICAgIA=="
+   }
+  ]
+ },
+ {
+  "name": "uuid",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "uuid"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_uuid.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": {
+      "type": "string",
+      "connect.name": "io.debezium.data.Uuid",
+      "connect.version": 1
+     }
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_uuid.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "00000000-0000-0000-0000-000000000000"
+    ],
+    "key": "SDAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMA=="
+   },
+   {
+    "values": [
+     "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    ],
+    "key": "SGZmZmZmZmZmLWZmZmYtZmZmZi1mZmZmLWZmZmZmZmZmZmZmZg=="
+   },
+   {
+    "values": [
+     "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+    ],
+    "key": "SGEwZWViYzk5LTljMGItNGVmOC1iYjZkLTZiYjliZDM4MGExMQ=="
+   },
+   {
+    "values": [
+     "01890a5d-ac96-774b-bcce-b302099a8057"
+    ],
+    "key": "SDAxODkwYTVkLWFjOTYtNzc0Yi1iY2NlLWIzMDIwOTlhODA1Nw=="
+   },
+   {
+    "values": [
+     "00000000-0000-0000-0000-000000000001"
+    ],
+    "key": "SDAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMQ=="
+   }
+  ]
+ },
+ {
+  "name": "date",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "date"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_date.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": {
+      "type": "int",
+      "connect.name": "io.debezium.time.Date",
+      "connect.version": 1
+     }
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_date.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "4713-01-01 BC"
+    ],
+    "key": "y/WpAg=="
+   },
+   {
+    "values": [
+     "0001-01-01"
+    ],
+    "key": "8+RX"
+   },
+   {
+    "values": [
+     "1969-12-31"
+    ],
+    "key": "AQ=="
+   },
+   {
+    "values": [
+     "2026-12-31"
+    ],
+    "key": "pMUC"
+   },
+   {
+    "values": [
+     "5874897-12-31"
+    ],
+    "key": "sofW/Q8="
+   },
+   {
+    "values": [
+     "infinity"
+    ],
+    "key": "9oTP/g8="
+   },
+   {
+    "values": [
+     "-infinity"
+    ],
+    "key": "5dT+/w8="
+   },
+   {
+    "values": [
+     "infinity"
+    ],
+    "key": "g4qv0QQ="
+   },
+   {
+    "values": [
+     "-infinity"
+    ],
+    "key": "r5nq1AQ="
+   }
+  ]
+ },
+ {
+  "name": "domain",
+  "columns": [
+   "k"
+  ],
+  "types": [
+   "varchar"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_domain.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "string"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_domain.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     ""
+    ],
+    "key": "AA=="
+   },
+   {
+    "values": [
+     "x-1"
+    ],
+    "key": "BngtMQ=="
+   },
+   {
+    "values": [
+     "x-2"
+    ],
+    "key": "BngtMg=="
+   },
+   {
+    "values": [
+     "X-1"
+    ],
+    "key": "BlgtMQ=="
+   },
+   {
+    "values": [
+     "é"
+    ],
+    "key": "BMOp"
+   }
+  ]
+ },
+ {
+  "name": "two",
+  "columns": [
+   "k",
+   "Order id"
+  ],
+  "types": [
+   "text",
+   "int4"
+  ],
+  "schema": {
+   "name": "spike_pg18.public.key_two.Key",
+   "type": "record",
+   "fields": [
+    {
+     "name": "k",
+     "type": "string"
+    },
+    {
+     "name": "Order_id",
+     "type": "int"
+    }
+   ],
+   "connect.name": "spike_pg18.public.key_two.Key"
+  },
+  "rows": [
+   {
+    "values": [
+     "b",
+     "1"
+    ],
+    "key": "AmIC"
+   },
+   {
+    "values": [
+     "b",
+     "2"
+    ],
+    "key": "AmIE"
+   },
+   {
+    "values": [
+     "",
+     "-5"
+    ],
+    "key": "AAk="
+   },
+   {
+    "values": [
+     "z",
+     "2147483647"
+    ],
+    "key": "Anr+////Dw=="
+   },
+   {
+    "values": [
+     "a",
+     "0"
+    ],
+    "key": "AmEA"
+   }
+  ]
+ }
+]

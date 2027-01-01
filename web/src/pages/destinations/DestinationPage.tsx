@@ -1,4 +1,3 @@
-import { EllipsisIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import {
@@ -22,15 +21,10 @@ import { Page } from "@/components/Page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { aboutDestination } from "@/lib/alerts";
 import { deliveryText } from "@/lib/delivery";
 import { formatAgo } from "@/lib/format";
+import { rowCheckText } from "@/lib/rowcheck";
 import { tableAnchor, type Tone, toneText } from "@/lib/pipelines";
 import { tableName } from "@/lib/tables";
 import { useEnvironmentCrumb, useEnvironmentPath } from "@/lib/useEnvironment";
@@ -43,6 +37,7 @@ import { DeleteDestinationDialog } from "@/pages/destinations/DeleteDestinationD
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
 import { resyncNote, settingUp, tableStates } from "@/pages/destinations/progress";
 import { ResyncTableDialog } from "@/pages/destinations/ResyncTableDialog";
+import { RowDifference, TableActions } from "@/pages/destinations/RowCheck";
 import { PaceSetting } from "@/pages/destinations/PaceSetting";
 import { SkipMessageDialog } from "@/pages/destinations/SkipMessageDialog";
 import { CheckList } from "@/pages/sources/CheckList";
@@ -190,7 +185,7 @@ function TablesCard({
           <CardDescription>
             {destination.sourceKind === "custom"
               ? "Status says whether a table has every message of its topic, within a minute; latest change is when the newest message merged was written."
-              : "Status says whether a table has every change of its source, within a minute; latest change is when the newest change merged was made in Postgres."}
+              : "Status says whether a table has every change of its source, within a minute; latest change is when the newest change merged was made in Postgres. Row counts are compared about once a day; equal counts do not prove that every value matches."}
           </CardDescription>
         </div>
         {admin && <ChangeTablesDialog destination={destination} max={options.maxTables} />}
@@ -215,8 +210,9 @@ function TablesCard({
 }
 
 /**
- * A table's progress, its resync's, and for admins the way to resync it,
- * from its row's menu, or from the message that says it needs one.
+ * A table's progress, its resync's, how its rows compare, and for admins
+ * the way to count them now and to resync it, from its row's menu, or from
+ * the message that says it needs one.
  */
 export function TableRow({
   table,
@@ -243,7 +239,9 @@ export function TableRow({
           setSkipping({ at, copy });
         }
       : undefined;
+  const [checkError, setCheckError] = useState<string>();
   const state = tableStates[table.state];
+  const rowCheck = table.rowCheck && rowCheckText(table.rowCheck, now);
   const delivery =
     table.delivery && deliveryText(table.delivery, table.schema === "" ? "message" : "change", now);
   const canResync = admin && table.resyncable;
@@ -278,22 +276,13 @@ export function TableRow({
           ) : (
             <span className="text-muted-foreground">{state.label}</span>
           )}
-          {openResync && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-7 self-center"
-                  aria-label={`Actions for ${tableName(table)}`}
-                >
-                  <EllipsisIcon />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={openResync}>Resync table…</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+          {admin && (table.resyncable || table.checkable) && (
+            <TableActions
+              destination={destination}
+              table={table}
+              onResync={openResync}
+              onError={setCheckError}
+            />
           )}
         </span>
       </div>
@@ -310,7 +299,24 @@ export function TableRow({
           tone={delivery?.tone}
           wide
         />
+        {rowCheck && (
+          <Stat
+            label="Row counts"
+            value={rowCheck.text}
+            detail={rowCheck.detail}
+            tone={rowCheck.tone === "problem" ? "problem" : undefined}
+            wide
+          />
+        )}
       </dl>
+      {checkError && (
+        <p role="alert" className="leading-snug text-destructive">
+          {checkError}
+        </p>
+      )}
+      {table.rowCheck?.result === "Differs" && (
+        <RowDifference check={table.rowCheck} table={table} now={now} onResync={openResync} />
+      )}
       {table.resync && (
         <ResyncNote
           table={table}
@@ -427,9 +433,11 @@ function Stat({
 }) {
   return (
     <div className={cn("contents sm:flex sm:gap-2", wide && "sm:basis-full")}>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums">
-        <span className={cn(tone === "behind" && toneText.behind)}>{value}</span>
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
+        <span className={cn((tone === "behind" || tone === "problem") && toneText[tone])}>
+          {value}
+        </span>
         {detail && <span className="block text-muted-foreground">{detail}</span>}
       </dd>
     </div>

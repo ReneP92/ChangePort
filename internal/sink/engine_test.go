@@ -29,12 +29,18 @@ type reports struct {
 	merged int64
 	states []string
 	resync *v1alpha1.TableResync
+	// check is the table's row check.
+	check v1alpha1.TableRowCheck
 }
 
 func (r *reports) Report(_ context.Context, _ string, progress ...Progress) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, p := range progress {
+		if p.RowCheck != nil {
+			r.check = *p.RowCheck
+			continue
+		}
 		if p.resyncOnly {
 			r.resync = p.Resync
 			continue
@@ -46,6 +52,12 @@ func (r *reports) Report(_ context.Context, _ string, progress ...Progress) erro
 		}
 	}
 	return nil
+}
+
+func (r *reports) rowCheck() v1alpha1.TableRowCheck {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.check
 }
 
 func (r *reports) latest() Progress {
@@ -97,7 +109,7 @@ func committed(t *testing.T, s *source) int64 {
 // end is the end of what the source committed.
 func end(t *testing.T, s *source) int64 {
 	t.Helper()
-	ends, err := kadm.NewClient(s.producer).ListCommittedOffsets(t.Context(), notesTopic)
+	ends, err := kadm.NewClient(s.producer).ListCommittedOffsets(s.context(), notesTopic)
 	if err != nil {
 		t.Fatal(err)
 	}

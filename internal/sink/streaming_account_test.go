@@ -21,8 +21,7 @@ import (
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
-// streamingRun is an engine running a destination, every two seconds in
-// batch, until stop.
+// streamingRun is an engine running a destination until stop.
 type streamingRun struct {
 	mu          sync.Mutex
 	destination Destination
@@ -38,6 +37,11 @@ func streamingDestination(account snowflake.Account) Destination {
 
 func runEngine(t *testing.T, e *Engine, d Destination) *streamingRun {
 	t.Helper()
+	return runEngineEvery(t, e, d, 2*time.Second)
+}
+
+func runEngineEvery(t *testing.T, e *Engine, d Destination, interval time.Duration) *streamingRun {
+	t.Helper()
 	// The other tests' transactions are the shared test user's too.
 	e.keepOthers = true
 	run := &streamingRun{destination: d, wake: make(chan struct{}, 1)}
@@ -48,7 +52,7 @@ func runEngine(t *testing.T, e *Engine, d Destination) *streamingRun {
 		e.Run(ctx, func() (Destination, time.Duration) {
 			run.mu.Lock()
 			defer run.mu.Unlock()
-			return run.destination, 2 * time.Second
+			return run.destination, interval
 		}, run.wake)
 	}()
 	run.stop = func() {

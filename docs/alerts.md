@@ -35,6 +35,7 @@ that is down, and act on it; see [runbook.md](runbook.md).
 | `SnowflakeTableBehind` | A table of a Snowflake destination has not caught up with its source for longer than the destination's pace plus the threshold, and is not known to have nothing waiting, for 5 minutes | 30 minutes |
 | `SnowflakeStreamBehind` | A streaming destination has a table whose oldest waiting change is older than the threshold, or that has not caught up for that long and is not known to have nothing waiting (`reason="destination"`); or its Postgres source has not read its database for that long (`reason="source"`); for 30 seconds | 1 minute |
 | `SnowflakeTableStopped` | Tables of a destination are stopped, for 5 minutes; only on or off | On |
+| `SnowflakeRowCountsDiffer` | Tables of a destination have fewer or more rows than in Postgres, counted twice; only on or off | On |
 
 Each alert can be turned off. The errors threshold is shared by the two
 error alerts, and the schema change alert's switch by the Postgres and
@@ -93,6 +94,18 @@ operators' alerts, with fixed thresholds:
 - `SnowflakeSinkDown`: the provisioner says the sink should land a
   destination (`changeport_destination_lands`), and no pod of it has been
   scraped for 15 minutes.
+- `SnowflakeRowsLostOrExtra`: the same as the customer's
+  `SnowflakeRowCountsDiffer`, which the customer cannot turn off. It pages,
+  as rows that differ are most likely our fault
+  ([snowflake.md](snowflake.md#row-counts)).
+
+The two alerts on row counts are in one group, over one metric the
+provisioner exports (`changeport_destination_row_difference`), and wait for
+nothing, as the sink has counted twice by then: the customer and we are told
+at the same time. Their texts name how many rows differ and ask
+VictoriaMetrics in how many tables. `hack/alerting-tests` checks when they
+fire and what they say, with vmalert's own test runner (`just
+alerting-check`).
 
 A streaming destination has no pace, and its tables follow their source
 within moments, so `SnowflakeStreamBehind` has a file and a group of its own,

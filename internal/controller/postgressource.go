@@ -1,8 +1,6 @@
 package controller
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -889,15 +887,7 @@ func (r *PostgresSourceReconciler) connection(ctx context.Context, source *v1alp
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: provisioning.ConnectSourcesSecret}, &secret); err != nil {
 		return cdc.Connection{}, fmt.Errorf("get the source's credentials: %w", err)
 	}
-	password := secret.Data[source.Name]
-	if len(password) == 0 {
-		return cdc.Connection{}, errors.New("the source has no password in the Connect worker's Secret")
-	}
-	c := source.Spec.Connection
-	return cdc.Connection{
-		Host: c.Host, Port: int(c.Port), Database: c.Database, User: names.Role, Password: string(bytes.Clone(password)),
-		TLSMode: cdc.TLSMode(cmp.Or(c.TLS.Mode, v1alpha1.TLSVerifyFull)), CA: c.TLS.CA,
-	}, nil
+	return cdc.SourceConnection(source.Spec.Connection, names, secret.Data[source.Name])
 }
 
 // finalize drops a deleted source's slot once its connector is gone, then

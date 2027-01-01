@@ -59,6 +59,9 @@ func (c *tableCatchUp) run(ctx context.Context, full bool) (outcome, error) {
 		run.inPlace = live.startingInPlace()
 		run.resyncing = attempt != nil && attempt.Failed == ""
 		ended = run.catchUp(ctx)
+		if ended.kind == caughtUp && (run.caughtUp || !c.kafka.exists) {
+			c.engine.checksOf(c.destination.Name).landed(t.Table, positionAt(c.topic, c.kafka), run.worked)
+		}
 		if live.startingInPlace() {
 			key := resyncKey(c.destination.Name, startKey(live.from()))
 			switch reason := t.Scan.failed(key); {
@@ -141,6 +144,16 @@ func (c *tableCatchUp) prepare(ctx context.Context) (live, attempt *offsetsRow, 
 		return live, attempt, err
 	}
 	return c.session.resyncRows(ctx, c.table.Warehouse)
+}
+
+// positionAt is the position at a topic's ends; a topic that does not exist
+// has no ID and no partition.
+func positionAt(topic string, kafka topicState) Position {
+	at := Position{Topic: topic, TopicID: kafka.id}
+	for _, next := range kafka.ends() {
+		at.Partitions = append(at.Partitions, PartitionPosition{Next: next, TruncatedAt: -1})
+	}
+	return at
 }
 
 func resyncKey(destination, attempt string) string { return destination + "/" + attempt }

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,8 +19,19 @@ import (
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
+// accountTests is how many tests run at once with the test account. They
+// mostly wait for Snowflake, and one per processor, as is Go's default, takes
+// CI's four longer than a package's tests may.
+const accountTests = "12"
+
 func TestMain(m *testing.M) {
 	_ = sf.GetLogger().SetLogLevel("error")
+	flag.Parse()
+	if os.Getenv("SNOWFLAKE_ACCOUNT") != "" {
+		if err := flag.Set("test.parallel", accountTests); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(m.Run())
 }
 

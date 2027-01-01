@@ -6,6 +6,7 @@ import type {
   DestinationTable,
   DestinationTableStatus,
   TableRef,
+  TableRowCheck,
 } from "@/api/client";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { DestinationBadge } from "@/pages/destinations/DestinationBadge";
@@ -124,6 +125,7 @@ const status = (
   state: "Merging",
   rowsMerged: 1200,
   resyncable: true,
+  checkable: true,
   skippable: false,
   ...extra,
 });
@@ -279,6 +281,66 @@ describe("TableRow", () => {
   });
 });
 
+describe("a table's row counts", () => {
+  const differs: TableRowCheck = {
+    result: "Differs",
+    postgresRows: 1_204_311,
+    snowflakeRows: 1_204_241,
+    differenceRows: -70,
+    checkedAt: "2026-11-30T03:10:00Z",
+    ranges: [
+      { after: "1200000", postgresRows: 4311, snowflakeRows: 4251 },
+      { to: "12000", postgresRows: 12000, snowflakeRows: 11990 },
+    ],
+    savedTable: "_CHANGEPORT_COUNTED_7BFAB6C61F77",
+    savedUntil: "2026-12-14T03:10:00Z",
+  };
+  const item = () => screen.getByRole("listitem", { name: "public.orders" });
+  const row = (rowCheck?: TableRowCheck) => {
+    render(
+      <ul>
+        <TableRow table={status("orders", rowCheck ? { rowCheck } : {})} now={now} />
+      </ul>,
+    );
+  };
+
+  test("that match have nothing to open", () => {
+    row({ result: "Match", postgresRows: 5, snowflakeRows: 5, checkedAt: differs.checkedAt ?? "" });
+    expect(item().textContent).toContain("Row counts5 rows in both");
+    expect(within(item()).queryByRole("button")).toBeNull();
+  });
+
+  test("are not shown for a topic, which has no database to compare with", () => {
+    row();
+    expect(item().textContent).not.toContain("Row counts");
+  });
+
+  test("that differ open to where, and to the saved copy", () => {
+    row(differs);
+    expect(item().textContent).toContain("70 rows missing in Snowflake");
+    expect(within(item()).queryByRole("button", { name: "Resync table" })).toBeNull();
+    expect(item().textContent).not.toContain("Where the counts differ");
+    fireEvent.click(within(item()).getByRole("button", { name: "What differs" }));
+    const ranges = within(
+      screen.getByRole("list", { name: "Where the counts differ, by primary key" }),
+    ).getAllByRole("listitem");
+    expect(ranges.map((range) => range.textContent)).toEqual([
+      "after 12000004,311 in Postgres, 4,251 in Snowflake",
+      "up to 1200012,000 in Postgres, 11,990 in Snowflake",
+    ]);
+    expect(item().textContent).toContain("1,204,241 rows, without those marked deleted");
+    expect(item().textContent).toContain("is _CHANGEPORT_COUNTED_7BFAB6C61F77, in the same schema");
+  });
+
+  test("that differ say so without ranges or a copy", () => {
+    row({ result: "Differs", postgresRows: 2, snowflakeRows: 1, differenceRows: -1 });
+    fireEvent.click(within(item()).getByRole("button", { name: "What differs" }));
+    expect(item().textContent).not.toContain("Where the counts differ");
+    expect(item().textContent).toContain("Changeport can't say where");
+    expect(item().textContent).toContain("There is no copy of the warehouse table");
+  });
+});
+
 describe("a custom source's topic", () => {
   const stopped = status("orders.v2", {
     schema: "",
@@ -289,6 +351,7 @@ describe("a custom source's topic", () => {
     stoppedAt: { partition: 1, offset: 7 },
     skippable: true,
     resyncable: false,
+    checkable: false,
   });
 
   test("is named as its topic, which lands in a table of its name", () => {
@@ -373,6 +436,7 @@ describe("a custom source's topic", () => {
         "Partition 2 of the topic orders.v2 holds messages from offset 40 to 41, written while the topic was out of its source, which are not the source's: resync the table.",
       skippable: true,
       resyncable: false,
+      checkable: false,
       resync: {
         state: "Copying",
         automatic: false,

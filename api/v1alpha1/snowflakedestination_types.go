@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"time"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -103,6 +105,41 @@ const CheckRequestAnnotation = "changeport.io/check-requested"
 // sink's resync of it, which the table's status.resync then follows, is
 // done or failed.
 const ResyncRequestAnnotation = "changeport.io/resync-requested"
+
+// RowCheckRequestAnnotation asks the sink to check tables' row counts now
+// (docs/snowflake.md, Row counts): a JSON object of each table's schema.name
+// to the request's time, which the table's status.rowCheck.requestedAt then
+// answers.
+const RowCheckRequestAnnotation = "changeport.io/row-check-requested"
+
+// RowCheckKeepsCopy is how long the sink keeps the copy of a warehouse table
+// whose row counts differed, from when it found so.
+const RowCheckKeepsCopy = 14 * 24 * time.Hour
+
+// The results of a table's row check.
+const (
+	// RowCheckMatch: Postgres and Snowflake have the same number of rows.
+	RowCheckMatch = "Match"
+	// RowCheckKnown: they differ by as much as since the table's partitions
+	// changed, of which Postgres publishes nothing.
+	RowCheckKnown = "Known"
+	// RowCheckDiffers: they differ, counted twice.
+	RowCheckDiffers = "Differs"
+)
+
+// What a table's row check does while it runs.
+const (
+	// RowCheckCounting: it counts the table for the first time.
+	RowCheckCounting = "Counting"
+	// RowCheckLanding: it counted Postgres, and waits for the table's next
+	// catch-up to count Snowflake.
+	RowCheckLanding = "Landing"
+	// RowCheckConfirming: the counts differed, and it counts again.
+	RowCheckConfirming = "Confirming"
+)
+
+// MaxRowCheckRanges is how many ranges of keys a row check's status holds.
+const MaxRowCheckRanges = 10
 
 // ResyncStart is the request of a table that starts in place: one whose
 // topic no longer holds the source's first copy of its rows, which the
@@ -352,6 +389,112 @@ type DestinationTableStatus struct {
 	// Resync is how far the table's latest resync is.
 	// +optional
 	Resync *TableResync `json:"resync,omitempty"`
+
+	// RowCheck compares the table's rows in Postgres and Snowflake; a
+	// custom source's topic has none.
+	// +optional
+	RowCheck *TableRowCheck `json:"rowCheck,omitempty"`
+}
+
+// TableRowCheck is the last result of a table's row checks, and how the
+// latest one went, as the sink reports it (docs/snowflake.md, Row counts).
+// It holds counts and ranges of number, UUID and date keys, and no other
+// values of the table.
+type TableRowCheck struct {
+	// Result is Match, Known or Differs; empty before the first.
+	// +kubebuilder:validation:Enum=Match;Known;Differs
+	// +optional
+	Result string `json:"result,omitempty"`
+
+	// Postgres is how many rows the result counted in Postgres.
+	// +optional
+	Postgres int64 `json:"postgres,omitempty"`
+
+	// Snowflake is how many rows, not marked deleted, it counted in
+	// Snowflake.
+	// +optional
+	Snowflake int64 `json:"snowflake,omitempty"`
+
+	// CheckedAt is when the result was found.
+	// +optional
+	CheckedAt *metav1.Time `json:"checkedAt,omitempty"`
+
+	// MatchedAt is when the counts last matched.
+	// +optional
+	MatchedAt *metav1.Time `json:"matchedAt,omitempty"`
+
+	// FoundAt is when the difference shown was confirmed, and stays, once
+	// the counts match again, as long as its saved copy.
+	// +optional
+	FoundAt *metav1.Time `json:"foundAt,omitempty"`
+
+	// Ranges are the ranges of keys that differ, the largest differences
+	// first; none for a key whose ranges only Postgres can tell.
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	Ranges []RowCheckRange `json:"ranges,omitempty"`
+
+	// SavedTable is the copy of the warehouse table that the sink saved,
+	// in the destination's schema, when the counts first differed.
+	// +optional
+	SavedTable string `json:"savedTable,omitempty"`
+
+	// Known is how many rows more Snowflake has than Postgres, or less if
+	// negative, since the table's partitions changed.
+	// +optional
+	Known int64 `json:"known,omitempty"`
+
+	// KnownSince is when that was noticed.
+	// +optional
+	KnownSince *metav1.Time `json:"knownSince,omitempty"`
+
+	// Partitions is a digest of the table's partitions as last counted.
+	// +optional
+	Partitions string `json:"partitions,omitempty"`
+
+	// Running is Counting, Landing or Confirming while a check runs.
+	// +kubebuilder:validation:Enum=Counting;Landing;Confirming
+	// +optional
+	Running string `json:"running,omitempty"`
+
+	// Percent is about how much of the table the running check counted in
+	// Postgres, by Postgres's own estimate of the table's rows.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=99
+	// +optional
+	Percent int32 `json:"percent,omitempty"`
+
+	// NotChecked says why the last check gave no result, if it gave none.
+	// +optional
+	NotChecked string `json:"notChecked,omitempty"`
+
+	// AttemptedAt is when the last check began.
+	// +optional
+	AttemptedAt *metav1.Time `json:"attemptedAt,omitempty"`
+
+	// RequestedAt is the request the last check answered: the table's value
+	// in RowCheckRequestAnnotation.
+	// +optional
+	RequestedAt string `json:"requestedAt,omitempty"`
+}
+
+// Difference is how many rows more Snowflake has than Postgres, or less if
+// negative, besides those known since the table's partitions changed.
+func (c *TableRowCheck) Difference() int64 { return c.Snowflake - c.Postgres - c.Known }
+
+// RowCheckRange is a range of a table's keys whose rows differ.
+type RowCheckRange struct {
+	// After is the key the range begins after; empty for the first.
+	// +optional
+	After string `json:"after,omitempty"`
+
+	// To is the range's last key; empty for the last range.
+	// +optional
+	To string `json:"to,omitempty"`
+
+	// Postgres and Snowflake are its rows in each.
+	Postgres  int64 `json:"postgres"`
+	Snowflake int64 `json:"snowflake"`
 }
 
 // TableResync is how far a table's latest resync is, as the sink reports it

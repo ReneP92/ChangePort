@@ -153,6 +153,7 @@ describe("worstDelivery", () => {
     state: delivery ? "Merging" : "Stopped",
     rowsMerged: 1,
     resyncable: true,
+    checkable: true,
     skippable: false,
     ...(delivery ? { delivery } : {}),
   });

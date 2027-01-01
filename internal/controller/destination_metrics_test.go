@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -119,4 +120,104 @@ func TestDestinationSaysWhichTablesStream(t *testing.T) {
 	}
 	d.reconcile(destinationName)
 	none("deleted")
+}
+
+// rowDifferences are the test destination's tables whose row counts differ,
+// each with by how many rows.
+func rowDifferences(t *testing.T) map[string]float64 {
+	t.Helper()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(differing)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]float64{}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["tenant"] == strings.TrimPrefix(sourcesNamespaceName, provisioning.NamespacePrefix) && labels["destination"] == destinationName {
+				rows[labels["table"]] = metric.GetGauge().GetValue()
+			}
+		}
+	}
+	return rows
+}
+
+// The provisioner says by how many rows a table differs, for as long as its
+// last result is a confirmed difference, whatever becomes of the sink.
+func TestDestinationSaysWhichRowCountsDiffer(t *testing.T) {
+	checks := map[string]*v1alpha1.TableRowCheck{
+		"unchecked": nil,
+		"first":     {NotChecked: "The source is paused."},
+		"matches":   {Result: v1alpha1.RowCheckMatch, Postgres: 5, Snowflake: 5},
+		"known":     {Result: v1alpha1.RowCheckKnown, Postgres: 5, Snowflake: 8, Known: 3},
+		"missing":   {Result: v1alpha1.RowCheckDiffers, Postgres: 100, Snowflake: 30},
+		"extra":     {Result: v1alpha1.RowCheckDiffers, Postgres: 100, Snowflake: 112, NotChecked: "The password is wrong."},
+		// Two rows lost besides the three a dropped partition left.
+		"both": {Result: v1alpha1.RowCheckDiffers, Postgres: 10, Snowflake: 11, Known: 3},
+	}
+	destination, source := newDestination(), destinationSource()
+	destination.Spec.Tables, source.Spec.Tables = nil, nil
+	for name := range checks {
+		table := v1alpha1.PostgresTable{Schema: "public", Name: name}
+		destination.Spec.Tables = append(destination.Spec.Tables, table)
+		source.Spec.Tables = append(source.Spec.Tables, table)
+	}
+	d := newDestinationTest(t, destination, source)
+	d.reconcile(destinationName)
+	destination = d.get(destinationName)
+	for i := range destination.Status.Tables {
+		destination.Status.Tables[i].RowCheck = checks[destination.Status.Tables[i].Name]
+	}
+	if err := d.client.Status().Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, want map[string]float64) {
+		t.Helper()
+		if got := rowDifferences(t); !maps.Equal(got, want) {
+			t.Errorf("%s, the row counts differ by %v, want %v", when, got, want)
+		}
+	}
+	// As after a restart of the provisioner, the first reconcile says so.
+	differing.forget(destinationKeyOf(sourcesNamespaceName, destinationName))
+	d.reconcile(destinationName)
+	want := map[string]float64{"public.missing": 70, "public.extra": 12, "public.both": 2}
+	check("after the first reconcile", want)
+
+	destination = d.get(destinationName)
+	destination.Spec.State = v1alpha1.StateStopped
+	d.update(destination)
+	d.reconcile(destinationName)
+	check("paused", want)
+
+	destination = d.get(destinationName)
+	destination.Spec.State = v1alpha1.StateRunning
+	destination.Spec.Tables = slices.DeleteFunc(destination.Spec.Tables, func(table v1alpha1.PostgresTable) bool { return table.Name == "extra" })
+	d.update(destination)
+	d.reconcile(destinationName)
+	delete(want, "public.extra")
+	check("without one of its tables", want)
+
+	destination = d.get(destinationName)
+	for i := range destination.Status.Tables {
+		if table := &destination.Status.Tables[i]; table.Name == "missing" {
+			table.RowCheck = &v1alpha1.TableRowCheck{Result: v1alpha1.RowCheckMatch, Postgres: 100, Snowflake: 100}
+		}
+	}
+	if err := d.client.Status().Update(t.Context(), destination); err != nil {
+		t.Fatal(err)
+	}
+	d.reconcile(destinationName)
+	delete(want, "public.missing")
+	check("once a check matched", want)
+
+	if err := d.client.Delete(t.Context(), d.get(destinationName)); err != nil {
+		t.Fatal(err)
+	}
+	d.reconcile(destinationName)
+	check("deleted", map[string]float64{})
 }

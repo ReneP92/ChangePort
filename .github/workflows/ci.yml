@@ -265,7 +265,7 @@ jobs:
   # The end-to-end suites on kind, each on a cluster of its own: the failover
   # and chaos suites disrupt clusters, which would disturb the others' tests.
   # The chaos suite's six disruptions take about 25 minutes of their own,
-  # the destinations suite's four tests take about an hour with the cluster's
+  # the destinations suite's five tests take over an hour with the cluster's
   # setup, as they wait on their destinations' pace, the alerts suite's two
   # tests wait about 15 minutes each for alerts, and the cdc suite's three
   # source tests run about 40 minutes.

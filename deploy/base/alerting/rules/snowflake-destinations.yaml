@@ -104,6 +104,47 @@ groups:
           summary: "{{ if eq $value 1.0 }}A table{{ else }}{{ $value }} tables{{ end }} of Snowflake destination {{ $labels.destination }} stopped"
           description: "The destination's page says why, and what to do. A stopped table's changes wait in Kafka, as long as its topic keeps them, and land once it resumes."
           docs: alerts.html#a-destinations-table-stopped
+      # The rows of tables of the destination differ from their Postgres
+      # source: a row check counted both twice, and partitions dropped or
+      # attached do not explain it. Two rules over one metric, in one group
+      # and without waiting, so that the customer and the operators are told
+      # at the same time; the customer's can be turned off. The value is how
+      # many rows differ, and the text asks how many tables they are in.
+      - alert: SnowflakeRowCountsDiffer
+        expr: >-
+          sum by (tenant, cluster, env, destination) (
+            max by (tenant, cluster, env, destination, table) (changeport_destination_row_difference)
+          )
+          and on (tenant) (max by (tenant) (changeport_alert_threshold{alert="SnowflakeRowCountsDiffer"}))
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: >-
+            {{ printf "%.0f" $value }} {{ if eq $value 1.0 }}row{{ else }}rows{{ end }} in
+            {{ with query (printf "count(max by (table) (changeport_destination_row_difference{tenant=%q, destination=%q}))" $labels.tenant $labels.destination) -}}
+            {{ . | first | value }} {{ if eq (. | first | value) 1.0 }}table{{ else }}tables{{ end }}
+            {{- else }}tables{{ end }}
+            of Snowflake destination {{ $labels.destination }} {{ if eq $value 1.0 }}differs{{ else }}differ{{ end }} from Postgres
+          description: "Counted twice, tables of the destination have fewer or more rows in Snowflake than in Postgres. The destination's page says which, how many rows, and where Changeport saved a copy of each table. Changeport's operators were told at the same time. A resync replaces a table with what Postgres has."
+          docs: alerts.html#a-destinations-row-counts-differ
+      - alert: SnowflakeRowsLostOrExtra
+        expr: >-
+          sum by (tenant, cluster, env, destination) (
+            max by (tenant, cluster, env, destination, table) (changeport_destination_row_difference)
+          )
+        labels:
+          severity: page
+          audience: operator
+        annotations:
+          summary: >-
+            {{ printf "%.0f" $value }} {{ if eq $value 1.0 }}row{{ else }}rows{{ end }} in
+            {{ with query (printf "count(max by (table) (changeport_destination_row_difference{tenant=%q, destination=%q}))" $labels.tenant $labels.destination) -}}
+            {{ . | first | value }} {{ if eq (. | first | value) 1.0 }}table{{ else }}tables{{ end }}
+            {{- else }}tables{{ end }}
+            of {{ $labels.tenant }}'s Snowflake destination {{ $labels.destination }} {{ if eq $value 1.0 }}differs{{ else }}differ{{ end }} from Postgres
+          description: "Counted twice, tables have fewer or more rows in Snowflake than in Postgres, which no partition change explains: Changeport lost or duplicated rows, or somebody else changed the warehouse table. The sink saved a copy of each table before the customer could resync it."
+          runbook: https://github.com/ReneP92/changeport/blob/main/docs/runbook.md#a-snowflake-tables-row-counts-differ
       # The sink should land a destination, but is not up: no pod of it has
       # been scraped for 15 minutes, as when it cannot start or be
       # scheduled, which ScrapeTargetDown does not see without a pod.

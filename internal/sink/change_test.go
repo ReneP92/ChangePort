@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamba/avro/v2"
 )
@@ -114,9 +115,13 @@ func TestDecodeDebeziumsChanges(t *testing.T) {
 	var got []string
 	for _, change := range changes {
 		got = append(got, fmt.Sprintf("%d %c id=%v", change.Offset, change.Op, change.Row["id"]))
-		if change.CommittedAt.IsZero() || change.CommittedAt.Year() != 2026 {
-			t.Errorf("offset %d committed at %v", change.Offset, change.CommittedAt)
+		// A row a snapshot read is none's change.
+		if (change.XID == 0) != (change.Op == OpRead) {
+			t.Errorf("offset %d, %c, is of the transaction %d", change.Offset, change.Op, change.XID)
 		}
+	}
+	if at := changes[5].CommittedAt.Format(time.RFC3339Nano); at != "2026-11-28T17:39:35.643838Z" || changes[5].XID != 3621 {
+		t.Errorf("the update is of the transaction %d, which committed at %s", changes[5].XID, at)
 	}
 	// The snapshot's rows, an update, a delete with its tombstone, which
 	// is no change, and an insert.

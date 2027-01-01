@@ -289,6 +289,11 @@ snowflake-exactly-once-test customer="demo":
 snowflake-streaming-test customer="demo":
     hack/snowflake-streaming-test.sh {{customer}}
 
+# Prove that a destination's row counts match while its tables are written to, and that rows lost, added or gone with a partition are told apart; SOAK=<minutes> kills its programs meanwhile, LOAD=<millions> counts a large table (needs the test account)
+[group('Local development (kind + Strimzi)')]
+snowflake-row-count-test customer="demo":
+    hack/snowflake-row-count-test.sh {{customer}}
+
 # Tune a Postgres CDC source's alerts as the customer, then stall the source until they fire
 [group('Local development (kind + Strimzi)')]
 cdc-alerts-test customer="demo":

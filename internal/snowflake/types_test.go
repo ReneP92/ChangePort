@@ -666,3 +666,26 @@ func TestPlainAvroTypesLandExactly(t *testing.T) {
 		}
 	}
 }
+
+// TestInfiniteDatesLandAsTheNearest covers both pairs of numbers Debezium
+// writes for them: for copied rows and for streamed changes.
+func TestInfiniteDatesLandAsTheNearest(t *testing.T) {
+	schema, err := avro.Parse(`{"type": "int", "connect.name": "io.debezium.time.Date"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	column, err := ColumnFor("day", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for days, want := range map[int]string{
+		-622191234: "9999-12-31", 2146033979: "9999-12-31",
+		-625821272: "0001-01-01", -2147472691: "0001-01-01",
+		20818: "2026-12-31",
+	} {
+		text, err := column.Text(days)
+		if err != nil || *text != want {
+			t.Errorf("the date %d lands as %v, %v, want %s", days, text, err, want)
+		}
+	}
+}

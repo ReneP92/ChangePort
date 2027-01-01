@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/kafkatls"
 	"github.com/ReneP92/changeport/internal/sink"
 	"github.com/ReneP92/changeport/internal/tail"
@@ -60,8 +61,11 @@ type options struct {
 	cert, key   string
 	ca          string
 	registryURL string
-	resync      time.Duration
-	listen      string
+	// allowPrivateDatabases lets the sink count rows in databases on
+	// private addresses.
+	allowPrivateDatabases bool
+	resync                time.Duration
+	listen                string
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer) error {
@@ -74,6 +78,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.StringVar(&o.key, "key", "/etc/changeport/sink-user/user.key", "private key of the sink's KafkaUser")
 	fs.StringVar(&o.ca, "ca", "/etc/changeport/cluster-ca/ca.crt", "the Kafka cluster's CA certificate")
 	fs.StringVar(&o.registryURL, "registry-url", "", "the customer's schema registry, such as http://changeport-registry.customer-acme.svc:8080 (required)")
+	fs.BoolVar(&o.allowPrivateDatabases, "allow-private-databases", false,
+		"count the rows of Postgres sources on private addresses too, as on kind, where a Postgres on the cluster stands in for customers' databases")
 	fs.DurationVar(&o.resync, "resync", 15*time.Second, "how often to read the destinations again")
 	fs.StringVar(&o.listen, "listen", ":8080", "address to serve /metrics, /healthz and /readyz on")
 	if err := fs.Parse(args); err != nil {
@@ -120,6 +126,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		Reporter: &sink.StatusReporter{Client: kube, Namespace: o.namespace},
 		Metrics:  sink.NewMetrics(registry),
 		Logger:   logger,
+		Checker:  &cdc.Checker{Guard: cdc.Guard{AllowPrivate: o.allowPrivateDatabases}},
 	}
 	health := &health{started: time.Now(), stale: 10 * o.resync}
 	supervisor := &sink.Supervisor{

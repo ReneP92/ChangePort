@@ -121,7 +121,7 @@ const defaultThresholds = `{"consumerLag":{"enabled":true,"seconds":600},"consum
 	`"throttling":{"enabled":true,"milliseconds":100},"errors":{"enabled":true,"percent":5},` +
 	`"sourceBehind":{"enabled":true,"seconds":901},"sourceRetainedWAL":{"enabled":true,"gigabytes":20},` +
 	`"sourceSlotFilling":{"enabled":true,"percent":50},"sourceSchemaChange":{"enabled":true},` +
-	`"destinationBehind":{"enabled":true,"seconds":1801},"destinationStreamBehind":{"enabled":true,"seconds":61},"destinationStopped":{"enabled":true}}`
+	`"destinationBehind":{"enabled":true,"seconds":1801},"destinationStreamBehind":{"enabled":true,"seconds":61},"destinationStopped":{"enabled":true},"destinationRowCounts":{"enabled":true}}`
 
 func TestAdminsChangeThresholds(t *testing.T) {
 	f := newFixture(t)
@@ -129,6 +129,7 @@ func TestAdminsChangeThresholds(t *testing.T) {
 	changed := strings.NewReplacer(`"seconds":600`, `"seconds":60`, `"throttling":{"enabled":true`, `"throttling":{"enabled":false`,
 		`"gigabytes":20`, `"gigabytes":2`, `"sourceSlotFilling":{"enabled":true`, `"sourceSlotFilling":{"enabled":false`,
 		`"destinationStopped":{"enabled":true`, `"destinationStopped":{"enabled":false`,
+		`"destinationRowCounts":{"enabled":true`, `"destinationRowCounts":{"enabled":false`,
 		`"sourceSchemaChange":{"enabled":true`, `"sourceSchemaChange":{"enabled":false`).Replace(defaultThresholds)
 	status, body := send(t, f.handler, http.MethodPut, "/api/customer/alert-settings", admin, changed)
 	settings := decode[api.AlertSettings](t, body)
@@ -154,6 +155,9 @@ func TestAdminsChangeThresholds(t *testing.T) {
 	if stream := settings.Thresholds.DestinationStreamBehind; stored == nil || stored.Spec.DestinationStreamBehind.Seconds != 61 || !stream.Enabled || stream.Seconds != 61 ||
 		settings.Defaults.DestinationStreamBehind.Seconds != 60 {
 		t.Errorf("the streaming threshold reads back as %+v, default %+v", stream, settings.Defaults.DestinationStreamBehind)
+	}
+	if stored == nil || stored.Spec.DestinationRowCounts.Enabled || settings.Thresholds.DestinationRowCounts.Enabled || !settings.Defaults.DestinationRowCounts.Enabled {
+		t.Errorf("the row counts alert reads back as %+v, default %+v", settings.Thresholds.DestinationRowCounts, settings.Defaults.DestinationRowCounts)
 	}
 	if stored != nil && stored.Spec.SourceSchemaChange.Enabled {
 		t.Errorf("stored the schema change alert on: %+v", stored.Spec.SourceSchemaChange)

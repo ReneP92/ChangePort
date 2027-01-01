@@ -632,8 +632,10 @@ than blocking them (CHA-103).
     `changeport.io/postgres-password`, immutable, and holding only the
     password. RBAC cannot narrow creating by name, so the policy does.
 - **The controller keeps it:** the source controller moves the password into
-  `changeport-connect-sources`, a Secret only it and the Connect worker use,
-  then deletes the console's copy.
+  `changeport-connect-sources`, a Secret only it, the Connect worker and the
+  Snowflake sink use, which counts the source's rows
+  ([snowflake.md](snowflake.md#row-counts)), then deletes the console's
+  copy.
   - The password goes in as `<source>`, and the source's CA as `<source>.ca`.
   - The source's `status.passwordSecret` then names the Secret it came from.
   - Only then does the template render the source's connector.

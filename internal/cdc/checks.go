@@ -261,6 +261,20 @@ func (c Checker) connect(ctx context.Context, connection Connection, replication
 	return nil, connectFailure(err, connection, &trace)
 }
 
+// Connect logs in to count a table's rows: read-only, with the checks' time
+// limit, and with dates written as keys read them, whatever the database's
+// own settings. It fails in the checks' words.
+func (c Checker) Connect(ctx context.Context, connection Connection) (*pgx.Conn, error) {
+	conn, err := c.open(ctx, connection)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, "SET default_transaction_read_only = on; SET datestyle = 'ISO, YMD'", pgx.QueryExecModeSimpleProtocol); err != nil {
+		return nil, errors.Join(fmt.Errorf("setting the session up failed: %s", rootCause(err)), conn.Close(context.WithoutCancel(ctx)))
+	}
+	return conn, nil
+}
+
 // connectTrace records how far a connection attempt got.
 type connectTrace struct {
 	dialed   atomic.Bool
@@ -908,20 +922,9 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 		report.add(Keys, Pass, "Every table has a primary key Changeport can copy it by.")
 	}
 	role := target.Connection.User
-	switch {
-	case len(unreadable) > 0:
-		report.add(ReadAccess, Fail, "%s may not read %s. Run the second step's SQL.", role, strings.Join(unreadable, ", "))
-	case len(hidden) > 0:
-		others, it := "", "it"
-		if len(hidden) > 1 {
-			others, it = ", and the same for "+tableNames(hidden[1:]), "them"
-		}
-		report.add(ReadAccess, Fail, "Row-level security hides rows of %s from %s, so copying %s would miss those rows. Run %s as the owner of the table%s.",
-			tableNames(hidden), role, it, readPolicy(role, hidden[0]), others)
-	case restricted != nil:
-		report.add(ReadAccess, Fail, "The restrictive policy %s hides rows of %s from %s, so copying it would miss those rows. Run ALTER ROLE %s BYPASSRLS; as a role that may, or limit the policy to other roles.",
-			restricted.restrictive, restricted.Table, role, identifier(role))
-	default:
+	if problem := readProblem(role, "copying", unreadable, hidden, restricted); problem != "" {
+		report.add(ReadAccess, Fail, "%s", problem)
+	} else {
 		report.add(ReadAccess, Pass, "%s may read every table.", role)
 	}
 
@@ -973,6 +976,81 @@ func (c Checker) checkTables(ctx context.Context, conn *pgx.Conn, target Target,
 		}
 	}
 	report.add(Published, Fail, "Reading the publication's tables failed: %s.", rootCause(err))
+}
+
+// readProblem says why a role does not read every row of some tables: those
+// it may not read, those whose row-level security hides rows from it, and
+// one with a restrictive policy. Reading is what would miss the rows.
+func readProblem(role, reading string, unreadable []string, hidden []Table, restricted *TableInfo) string {
+	switch {
+	case len(unreadable) > 0:
+		return fmt.Sprintf("%s may not read %s. Run the second step's SQL.", role, strings.Join(unreadable, ", "))
+	case len(hidden) > 0:
+		others, it := "", "it"
+		if len(hidden) > 1 {
+			others, it = ", and the same for "+tableNames(hidden[1:]), "them"
+		}
+		return fmt.Sprintf("Row-level security hides rows of %s from %s, so %s %s would miss those rows. Run %s as the owner of the table%s.",
+			tableNames(hidden), role, reading, it, readPolicy(role, hidden[0]), others)
+	case restricted != nil:
+		return fmt.Sprintf("The restrictive policy %s hides rows of %s from %s, so %s it would miss those rows. Run ALTER ROLE %s BYPASSRLS; as a role that may, or limit the policy to other roles.",
+			restricted.restrictive, restricted.Table, role, reading, identifier(role))
+	}
+	return ""
+}
+
+// CheckRows says why the source's role, which conn is signed in as, does not
+// read every row of a table that its publication should publish, or nothing
+// if it reads them all: a count of them would not be the table's.
+func (c Checker) CheckRows(ctx context.Context, conn *pgx.Conn, names Names, table Table) (problem string, err error) {
+	found, err := listTables(ctx, conn, []Table{table})
+	if err != nil {
+		return "", err
+	}
+	if len(found) == 0 {
+		return fmt.Sprintf("The table %s does not exist in Postgres.", table), nil
+	}
+	info := found[0]
+	var unreadable []string
+	var hidden []Table
+	var restricted *TableInfo
+	if !info.Readable {
+		unreadable = []string{table.String()}
+	}
+	if info.RowSecurity {
+		hidden = []Table{table}
+	}
+	if info.restrictive != "" {
+		restricted = &info
+	}
+	if problem := readProblem(names.Role, "counting", unreadable, hidden, restricted); problem != "" {
+		return problem, nil
+	}
+	return rowFilter(ctx, conn, names.Publication, table)
+}
+
+// rowFilter says whether the publication leaves out rows of a table, as one
+// may from PostgreSQL 15 on.
+func rowFilter(ctx context.Context, conn *pgx.Conn, publication string, table Table) (problem string, err error) {
+	var version int
+	if err := conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
+		return "", fmt.Errorf("reading the server's version: %s", rootCause(err))
+	}
+	if version < 150000 {
+		return "", nil
+	}
+	var filter string
+	err = conn.QueryRow(ctx, `SELECT rowfilter FROM pg_publication_tables WHERE pubname = $1 AND schemaname = $2 AND tablename = $3 AND rowfilter IS NOT NULL`,
+		publication, table.Schema, table.Name).Scan(&filter)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the publication's row filter: %s", rootCause(err))
+	}
+	name := identifier(table.Schema) + "." + identifier(table.Name)
+	return fmt.Sprintf("The publication %s publishes only the rows of %s with %s. Run ALTER PUBLICATION %s DROP TABLE %s; ALTER PUBLICATION %[4]s ADD TABLE %[5]s; then resync the table.",
+		publication, table, filter, identifier(publication), name), nil
 }
 
 func reportPublished(report *Report, target Target, published []Table) {

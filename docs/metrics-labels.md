@@ -249,6 +249,15 @@ it does:
 | `changeport_destination_streaming` | 1 for each, by `tenant`, `destination` and `source`, its Postgres source, absent for a custom one |
 | `changeport_destination_table_streaming` | 1 for each of its tables that should follow its source, by `tenant`, `destination`, `table` and `topic`; absent for one that is refused, stopped, being copied for the first time or resynced |
 
+For a table whose rows differ from its Postgres source
+([snowflake.md](snowflake.md#row-counts)), the provisioner exports
+`changeport_destination_row_difference`, by `tenant`, `destination` and
+`table`: by how many rows, missing in Snowflake or too many, always
+positive. It comes from the last result in the destination's status, so it
+stays while the destination is paused, the sink is down, or later checks give
+no result. A table whose counts match, or differ by what a change of its
+partitions explains, has none.
+
 The sink's consumer group of each destination, `changeport.sink.<destination>`,
 gets the agent's lag series like any group, as the sink copies each table's
 position there.

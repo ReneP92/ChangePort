@@ -10,6 +10,7 @@ const shortNames: Record<string, string> = {
   SnowflakeTableBehind: "Behind",
   SnowflakeStreamBehind: "Behind",
   SnowflakeTableStopped: "Stopped",
+  SnowflakeRowCountsDiffer: "Rows differ",
 };
 
 /** When an alert started, for people. */

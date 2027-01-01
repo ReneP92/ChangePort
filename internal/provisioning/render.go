@@ -241,6 +241,9 @@ type sinkValues struct {
 	Topics []string
 	// GroupPrefix prefixes the destinations' consumer groups.
 	GroupPrefix string
+	// DatabasePorts are the ports of the databases of Sources, whose rows
+	// the sink counts.
+	DatabasePorts []int
 }
 
 // gatewayValues are the template's values for the registry gateway.
@@ -348,8 +351,13 @@ func RenderYAML(spec Spec) ([]byte, error) {
 			for _, source := range spec.Sources {
 				if slices.ContainsFunc(spec.Destinations, func(d Destination) bool { return d.Source == source.Name }) {
 					runtime.Sink.Sources = append(runtime.Sink.Sources, source.Name)
+					if source.Connector != nil {
+						runtime.Sink.DatabasePorts = append(runtime.Sink.DatabasePorts, source.Connector.Port)
+					}
 				}
 			}
+			slices.Sort(runtime.Sink.DatabasePorts)
+			runtime.Sink.DatabasePorts = slices.Compact(runtime.Sink.DatabasePorts)
 			runtime.Sink.Topics = spec.customTopicsLanded()
 		}
 		for _, endpoint := range spec.KubernetesAPI {

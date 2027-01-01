@@ -40,6 +40,10 @@ type Destinations interface {
 	// returns the request, which the table's resync in the destination's
 	// status then answers (docs/snowflake.md, Resyncing a table).
 	RequestResync(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error)
+	// RequestRowCheck asks the destination's sink to count a table's rows
+	// now, and returns the request, which the table's row check in the
+	// destination's status then answers (docs/snowflake.md, Row counts).
+	RequestRowCheck(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error)
 }
 
 // ErrDestinationExists means a destination of that name exists already.
@@ -130,12 +134,22 @@ func (k KubeDestinations) RequestChecks(ctx context.Context, destination *v1alph
 	return requested, nil
 }
 
-// RequestResync implements Destinations. The requests of the destination's
+// RequestResync implements Destinations.
+func (k KubeDestinations) RequestResync(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+	return k.request(ctx, destination, v1alpha1.ResyncRequestAnnotation, table)
+}
+
+// RequestRowCheck implements Destinations.
+func (k KubeDestinations) RequestRowCheck(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+	return k.request(ctx, destination, v1alpha1.RowCheckRequestAnnotation, table)
+}
+
+// request asks something for a table. The requests of the destination's
 // tables share an annotation, a JSON object of each table's request, which
 // the request changes only as it was read, reading it again if it changed
 // meanwhile, so that requests at once of two tables both stay; it keeps
 // only the requests of the destination's tables.
-func (k KubeDestinations) RequestResync(ctx context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+func (k KubeDestinations) request(ctx context.Context, destination *v1alpha1.SnowflakeDestination, annotation string, table cdc.Table) (string, error) {
 	requested := time.Now().UTC().Format(time.RFC3339Nano)
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current v1alpha1.SnowflakeDestination
@@ -143,14 +157,14 @@ func (k KubeDestinations) RequestResync(ctx context.Context, destination *v1alph
 			return err
 		}
 		patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
-		value, err := withResync(current.Annotations[v1alpha1.ResyncRequestAnnotation], current.SourceTables(), table, requested)
+		value, err := withRequest(current.Annotations[annotation], current.SourceTables(), table, requested)
 		if err != nil {
 			return err
 		}
 		if current.Annotations == nil {
 			current.Annotations = map[string]string{}
 		}
-		current.Annotations[v1alpha1.ResyncRequestAnnotation] = value
+		current.Annotations[annotation] = value
 		if err := k.Client.Patch(ctx, &current, patch); err != nil {
 			return err
 		}
@@ -158,15 +172,14 @@ func (k KubeDestinations) RequestResync(ctx context.Context, destination *v1alph
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("ask for the resync of %s in destination %s: %w", table, destination.Name, err)
+		return "", fmt.Errorf("write %s for %s in destination %s: %w", annotation, table, destination.Name, err)
 	}
 	return requested, nil
 }
 
-// withResync is the annotation of the destination's tables' resync requests
-// with a table's new request, keeping only the requests of its tables; a
+// withRequest is an annotation of the destination's tables' requests with a table's new request, keeping only the requests of its tables; a
 // value that is no JSON object is replaced.
-func withResync(value string, tables []v1alpha1.PostgresTable, table cdc.Table, requested string) (string, error) {
+func withRequest(value string, tables []v1alpha1.PostgresTable, table cdc.Table, requested string) (string, error) {
 	requests := map[string]string{}
 	if value != "" {
 		_ = json.Unmarshal([]byte(value), &requests)
