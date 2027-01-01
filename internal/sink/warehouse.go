@@ -131,6 +131,9 @@ type Session struct {
 	inlineBytes, arrayThreshold int
 	// batch is the loaded batch.
 	batch batchSource
+	// hold, if set, waits until the session may change the table, and has
+	// others wait until released (Engine.holdTable).
+	hold func() (release func())
 }
 
 // batchSource is where a statement reads the loaded batch from: the batch
@@ -754,6 +757,7 @@ func (s *Session) commit(ctx context.Context, statement string, args []any, ware
 	for partition, at := range to.Partitions {
 		args = append(args, warehouseTable, to.Topic, to.TopicID, partition, at.Next, at.TruncatedAt)
 	}
+	defer s.waitUntilFree()()
 	changed, moved, err = s.run(multi, strings.Join(statements, "; ")+";", args, changedAt, movedAt)
 	if err != nil {
 		if _, rollback := s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollback != nil {
@@ -762,6 +766,15 @@ func (s *Session) commit(ctx context.Context, statement string, args []any, ware
 		return 0, 0, err
 	}
 	return changed, moved, nil
+}
+
+// waitUntilFree waits until nobody holds the session's table, and holds it
+// until released.
+func (s *Session) waitUntilFree() (release func()) {
+	if s.hold == nil {
+		return func() {}
+	}
+	return s.hold()
 }
 
 // run runs a request of several statements and returns how many rows the

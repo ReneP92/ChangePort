@@ -119,6 +119,13 @@ func TableKey(warehouseTable string) string {
 	return strings.ToUpper(hex.EncodeToString(sum[:6]))
 }
 
+// CountedPrefix starts the names of the saved copies of warehouse tables
+// whose row counts differed from Postgres's, before their TableKey.
+const CountedPrefix = metadataPrefix + "COUNTED_"
+
+// CountedTable is the name of a warehouse table's saved copy.
+func CountedTable(warehouseTable string) string { return CountedPrefix + TableKey(warehouseTable) }
+
 // metadataPrefix starts the names of the columns Changeport adds to every
 // warehouse table and of its own tables, which no source column or table
 // may take.

@@ -165,7 +165,7 @@ func TestTheCleanupSQLLeavesOnlyTheWarehouseTables(t *testing.T) {
 	defer func() { _ = own.Close() }()
 	tables := []string{"ORDERS", "order-items"}
 	for _, table := range tables {
-		for _, name := range []string{table, d.names.OffsetsTable(table)} {
+		for _, name := range []string{table, d.names.OffsetsTable(table), CountedTable(table)} {
 			execute(t, own, "CREATE TRANSIENT TABLE "+Identifier(name)+" (ID NUMBER)")
 		}
 	}
@@ -198,6 +198,7 @@ func TestTheCleanupSQLLeavesOnlyTheWarehouseTables(t *testing.T) {
 		"roles":            {"SHOW ROLES LIKE '" + d.names.Role + "'", 0},
 		"network policies": {"SHOW NETWORK POLICIES LIKE '" + d.names.NetworkPolicy + "'", 0},
 		"offsets tables":   {"SHOW TABLES IN SCHEMA " + d.place.schema() + " STARTS WITH '" + d.names.OffsetsPrefix + "'", 0},
+		"saved copies":     {"SHOW TABLES IN SCHEMA " + d.place.schema() + " STARTS WITH '" + CountedPrefix + "'", 0},
 		"tables":           {"SHOW TABLES IN SCHEMA " + d.place.schema(), len(tables)},
 	} {
 		if got := count(c.statement); got != c.want {

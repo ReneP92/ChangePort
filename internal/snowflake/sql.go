@@ -139,23 +139,24 @@ func AddressesSQL(names Names, addresses []netip.Prefix) (Script, error) {
 }
 
 // CleanupSQL removes what a deleted destination left in the customer's
-// account: its user, network policy and role, and the offsets tables of its
-// warehouse tables, by name. The warehouse tables stay, with their data:
+// account: its user, network policy and role, and the offsets tables and the
+// saved copies of its warehouse tables, by name. The warehouse tables stay, with their data:
 // Snowflake gives a dropped role's objects to the role that drops it. Each
 // statement is a plain one, which needs no warehouse: a block that finds the
-// offsets tables itself would, and one a resource monitor suspended runs none.
+// tables itself would, and one a resource monitor suspended runs none.
 func CleanupSQL(names Names, place Place, tables []string) (Script, error) {
 	if err := place.Validate(); err != nil {
 		return Script{}, err
 	}
 	var sql strings.Builder
 	// The policy goes after the user, as a policy in use cannot be dropped,
-	// and the offsets tables last, which fail if the schema is gone.
+	// and the tables last, which fail if the schema is gone.
 	fmt.Fprintf(&sql, "DROP USER IF EXISTS %s;\n", Identifier(names.User))
 	fmt.Fprintf(&sql, "DROP NETWORK POLICY IF EXISTS %s;\n", Identifier(names.NetworkPolicy))
 	fmt.Fprintf(&sql, "DROP ROLE IF EXISTS %s;\n", Identifier(names.Role))
 	for _, table := range tables {
 		fmt.Fprintf(&sql, "DROP TABLE IF EXISTS %s.%s;\n", place.schema(), Identifier(names.OffsetsTable(table)))
+		fmt.Fprintf(&sql, "DROP TABLE IF EXISTS %s.%s;\n", place.schema(), Identifier(CountedTable(table)))
 	}
 	return Script{
 		Steps: []string{

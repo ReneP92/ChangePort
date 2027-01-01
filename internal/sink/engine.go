@@ -207,6 +207,8 @@ type Engine struct {
 	verified  map[[2]string]*Table
 	prepared  map[[2]string]preparedTable
 	delivered map[string][]string
+	// held are the locks of the warehouse tables (holdTable).
+	held map[[2]string]*sync.Mutex
 
 	// step, in tests, runs after each step of a batch; its error stops the
 	// catch-up there, as a sink killed there would stop.
@@ -254,6 +256,7 @@ type preparedTable struct {
 // sink added to it after creating it.
 func (e *Engine) prepare(ctx context.Context, session *Session, d Destination, warehouseTable string) ([]string, error) {
 	session.take(d.Names, warehouseTable, d.retentionDays())
+	session.hold = func() func() { return e.holdTable(d, warehouseTable) }
 	if known, ok := e.preparedTable(d, warehouseTable); ok && known.retentionDays == d.retentionDays() {
 		return known.added, nil
 	}
@@ -263,6 +266,26 @@ func (e *Engine) prepare(ctx context.Context, session *Session, d Destination, w
 	}
 	e.remember(d, warehouseTable, added)
 	return added, nil
+}
+
+// holdTable waits until none of the engine's sessions changes a warehouse
+// table, and keeps them from it until released: Snowflake may fail to clone
+// a table without Time Travel while it changes. Another sink, as during a
+// rollout, does not wait.
+func (e *Engine) holdTable(d Destination, warehouseTable string) (release func()) {
+	key := [2]string{d.Names.OffsetsPrefix, warehouseTable}
+	e.knownMu.Lock()
+	if e.held == nil {
+		e.held = map[[2]string]*sync.Mutex{}
+	}
+	lock, ok := e.held[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		e.held[key] = lock
+	}
+	e.knownMu.Unlock()
+	lock.Lock()
+	return lock.Unlock
 }
 
 func (e *Engine) preparedTable(d Destination, warehouseTable string) (preparedTable, bool) {

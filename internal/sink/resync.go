@@ -252,8 +252,8 @@ func (s *Session) dropOrphanCopies(ctx context.Context) error {
 		if attempts[name] {
 			continue
 		}
-		if _, err := s.conn.ExecContext(ctx, "DROP TABLE IF EXISTS "+snowflake.Identifier(name)); err != nil {
-			return fmt.Errorf("drop the copy %s: %w", name, err)
+		if err := s.dropTable(ctx, name); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -263,7 +263,8 @@ func (s *Session) dropOrphanCopies(ctx context.Context) error {
 var offsetsKey = regexp.MustCompile(`^[0-9A-F]{12}$`)
 
 // forgetUndelivered drops the resyncs of the warehouse tables the
-// destination no longer delivers: their copies, and their attempts' rows.
+// destination no longer delivers: their copies, and their attempts' rows;
+// and the copies saved of them when their row counts differed.
 // The offsets tables stay, as a table added back goes on from its position,
 // which also tells what its topic's retention dropped meanwhile.
 func (s *Session) forgetUndelivered(ctx context.Context, names snowflake.Names, delivered []string) error {
@@ -283,6 +284,16 @@ func (s *Session) forgetUndelivered(ctx context.Context, names snowflake.Names, 
 		if err := s.dropOrphanCopies(ctx); err != nil {
 			return err
 		}
+		if err := s.dropTable(ctx, snowflake.CountedPrefix+key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Session) dropTable(ctx context.Context, name string) error {
+	if _, err := s.conn.ExecContext(ctx, "DROP TABLE IF EXISTS "+snowflake.Identifier(name)); err != nil {
+		return fmt.Errorf("drop the copy %s: %w", name, err)
 	}
 	return nil
 }
@@ -614,6 +625,7 @@ func (s *Session) transact(ctx context.Context, statements []statement, index in
 		// After BEGIN and the lock.
 		index += 2
 	}
+	defer s.waitUntilFree()()
 	result, err := s.returned(multi, strings.Join(request, "; ")+";", args, index)
 	if err != nil {
 		if _, rollback := s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollback != nil {
