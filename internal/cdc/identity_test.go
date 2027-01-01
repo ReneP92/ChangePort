@@ -1,8 +1,6 @@
 package cdc
 
 import (
-	"bytes"
-	"encoding/binary"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ReneP92/changeport/internal/postgrestest"
 )
 
 func lacksKey(table, fix string) string {
@@ -150,8 +150,8 @@ var identityIndex = regexp.MustCompile(`changeport_identity_\d+`)
 // does: a table can be synced exactly if a delete from it, once published,
 // succeeds and arrives with the row's whole primary key. Running the SQL a
 // reason gives makes the table fit.
-func replicaIdentities(t *testing.T, port int, certs pki) {
-	conn, err := adminConnect(t.Context(), port, certs)
+func replicaIdentities(t *testing.T, port int, certs postgrestest.PKI) {
+	conn, err := postgrestest.Connect(t.Context(), port, certs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,28 +261,13 @@ func replicaIdentities(t *testing.T, port int, certs pki) {
 // table's primary key.
 func deletedKey(t *testing.T, conn *pgx.Conn, table string) error {
 	t.Helper()
-	rows, err := conn.Query(t.Context(), `SELECT data FROM pg_logical_slot_get_binary_changes('identity', NULL, NULL, 'proto_version', '1', 'publication_names', 'identity')`)
-	if err != nil {
-		t.Fatal(err)
+	changes := postgrestest.Changes(t, conn, "identity", "identity")
+	i := slices.IndexFunc(changes, func(change postgrestest.Change) bool { return change.Op == 'D' })
+	if i < 0 {
+		return fmt.Errorf("no delete among %d changes", len(changes))
 	}
-	messages, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var columns, given []string
-	deleted := false
-	for _, message := range messages {
-		switch message[0] {
-		case 'R':
-			columns = relationColumns(message)
-		case 'D':
-			deleted, given = true, givenColumns(message, columns)
-		}
-	}
-	if !deleted {
-		return fmt.Errorf("no delete among %d messages", len(messages))
-	}
-	rows, err = conn.Query(t.Context(), `SELECT a.attname::text FROM pg_index i
+	given := changes[i].Old
+	rows, err := conn.Query(t.Context(), `SELECT a.attname::text FROM pg_index i
 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY ((i.indkey::int2[])[0:i.indnkeyatts - 1])
 WHERE i.indrelid = $1::text::regclass AND i.indisprimary`, table)
 	if err != nil {
@@ -293,42 +278,9 @@ WHERE i.indrelid = $1::text::regclass AND i.indisprimary`, table)
 		t.Fatal(err)
 	}
 	for _, column := range key {
-		if !slices.Contains(given, column) {
+		if _, ok := given[column]; !ok {
 			return fmt.Errorf("a delete with %q, without the key's %s", given, column)
 		}
 	}
 	return nil
-}
-
-// relationColumns are the columns of a Relation message: the relation's OID,
-// its schema and name, its replica identity, and by column its flags, name,
-// type and type modifier.
-func relationColumns(message []byte) []string {
-	rest := message[5:]
-	for range 2 {
-		_, rest, _ = bytes.Cut(rest, []byte{0})
-	}
-	columns := make([]string, binary.BigEndian.Uint16(rest[1:]))
-	rest = rest[3:]
-	for i := range columns {
-		name, after, _ := bytes.Cut(rest[1:], []byte{0})
-		columns[i], rest = string(name), after[8:]
-	}
-	return columns
-}
-
-// givenColumns are those of the columns a Delete message has a value of: the
-// relation's OID, K or O, and the old row, where a text value has a length.
-func givenColumns(message []byte, columns []string) []string {
-	var given []string
-	rest := message[8:]
-	for _, column := range columns {
-		if rest[0] != 't' {
-			rest = rest[1:]
-			continue
-		}
-		given = append(given, column)
-		rest = rest[5+binary.BigEndian.Uint32(rest[1:]):]
-	}
-	return given
 }

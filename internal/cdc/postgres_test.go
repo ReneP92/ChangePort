@@ -1,172 +1,19 @@
 package cdc
 
 import (
-	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
-	"net"
-	"os"
-	"os/exec"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/ReneP92/changeport/internal/postgrestest"
 )
 
-// The tests against real Postgres servers run in Docker when
-// CHANGEPORT_POSTGRES_TESTS is 1, as hack/go-test.sh sets it: the oldest
-// version Changeport supports, the newest, and one too old.
-const (
-	tooOld          = "postgres:13.23"
-	oldestSupported = "postgres:14.24"
-	newest          = "postgres:18.6"
-)
-
-func requirePostgresTests(t *testing.T) {
-	t.Helper()
-	if os.Getenv("CHANGEPORT_POSTGRES_TESTS") != "1" {
-		t.Skip("set CHANGEPORT_POSTGRES_TESTS=1 to run the tests against Postgres in Docker, as hack/go-test.sh does")
-	}
-}
-
-// pki is a CA and a server certificate it signed for localhost.
-type pki struct {
-	caPEM, certPEM, keyPEM string
-}
-
-func newPKI(t *testing.T) pki {
-	t.Helper()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"}, DNSNames: []string{"localhost"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, server, ca, &key.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	encode := func(kind string, der []byte) string {
-		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
-	}
-	return pki{caPEM: encode("CERTIFICATE", caDER), certPEM: encode("CERTIFICATE", certDER), keyPEM: encode("PRIVATE KEY", keyDER)}
-}
-
-// startPostgres runs a Postgres server in Docker with TLS and the given
-// settings, with the database app, and returns its port on localhost once
-// it takes connections. The key is written inside the container, as Postgres
-// insists that its user owns it.
-func startPostgres(t *testing.T, image string, certs pki, settings ...string) int {
-	t.Helper()
-	args := []string{"-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.crt", "-c", "ssl_key_file=/tls/server.key"}
-	for _, setting := range settings {
-		args = append(args, "-c", setting)
-	}
-	script := `mkdir -p /tls && printf '%s' "$TLS_CERT" >/tls/server.crt && printf '%s' "$TLS_KEY" >/tls/server.key &&
-chown -R postgres /tls && chmod 600 /tls/server.key && exec docker-entrypoint.sh postgres "$@"`
-	run := append([]string{
-		"run", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=admin", "-e", "POSTGRES_DB=app",
-		"-e", "TLS_CERT=" + certs.certPEM, "-e", "TLS_KEY=" + certs.keyPEM, "--entrypoint", "sh", image, "-c", script, "postgres",
-	}, args...)
-	// Only the container's ID goes to standard output; pulling the image
-	// reports to standard error.
-	var stderr strings.Builder
-	start := exec.CommandContext(t.Context(), "docker", run...)
-	start.Stderr = &stderr
-	out, err := start.Output()
-	if err != nil {
-		t.Fatalf("starting %s: %v\n%s", image, err, stderr.String())
-	}
-	container := strings.TrimSpace(string(out))
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", container).Run() })
-	// Docker publishes the port a moment after the container starts.
-	deadline := time.Now().Add(90 * time.Second)
-	var portText string
-	for {
-		out, _ := exec.CommandContext(t.Context(), "docker", "port", container, "5432/tcp").Output()
-		if _, portText, err = net.SplitHostPort(strings.TrimSpace(strings.Split(string(out), "\n")[0])); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			logs, _ := exec.Command("docker", "logs", container).CombinedOutput()
-			t.Fatalf("%s published no port: %v\n%s", image, err, logs)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	port, _ := strconv.Atoi(portText)
-
-	// The image's entrypoint runs a server for its setup first, on its
-	// socket only, then the server for good.
-	for {
-		conn, err := adminConnect(t.Context(), port, certs)
-		if err == nil {
-			_ = conn.Close(t.Context())
-			return port
-		}
-		if time.Now().After(deadline) {
-			logs, _ := exec.Command("docker", "logs", container).CombinedOutput()
-			t.Fatalf("%s did not take connections: %v\n%s", image, err, logs)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-}
-
-func adminConnection(port int, certs pki) Connection {
-	return Connection{Host: "localhost", Port: port, Database: "app", User: "postgres", Password: "admin", TLSMode: VerifyFull, CA: certs.caPEM}
-}
-
-func adminConnect(ctx context.Context, port int, certs pki) (*pgx.Conn, error) {
-	var trace connectTrace
-	config, err := local.config(adminConnection(port, certs), false, &trace)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.ConnectConfig(ctx, config)
-}
-
-// admin runs SQL on the database as its superuser, as a customer runs the
-// SQL the console shows.
-func admin(t *testing.T, port int, certs pki, sql string) {
-	t.Helper()
-	conn, err := adminConnect(t.Context(), port, certs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(t.Context()) }()
-	// The simple protocol runs several statements at once, as psql does.
-	if _, err := conn.PgConn().Exec(t.Context(), sql).ReadAll(); err != nil {
-		t.Fatalf("running\n%s\nfailed: %v", sql, err)
-	}
+func adminConnection(port int, certs postgrestest.PKI) Connection {
+	return Connection{Host: "localhost", Port: port, Database: postgrestest.Database, User: postgrestest.User, Password: postgrestest.Password, TLSMode: VerifyFull, CA: certs.CA}
 }
 
 // local checks databases on this machine.
@@ -229,29 +76,30 @@ ANALYZE;
 `
 
 func TestAgainstPostgres(t *testing.T) {
-	requirePostgresTests(t)
-	certs := newPKI(t)
+	postgrestest.Require(t)
+	certs := postgrestest.NewPKI(t)
 	for _, run := range []struct {
 		image    string
 		settings []string
 		keepSize Status
 	}{
-		{oldestSupported, []string{"wal_level=logical"}, Warn},
-		{newest, []string{"wal_level=logical", "max_slot_wal_keep_size=1GB"}, Pass},
+		{postgrestest.OldestSupported, []string{"wal_level=logical"}, Warn},
+		{postgrestest.Newest, []string{"wal_level=logical", "max_slot_wal_keep_size=1GB"}, Pass},
 	} {
 		t.Run(run.image, func(t *testing.T) {
 			t.Parallel()
-			port := startPostgres(t, run.image, certs, run.settings...)
-			admin(t, port, certs, seed)
+			port := postgrestest.Start(t, run.image, certs, run.settings...)
+			postgrestest.Run(t, port, certs, seed)
 			sourceLifecycle(t, port, certs, run.keepSize)
 			replicaIdentities(t, port, certs)
 			rowSecurity(t, port, certs, run.keepSize)
+			countable(t, port, certs)
 			certificates(t, port, certs)
 		})
 	}
-	t.Run(tooOld, func(t *testing.T) {
+	t.Run(postgrestest.TooOld, func(t *testing.T) {
 		t.Parallel()
-		port := startPostgres(t, tooOld, certs, "wal_level=logical")
+		port := postgrestest.Start(t, postgrestest.TooOld, certs, "wal_level=logical")
 		report := local.Check(t.Context(), Target{Provider: Generic, Connection: adminConnection(port, certs), Names: testNames(t)})
 		expect(t, "PostgreSQL 13", report, map[CheckID]Status{
 			Version: Fail, WALLevel: Skipped, ReplicationRole: Skipped, Slots: Skipped, WALSenders: Skipped,
@@ -263,7 +111,7 @@ func TestAgainstPostgres(t *testing.T) {
 	})
 	t.Run("wal_level=replica", func(t *testing.T) {
 		t.Parallel()
-		port := startPostgres(t, newest, certs, "max_slot_wal_keep_size=1GB")
+		port := postgrestest.Start(t, postgrestest.Newest, certs, "max_slot_wal_keep_size=1GB")
 		report := local.Check(t.Context(), Target{Provider: RDS, Connection: adminConnection(port, certs), Names: testNames(t)})
 		expect(t, "wal_level=replica", report, map[CheckID]Status{WALLevel: Fail, ReplicationRole: Warn, ReplicationConnection: Skipped})
 		if got := message(t, report, WALLevel); !strings.Contains(got, "wal_level is replica). Set rds.logical_replication = 1") {
@@ -275,13 +123,13 @@ func TestAgainstPostgres(t *testing.T) {
 // sourceLifecycle takes a source through its life on a database, running the
 // SQL the console generates as the customer would, and checking after each
 // step.
-func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
+func sourceLifecycle(t *testing.T, port int, certs postgrestest.PKI, keepSize Status) {
 	names, err := NamesFor("app", NewID())
 	if err != nil {
 		t.Fatal(err)
 	}
 	password := GeneratePassword()
-	connection := Connection{Host: "localhost", Port: port, Database: "app", User: names.Role, Password: password, TLSMode: VerifyFull, CA: certs.caPEM}
+	connection := Connection{Host: "localhost", Port: port, Database: "app", User: names.Role, Password: password, TLSMode: VerifyFull, CA: certs.CA}
 	target := Target{Provider: Generic, Connection: connection, Names: names}
 
 	// Before the first step, the role does not exist.
@@ -294,7 +142,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, role.SQL)
+	postgrestest.Run(t, port, certs, role.SQL)
 	report := local.Check(t.Context(), target)
 	expect(t, "after the role", report, map[CheckID]Status{WALKeepSize: keepSize})
 	if got := message(t, report, ReplicationConnection); !strings.HasPrefix(got, "A replication connection identified system ") {
@@ -351,22 +199,22 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, tablesSQL.SQL)
+	postgrestest.Run(t, port, certs, tablesSQL.SQL)
 	expect(t, "after the tables' SQL", local.Check(t.Context(), target), map[CheckID]Status{WALKeepSize: keepSize})
 
 	// A publication of a source made before truncates were published.
-	admin(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert, update, delete')")
+	postgrestest.Run(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert, update, delete')")
 	report = local.Check(t.Context(), target)
 	want := "The publication " + names.Publication + " does not publish truncates. Run ALTER PUBLICATION \"" + names.Publication +
 		"\" SET (publish = 'insert, update, delete, truncate')."
 	if got := message(t, report, Publication); got != want {
 		t.Errorf("publication message = %q, want %q", got, want)
 	}
-	admin(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert')")
+	postgrestest.Run(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert')")
 	if got := message(t, local.Check(t.Context(), target), Publication); !strings.Contains(got, "does not publish deletes, truncates and updates.") {
 		t.Errorf("publication message = %q", got)
 	}
-	admin(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert, update, delete, truncate')")
+	postgrestest.Run(t, port, certs, "ALTER PUBLICATION "+names.Publication+" SET (publish = 'insert, update, delete, truncate')")
 	expect(t, "after publishing truncates", local.Check(t.Context(), target), map[CheckID]Status{WALKeepSize: keepSize})
 
 	// Adding and removing tables.
@@ -374,14 +222,14 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, add.SQL)
+	postgrestest.Run(t, port, certs, add.SQL)
 	target.Tables = append(target.Tables, invoices)
 	expect(t, "after adding a table", local.Check(t.Context(), target), map[CheckID]Status{WALKeepSize: keepSize})
 	remove, err := RemoveTablesSQL(names, []Table{lines}, []Table{orders, events, invoices})
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, remove.SQL)
+	postgrestest.Run(t, port, certs, remove.SQL)
 	report = local.Check(t.Context(), target)
 	expect(t, "checking a removed table", report, map[CheckID]Status{WALKeepSize: keepSize, ReadAccess: Fail, Published: Fail})
 	target.Tables = []Table{orders, events, invoices}
@@ -394,7 +242,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if got := message(t, report, Slots); got != "The source's replication slot "+names.Slot+" exists." {
 		t.Errorf("slots message = %q", got)
 	}
-	admin(t, port, certs, DropSlotSQL(names).SQL)
+	postgrestest.Run(t, port, certs, DropSlotSQL(names).SQL)
 	if got := message(t, local.Check(t.Context(), target), Slots); strings.Contains(got, "exists") {
 		t.Errorf("after DropSlotSQL, slots message = %q", got)
 	}
@@ -404,7 +252,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 		t.Errorf("Slot() of a dropped slot = %+v, %v", state, err)
 	}
 	createSlot(t, target.Connection, names.Slot)
-	admin(t, port, certs, "CREATE TABLE wal_filler AS SELECT g, repeat('x', 100) AS x FROM generate_series(1, 10000) g")
+	postgrestest.Run(t, port, certs, "CREATE TABLE wal_filler AS SELECT g, repeat('x', 100) AS x FROM generate_series(1, 10000) g")
 	state, err := local.Slot(t.Context(), target.Connection, names.Slot)
 	if err != nil || !state.Exists || state.Active || state.RetainedBytes < 1_000_000 || state.WALStatus != "reserved" {
 		t.Errorf("Slot() = %+v, %v; want an inactive slot keeping the filler's WAL, reserved", state, err)
@@ -428,7 +276,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, rotate.SQL)
+	postgrestest.Run(t, port, certs, rotate.SQL)
 	if result, _ := local.Check(t.Context(), target).Result(Authentication); result.Status != Fail {
 		t.Errorf("the old password still logs in: %+v", result)
 	}
@@ -438,7 +286,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	// A role that may not replicate.
 	plain := target
 	plain.Connection.User, plain.Connection.Password = "plain", "plain-password"
-	admin(t, port, certs, `CREATE ROLE plain LOGIN PASSWORD 'plain-password'`)
+	postgrestest.Run(t, port, certs, `CREATE ROLE plain LOGIN PASSWORD 'plain-password'`)
 	report = local.Check(t.Context(), plain)
 	if result, _ := report.Result(ReplicationRole); result.Status != Fail || !strings.Contains(result.Message, "Run ALTER ROLE plain WITH REPLICATION as a superuser.") {
 		t.Errorf("a plain role: %+v", result)
@@ -457,7 +305,7 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, cleanup.SQL)
+	postgrestest.Run(t, port, certs, cleanup.SQL)
 	if result, _ := local.Check(t.Context(), target).Result(Authentication); result.Status != Fail {
 		t.Errorf("the role logs in after the cleanup: %+v", result)
 	}
@@ -466,17 +314,17 @@ func sourceLifecycle(t *testing.T, port int, certs pki, keepSize Status) {
 // rowSecurity checks tables whose row-level security hides rows from the
 // source's role, which reads the rest without an error: a copy would miss
 // them.
-func rowSecurity(t *testing.T, port int, certs pki, keepSize Status) {
+func rowSecurity(t *testing.T, port int, certs postgrestest.PKI, keepSize Status) {
 	names, err := NamesFor("secured", NewID())
 	if err != nil {
 		t.Fatal(err)
 	}
 	password := GeneratePassword()
-	connection := Connection{Host: "localhost", Port: port, Database: "app", User: names.Role, Password: password, TLSMode: VerifyFull, CA: certs.caPEM}
+	connection := Connection{Host: "localhost", Port: port, Database: "app", User: names.Role, Password: password, TLSMode: VerifyFull, CA: certs.CA}
 	open, hidden, partial, parted := Table{"secured", "open"}, Table{"secured", "hidden"}, Table{"secured", "Partly Hidden"}, Table{"secured", "parted"}
 	target := Target{Provider: Generic, Connection: connection, Names: names, Tables: []Table{open, hidden, partial, parted}}
 	secured := []Table{hidden, partial, parted}
-	admin(t, port, certs, `
+	postgrestest.Run(t, port, certs, `
 CREATE SCHEMA secured;
 CREATE TABLE secured.open (id bigint PRIMARY KEY);
 CREATE TABLE secured.hidden (id bigint PRIMARY KEY);
@@ -497,7 +345,7 @@ ALTER TABLE secured.parted ENABLE ROW LEVEL SECURITY;`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, role.SQL)
+	postgrestest.Run(t, port, certs, role.SQL)
 
 	check := func(step string, status Status, text string) {
 		t.Helper()
@@ -552,7 +400,7 @@ ALTER TABLE secured.parted ENABLE ROW LEVEL SECURITY;`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, unaware.SQL)
+	postgrestest.Run(t, port, certs, unaware.SQL)
 	policyOf := func(table string) string {
 		return `CREATE POLICY "` + names.Role + `" ON "secured"."` + table + `" FOR SELECT TO "` + names.Role + `" USING (true);`
 	}
@@ -561,12 +409,12 @@ ALTER TABLE secured.parted ENABLE ROW LEVEL SECURITY;`)
 
 	// The tables' SQL with the tables' row security known, on a source that
 	// starts over.
-	admin(t, port, certs, "DROP PUBLICATION "+identifier(names.Publication))
+	postgrestest.Run(t, port, certs, "DROP PUBLICATION "+identifier(names.Publication))
 	aware, err := TablesSQL(names, target.Tables, secured)
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, aware.SQL)
+	postgrestest.Run(t, port, certs, aware.SQL)
 	check("with the policies", Pass, everyRow)
 	listed("with the policies")
 	for _, table := range target.Tables {
@@ -576,28 +424,28 @@ ALTER TABLE secured.parted ENABLE ROW LEVEL SECURITY;`)
 	}
 
 	// A restrictive policy hides rows whatever other policies allow.
-	admin(t, port, certs, `CREATE POLICY tenants ON secured.hidden AS RESTRICTIVE USING (id > 50)`)
+	postgrestest.Run(t, port, certs, `CREATE POLICY tenants ON secured.hidden AS RESTRICTIVE USING (id > 50)`)
 	if n := rows(hidden); n != 50 {
 		t.Errorf("the role reads %d rows through a restrictive policy, want 50", n)
 	}
 	check("a restrictive policy", Fail, "The restrictive policy tenants hides rows of secured.hidden from "+names.Role+
 		", so copying it would miss those rows. Run ALTER ROLE \""+names.Role+"\" BYPASSRLS; as a role that may, or limit the policy to other roles.")
-	admin(t, port, certs, `ALTER ROLE `+identifier(names.Role)+` BYPASSRLS`)
+	postgrestest.Run(t, port, certs, `ALTER ROLE `+identifier(names.Role)+` BYPASSRLS`)
 	check("a role that bypasses row security", Pass, everyRow)
-	admin(t, port, certs, `ALTER ROLE `+identifier(names.Role)+` NOBYPASSRLS; DROP POLICY tenants ON secured.hidden;
+	postgrestest.Run(t, port, certs, `ALTER ROLE `+identifier(names.Role)+` NOBYPASSRLS; DROP POLICY tenants ON secured.hidden;
 CREATE POLICY others ON secured.hidden AS RESTRICTIVE TO postgres USING (false)`)
 	check("a restrictive policy of another role", Pass, everyRow)
 
 	// Row security turned on after the source started.
-	admin(t, port, certs, `ALTER TABLE secured.open ENABLE ROW LEVEL SECURITY`)
+	postgrestest.Run(t, port, certs, `ALTER TABLE secured.open ENABLE ROW LEVEL SECURITY`)
 	check("row security turned on later", Fail, "Row-level security hides rows of secured.open from "+names.Role+
 		", so copying it would miss those rows. Run "+policyOf("open")+" as the owner of the table.")
-	admin(t, port, certs, `CREATE POLICY everyone ON secured.open FOR SELECT USING (true)`)
+	postgrestest.Run(t, port, certs, `CREATE POLICY everyone ON secured.open FOR SELECT USING (true)`)
 	check("a policy of the customer's own that shows every row", Pass, everyRow)
 
 	// A policy of a role that the source's role belongs to counts only if it
 	// inherits that role's rights.
-	admin(t, port, certs, `DROP POLICY everyone ON secured.open; CREATE ROLE readers; GRANT readers TO `+identifier(names.Role)+`;
+	postgrestest.Run(t, port, certs, `DROP POLICY everyone ON secured.open; CREATE ROLE readers; GRANT readers TO `+identifier(names.Role)+`;
 CREATE POLICY readers ON secured.open FOR SELECT TO readers USING (true)`)
 	check("a policy of an inherited role", Pass, everyRow)
 	if n := rows(open); n != 100 {
@@ -606,7 +454,7 @@ CREATE POLICY readers ON secured.open FOR SELECT TO readers USING (true)`)
 	// From PostgreSQL 16 on a membership says whether it inherits, before
 	// only the role does.
 	notInherited := map[bool]string{true: "GRANT readers TO " + identifier(names.Role) + " WITH INHERIT FALSE", false: "ALTER ROLE " + identifier(names.Role) + " NOINHERIT"}
-	admin(t, port, certs, notInherited[serverVersion(t, port, certs) >= 160000])
+	postgrestest.Run(t, port, certs, notInherited[serverVersion(t, port, certs) >= 160000])
 	if n := rows(open); n != 0 {
 		t.Errorf("the role reads %d rows through the policy of a role it does not inherit, want none", n)
 	}
@@ -617,8 +465,8 @@ CREATE POLICY readers ON secured.open FOR SELECT TO readers USING (true)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin(t, port, certs, cleanup.SQL)
-	conn, err := adminConnect(t.Context(), port, certs)
+	postgrestest.Run(t, port, certs, cleanup.SQL)
+	conn, err := postgrestest.Connect(t.Context(), port, certs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,9 +477,73 @@ CREATE POLICY readers ON secured.open FOR SELECT TO readers USING (true)`)
 	}
 }
 
-func serverVersion(t *testing.T, port int, certs pki) (version int) {
+// countable checks what the sink needs to count a table: a session that
+// writes nothing, and why a count would not see every row.
+func countable(t *testing.T, port int, certs postgrestest.PKI) {
+	names, err := NamesFor("counted", NewID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := GeneratePassword()
+	connection := Connection{Host: "localhost", Port: port, Database: "app", User: names.Role, Password: password, TLSMode: VerifyFull, CA: certs.CA}
+	role, err := RoleSQL(Generic, names, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := Table{"counted", "Orders"}
+	tables, err := TablesSQL(names, []Table{table}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postgrestest.Run(t, port, certs, `CREATE SCHEMA counted; CREATE TABLE counted."Orders" (id bigint PRIMARY KEY); INSERT INTO counted."Orders" SELECT generate_series(1, 100)`)
+
+	if _, err := local.Connect(t.Context(), connection); err == nil || !strings.HasPrefix(err.Error(), "The password of role "+names.Role+" is wrong") {
+		t.Errorf("connecting without the role fails with %v", err)
+	}
+	postgrestest.Run(t, port, certs, role.SQL)
+	conn, err := local.Connect(t.Context(), connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var readOnly, timeout, dates string
+	if err := conn.QueryRow(t.Context(), `SELECT current_setting('transaction_read_only'), current_setting('statement_timeout'), current_setting('datestyle')`).Scan(&readOnly, &timeout, &dates); err != nil ||
+		readOnly != "on" || timeout != "10s" || !strings.HasPrefix(dates, "ISO") {
+		t.Errorf("the session has transaction_read_only = %s, statement_timeout = %s, datestyle = %s, %v", readOnly, timeout, dates, err)
+	}
+
+	check := func(step, want string) {
+		t.Helper()
+		problem, err := local.CheckRows(t.Context(), conn, names, table)
+		if err != nil || problem != want {
+			t.Errorf("%s: the problem is\n%q, %v, want\n%q", step, problem, err, want)
+		}
+	}
+	check("before the tables' SQL", names.Role+" may not read counted.Orders. Run the second step's SQL.")
+	postgrestest.Run(t, port, certs, tables.SQL)
+	check("an open table", "")
+	postgrestest.Run(t, port, certs, `ALTER TABLE counted."Orders" ENABLE ROW LEVEL SECURITY`)
+	policy := `CREATE POLICY "` + names.Role + `" ON "counted"."Orders" FOR SELECT TO "` + names.Role + `" USING (true);`
+	check("row-level security", "Row-level security hides rows of counted.Orders from "+names.Role+", so counting it would miss those rows. Run "+policy+" as the owner of the table.")
+	postgrestest.Run(t, port, certs, policy+` CREATE POLICY tenants ON counted."Orders" AS RESTRICTIVE USING (id > 50)`)
+	check("a restrictive policy", "The restrictive policy tenants hides rows of counted.Orders from "+names.Role+
+		", so counting it would miss those rows. Run ALTER ROLE \""+names.Role+"\" BYPASSRLS; as a role that may, or limit the policy to other roles.")
+	postgrestest.Run(t, port, certs, `DROP POLICY tenants ON counted."Orders"`)
+	check("with the policy", "")
+	if serverVersion(t, port, certs) >= 150000 {
+		postgrestest.Run(t, port, certs, `ALTER PUBLICATION `+identifier(names.Publication)+` SET TABLE counted."Orders" WHERE (id > 10)`)
+		check("a row filter", "The publication "+names.Publication+" publishes only the rows of counted.Orders with (id > 10). Run ALTER PUBLICATION "+identifier(names.Publication)+
+			` DROP TABLE "counted"."Orders"; ALTER PUBLICATION `+identifier(names.Publication)+` ADD TABLE "counted"."Orders"; then resync the table.`)
+	}
+	postgrestest.Run(t, port, certs, `DROP TABLE counted."Orders"; DROP SCHEMA counted`)
+	check("a dropped table", "The table counted.Orders does not exist in Postgres.")
+	_ = conn.Close(t.Context())
+	postgrestest.Run(t, port, certs, `DROP PUBLICATION `+identifier(names.Publication)+`; DROP OWNED BY `+identifier(names.Role)+`; DROP ROLE `+identifier(names.Role))
+}
+
+func serverVersion(t *testing.T, port int, certs postgrestest.PKI) (version int) {
 	t.Helper()
-	conn, err := adminConnect(t.Context(), port, certs)
+	conn, err := postgrestest.Connect(t.Context(), port, certs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +574,7 @@ func createSlot(t *testing.T, connection Connection, slot string) {
 }
 
 // certificates checks the certificate checks against a real server.
-func certificates(t *testing.T, port int, certs pki) {
+func certificates(t *testing.T, port int, certs postgrestest.PKI) {
 	byAddress := adminConnection(port, certs)
 	byAddress.Host = "127.0.0.1"
 	report := local.Check(t.Context(), Target{Provider: Generic, Connection: byAddress, Names: testNames(t)})
@@ -676,7 +588,7 @@ func certificates(t *testing.T, port int, certs pki) {
 	}
 
 	otherCA := adminConnection(port, certs)
-	otherCA.CA = newPKI(t).caPEM
+	otherCA.CA = postgrestest.NewPKI(t).CA
 	if got := message(t, local.Check(t.Context(), Target{Provider: Generic, Connection: otherCA, Names: testNames(t)}), Certificate); !strings.HasPrefix(got, "The server's certificate is not signed by the given CA.") {
 		t.Errorf("another CA: %q", got)
 	}
