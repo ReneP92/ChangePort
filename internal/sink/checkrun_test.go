@@ -88,7 +88,7 @@ func (c *counting) count(_ context.Context, _ Destination, _ DestinationTable, r
 	result := &postgresCount{topicID: c.source.topicID(), from: []int64{c.from}, until: []int64{end(c.source.t, c.source)}}
 	result.take(shape, counted, ranges)
 	if c.unordered {
-		result.ranges, result.rows = []keyRange{{}}, []int64{counted.Rows()}
+		result.ordered, result.ranges, result.rows = false, []keyRange{{}}, []int64{counted.Rows()}
 	}
 	return result, nil
 }
@@ -445,7 +445,7 @@ func TestAFirstCountThatWasWrongIsAMatch(t *testing.T) {
 
 func TestAKeyWithoutRangesIsCountedTwiceAsAWhole(t *testing.T) {
 	c := newChecking(t, 95)
-	c.postgres.unordered, c.account.ranged = true, false
+	c.postgres.unordered = true
 	c.account.lost[12] = true
 	run := c.start(t)
 	first := c.once(t, run)

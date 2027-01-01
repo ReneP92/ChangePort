@@ -112,6 +112,17 @@ func (r *checksRun) land(t *testing.T) {
 	r.checks.landed(notesTable, r.account.position(), true)
 }
 
+// settled reports whether the checks have nothing to do until something
+// lands or time passes.
+func (r *checksRun) settled() bool {
+	now := r.checks.now()
+	r.checks.mu.Lock()
+	defer r.checks.mu.Unlock()
+	_, due := r.checks.plan.next(now)
+	return !due && len(r.checks.plan.compares(now)) == 0 &&
+		!slices.ContainsFunc(r.checks.plan.tables, func(p *plannedCheck) bool { return p.stage == countingRows || p.stage == comparing })
+}
+
 func startChecks(t *testing.T) *checksRun {
 	t.Helper()
 	r := prepareChecks(t)
@@ -432,7 +443,7 @@ func TestAQuietDestinationWakesItsWarehouseOnceADay(t *testing.T) {
 		r.set(func() { r.at = r.at.Add(time.Hour) })
 		// A catch-up in batch that finds nothing.
 		r.checks.landed(notesTable, r.account.position(), false)
-		time.Sleep(20 * time.Millisecond)
+		soon(t, "end of what was due", r.settled)
 	}
 	r.stop()
 	if len(opened) != 3 {
@@ -507,7 +518,11 @@ func TestACheckCutShortAfterItsCopyLeavesNone(t *testing.T) {
 	r.account.counted = func(n int) {
 		if n == 2 {
 			r.set(func() { r.destination.Postgres = &SourceDatabase{Paused: true} })
-			time.Sleep(30 * time.Millisecond)
+			soon(t, "end of the check", func() bool {
+				r.checks.mu.Lock()
+				defer r.checks.mu.Unlock()
+				return !r.checks.plan.find(notesTable).checkable
+			})
 		}
 	}
 	r.start(t)

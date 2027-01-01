@@ -40,10 +40,11 @@ type postgresCount struct {
 	count rowcount.Count
 	shape rowcount.TableShape
 	// ranges are the ranges of keys the rows are also counted by, rows, in
-	// rising order; one that is open for a key whose order only Postgres
-	// knows.
-	ranges []keyRange
-	rows   []int64
+	// rising order. Of a key whose order only Postgres knows, which is not
+	// ordered, it is one with open ends, as of a small table.
+	ordered bool
+	ranges  []keyRange
+	rows    []int64
 	// topicID is the topic's, whose changes from from on the pieces may
 	// have missed, by partition; Snowflake has every change they saw once
 	// it has those before until.
@@ -222,7 +223,7 @@ func (r *checkRun) ready(at Position) bool {
 func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error) {
 	name := r.table.Warehouse
 	column, ranged := rangedColumn{}, false
-	if _, ordered := rowcount.OrderOf(r.count.shape.Key); ordered {
+	if r.count.ordered {
 		var err error
 		if column, ranged, err = w.rangedColumn(ctx, name, r.count.shape.Key); err != nil {
 			return comparison{}, err

@@ -179,14 +179,14 @@ func (p *databases) countPieces(ctx context.Context, conn *pgx.Conn, table cdc.T
 // take takes a table's count, whole or of ranges.
 func (c *postgresCount) take(shape rowcount.TableShape, count rowcount.Count, ranges []keyRange) {
 	c.shape, c.count = shape, count
-	_, ordered := rowcount.OrderOf(shape.Key)
+	_, c.ordered = rowcount.OrderOf(shape.Key)
 	switch {
 	case len(ranges) > 0:
 		c.ranges, c.rows = ranges, make([]int64, len(ranges))
 		for _, piece := range count.Pieces {
 			c.rows[piece.Range] += piece.Rows
 		}
-	case ordered:
+	case c.ordered:
 		c.ranges, c.rows = cutRanges(count)
 	default:
 		c.ranges, c.rows = []keyRange{{}}, []int64{count.Rows()}
