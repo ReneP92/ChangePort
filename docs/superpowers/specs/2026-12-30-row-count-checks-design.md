@@ -316,6 +316,22 @@ On 31 December 2026, in the real pipeline on kind, with Postgres 14.24 and
 - **Browser:** each state on the page, "Check now", and a resync from a
   difference.
 
+### What the proof showed
+
+On kind with Postgres 17 and the Snowflake test account, on 31 December 2026
+(`hack/snowflake-row-count-test.sh`):
+
+- **No false alarm:** for an hour, four tables of 200,000 rows were checked
+  under two writers, one holding each transaction open for 2 seconds, while
+  the sink, Kafka Connect and the broker were killed 21 times in turn, half
+  the time streaming and half in batches. 262 checks matched and 2 gave no
+  result, as the sink was killed under them. No count differed, not even at
+  first.
+- **Finds a loss:** a row deleted and one added were each confirmed within a
+  minute of asking, with the right range and a saved copy. Both alerts fired
+  40 to 76 seconds after that, since the same second.
+- **Partitions and policies** behaved as asked above.
+
 ## Approaches
 
 - **Counting in pieces over the primary key (chosen, for scale).** Every query

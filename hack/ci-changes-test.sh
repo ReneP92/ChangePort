@@ -52,6 +52,7 @@ expect "deploy/base/alerting/rules/postgres-sources.yaml" go e2e_core e2e_cdc e2
 expect "hack/cdc-test.sh" e2e_cdc
 expect "internal/snowflake/merge_test.go" go snowflake e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "internal/sink/engine.go" go snowflake e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
+expect "internal/rowcount/source.go" go snowflake e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "go.sum" go snowflake e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "hack/go-test.sh" go snowflake e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts e2e_destinations console images console_destinations
 expect "api/openapi.yaml" go web e2e_core e2e_cdc e2e_sources e2e_failover e2e_chaos e2e_alerts console images
@@ -69,6 +70,7 @@ expect "hack/reading-sources-test.sh" e2e_cdc
 expect "hack/snowflake-sink-test.sh" e2e_destinations console_destinations
 expect "hack/snowflake-exactly-once-test.sh" e2e_destinations console_destinations
 expect "hack/snowflake-streaming-test.sh" e2e_destinations console_destinations
+expect "hack/snowflake-row-count-test.sh" e2e_destinations console_destinations
 expect "hack/snowflake-custom-sink-test.sh" e2e_destinations console_destinations
 expect "hack/custom-writer.sh" console console_destinations
 # What lands a source's tables in Snowflake runs the destinations suite,

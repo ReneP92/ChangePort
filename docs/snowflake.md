@@ -1231,6 +1231,21 @@ Against the Snowflake test account (CHA-90), with the tests in
   land, with the sink gone, with the source unable to read its database and
   with Kafka Connect gone, and stay silent as the sink restarts and the
   source is paused.
+- **Row counts** (`hack/snowflake-row-count-test.sh`,
+  `just snowflake-row-count-test`, in the destinations suite): while two
+  writers add, change and delete rows, one of them in transactions held open
+  for 2 seconds, tables with integer, UUID, German text and two-column keys
+  match each time they are checked, without one count that differs at first.
+  A row deleted by hand in Snowflake, and one added, are each found with the
+  right number, the one range of keys that holds them and a saved copy, and
+  both alerts fire, since the same moment, until a resync ends them. A
+  partition dropped, detached, attached and truncated each give a known
+  difference without an alert, and a row deleted by hand after that alerts.
+  A table whose rows a policy hides is not checked, and says which policy to
+  add. By hand, `SOAK=60` checks for an hour while the sink, Kafka Connect
+  and the broker are killed in turn, half of it streaming and half in
+  batches, and fails at one count that differs, and `LOAD=20` counts 20
+  million rows while changes land.
 - **A custom source's topics** (`hack/snowflake-custom-sink-test.sh`, in
   the destinations suite): the customer writes a topic of 3 partitions
   before it joins a custom source, then the source's program
@@ -1247,7 +1262,7 @@ Against the Snowflake test account (CHA-90), with the tests in
   back, the topic joins again and its table stops, asking for a resync,
   whose copy waits at a message that breaks the rules until skipped, and
   then holds only what was written since.
-- **The destinations suite** (`just e2e destinations`) runs all four on a kind
+- **The destinations suite** (`just e2e destinations`) runs all five on a kind
   cluster of its own in CI, for the changes that can change their results
   (`hack/ci-changes.sh`), on pull requests and pushes to main alike, and in
   CI's weekly run of every job, as it uses the test account's capped
@@ -1263,19 +1278,20 @@ What the destinations suite takes, measured on kind in December 2026:
 | `hack/snowflake-sink-test.sh` | about 17 minutes | about 15 minutes | about 0.25 |
 | `hack/snowflake-exactly-once-test.sh` | 8 to 10 minutes | 6 to 8 minutes | about 0.1 to 0.15 |
 | `hack/snowflake-streaming-test.sh`, 3 minutes of steady load | about 11 minutes | about 6 minutes | about 0.1 |
+| `hack/snowflake-row-count-test.sh` | about 13 minutes | about 9 minutes | about 0.15 |
 | `hack/snowflake-custom-sink-test.sh` | about 7 minutes | about 7 minutes | about 0.1 |
-| The suite, after `just dev-up` | about 47 minutes | about 35 minutes | about 0.6 |
+| The suite, after `just dev-up` | about 60 minutes | about 45 minutes | about 0.75 |
 
 The suite's figures come from a run with 5 minutes of steady load, 49
 minutes long and 37 awake by Snowflake's query history, less the 2 minutes CI
-leaves out. The destinations that keep a pace catch up every minute, faster
+leaves out, and from the row count test's own, which came later. The destinations that keep a pace catch up every minute, faster
 than the console offers, which keeps the warehouse awake from their first
-catch-up to their deletion; the exactly-once and streaming tests print how
+catch-up to their deletion; the exactly-once, streaming and row count tests print how
 long theirs kept it awake. Of the 60
 commits to main in the four weeks to 5 December 2026, 23 would have run the
-suite, most of them building the destination: about 14 credits a month from
+suite, most of them building the destination: about 17 credits a month from
 pushes to main, besides the pull requests' runs, a weekly run of every job
-(about 2.5 credits a month) and the Go tests', against the test account's
+(about 3 credits a month) and the Go tests', against the test account's
 50. That is why the suite, the Go tests and the console's destination test
 run only for the changes that need them (`hack/ci-changes.sh`): the
 console's test may land a source whenever the suite runs, when the console

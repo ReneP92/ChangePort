@@ -114,9 +114,9 @@ while IFS= read -r file; do
   # suite's console test run on.
   hack/bun.sh | hack/playwright-install.sh) mark "$file" site web go console e2e_core ;;
   terraform/* | hack/terraform.sh) mark "$file" terraform ;;
-  # The Snowflake destination's code and its sink's, the driver it is built
-  # on, and the scripts that run its tests.
-  internal/snowflake/* | internal/sink/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" e2e_destinations console images ;;
+  # The Snowflake destination's code and its sink's, what the sink counts
+  # Postgres with, the driver it is built on, and the scripts that run its tests.
+  internal/snowflake/* | internal/sink/* | internal/rowcount/* | go.mod | go.sum | hack/go-test.sh | hack/snowflake-test.sh) mark "$file" go snowflake "${suites[@]}" e2e_destinations console images ;;
   # The comparison the debezium suite runs, and the classifier it builds on.
   internal/cdc/schemachange/debezium* | internal/cdc/schemachange/testdata/debezium/* | cmd/debeziumschemas/*) mark "$file" go e2e_debezium ;;
   internal/cdc/schemachange/*.go) mark "$file" go "${suites[@]}" e2e_destinations e2e_debezium console images ;;
@@ -157,7 +157,7 @@ while IFS= read -r file; do
     usage-test.sh) mark "$file" e2e_core e2e_failover ;;
     cdc-test.sh | cdc-recovery-test.sh | hanging-transaction-test.sh | reading-sources-test.sh) mark "$file" e2e_cdc ;;
     custom-source-test.sh | custom-source-examples-test.sh) mark "$file" e2e_sources ;;
-    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-streaming-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
+    snowflake-sink-test.sh | snowflake-exactly-once-test.sh | snowflake-streaming-test.sh | snowflake-row-count-test.sh | snowflake-custom-sink-test.sh) mark "$file" e2e_destinations ;;
     cdc-alerts-test.sh | cdc-schema-test.sh | custom-schema-test.sh) mark "$file" e2e_alerts ;;
     debezium-upgrade-test.sh) mark "$file" e2e_debezium ;;
     # The core suite's lag test and the console's signed-in tests run

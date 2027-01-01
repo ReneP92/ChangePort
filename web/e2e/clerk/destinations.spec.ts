@@ -24,8 +24,9 @@ import {
 // (README.md, Snowflake): the source streams from the Postgres on kind that
 // stands in for a customer's database, the setup and cleanup SQL the pages
 // show run as the account's admin would, and the destination's tables land.
-// A table is resynced from its row's menu while the source keeps writing to
-// it (CHA-99). A custom source's topic lands too, added from the source's
+// A row deleted by hand in Snowflake shows when a table's rows are checked
+// (CHA-142), and the table is resynced from there while the source keeps
+// writing to it (CHA-99). A custom source's topic lands too, added from the source's
 // page, and stops at a message that breaks the rules until it is skipped
 // (CHA-113).
 
@@ -489,11 +490,33 @@ test("an admin delivers a source into Snowflake from the console, changes it and
   await main.getByRole("button", { name: "Resume" }).click();
   await expect(main.getByRole("button", { name: "Pause" })).toBeVisible();
 
-  // Resynced from its row's menu, saying first what it does, while the
-  // source keeps writing to it, the table ends with the source's rows.
+  // Each table's rows were counted once its copy landed (CHA-142). Checked
+  // from its row's menu after a row was deleted by hand, the table says how
+  // many are missing, and leads to where, the saved copy and the resync.
   const orders = main.getByRole("listitem", { name: "public.orders" });
+  for (const row of [orders, customersRow]) {
+    await expect(row).toContainText(/Row counts[\d,]+ rows in both · checked /, {
+      timeout: 5 * 60_000,
+    });
+  }
+  snowflake(`DELETE FROM CHANGEPORT_TEST.${schema}.ORDERS WHERE ID = ${String(firstOrder + 10)};`);
   await orders.getByRole("button", { name: "Actions for public.orders" }).click();
-  await page.getByRole("menuitem", { name: "Resync table…" }).click();
+  await expect(page.getByRole("menuitem", { name: "Resync table…" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Check row counts now" }).click();
+  await timed("A missing row shows after", 3 * 60_000, (timeout) =>
+    expect(orders).toContainText("1 row missing in Snowflake · checked today", { timeout }),
+  );
+  await orders.getByRole("button", { name: "What differs" }).click();
+  await expect(
+    orders
+      .getByRole("list", { name: "Where the counts differ, by primary key" })
+      .getByRole("listitem"),
+  ).toHaveCount(1);
+  await expect(orders).toContainText("_CHANGEPORT_COUNTED_");
+
+  // Resynced from there, saying first what it does, while the source keeps
+  // writing to it, the table ends with the source's rows.
+  await orders.getByRole("button", { name: "Resync table" }).click();
   const resync = page.getByRole("dialog", { name: "Resync public.orders?" });
   await expect(resync).toContainText("The source copies the table again");
   await expect(resync).toContainText("The table itself stays, with its grants and policies");
@@ -513,6 +536,9 @@ test("an admin delivers a source into Snowflake from the console, changes it and
     .poll(() => snowflake(`${live};`), { timeout: 5 * 60_000, intervals: [5_000] })
     .toBe(psql("SELECT count(*) FROM orders"));
   expect(snowflake(`${live} AND ID = ${String(firstOrder)} AND STATUS = 'shipped';`)).toBe("1");
+  await expect(orders).toContainText(/Row counts[\d,]+ rows in both · checked /, {
+    timeout: 3 * 60_000,
+  });
 
   // One table fewer, whose warehouse table stays.
   await main.getByRole("button", { name: "Change tables" }).click();
