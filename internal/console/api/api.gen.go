@@ -838,6 +838,51 @@ func (e TableResyncState) Valid() bool {
 	}
 }
 
+// Defines values for TableRowCheckResult.
+const (
+	Differs TableRowCheckResult = "Differs"
+	Known   TableRowCheckResult = "Known"
+	Match   TableRowCheckResult = "Match"
+)
+
+// Valid indicates whether the value is a known member of the TableRowCheckResult enum.
+func (e TableRowCheckResult) Valid() bool {
+	switch e {
+	case Differs:
+		return true
+	case Known:
+		return true
+	case Match:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TableRowCheckRunning.
+const (
+	TableRowCheckRunningConfirming TableRowCheckRunning = "Confirming"
+	TableRowCheckRunningCounting   TableRowCheckRunning = "Counting"
+	TableRowCheckRunningLanding    TableRowCheckRunning = "Landing"
+	TableRowCheckRunningRequested  TableRowCheckRunning = "Requested"
+)
+
+// Valid indicates whether the value is a known member of the TableRowCheckRunning enum.
+func (e TableRowCheckRunning) Valid() bool {
+	switch e {
+	case TableRowCheckRunningConfirming:
+		return true
+	case TableRowCheckRunningCounting:
+		return true
+	case TableRowCheckRunningLanding:
+		return true
+	case TableRowCheckRunningRequested:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TailPayloadFormat.
 const (
 	Avro   TailPayloadFormat = "avro"
@@ -1238,6 +1283,9 @@ type AlertThresholds struct {
 	ConsumerLag       SecondsThreshold `json:"consumerLag"`
 	ConsumerStuck     SecondsThreshold `json:"consumerStuck"`
 	DestinationBehind SecondsThreshold `json:"destinationBehind"`
+
+	// DestinationRowCounts An alert that is only on or off
+	DestinationRowCounts SwitchThreshold `json:"destinationRowCounts"`
 
 	// DestinationStopped An alert that is only on or off
 	DestinationStopped      SwitchThreshold    `json:"destinationStopped"`
@@ -1650,6 +1698,9 @@ type DestinationTableList struct {
 
 // DestinationTableStatus defines model for DestinationTableStatus.
 type DestinationTableStatus struct {
+	// Checkable Whether an admin can have the table's rows counted now; the row checks' endpoint says why not
+	Checkable bool `json:"checkable"`
+
 	// Delivery Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so
 	Delivery *TableDelivery `json:"delivery,omitempty"`
 
@@ -1664,8 +1715,11 @@ type DestinationTableStatus struct {
 	Resync *TableResync `json:"resync,omitempty"`
 
 	// Resyncable Whether an admin can resync the table now; the resync endpoint says why not
-	Resyncable bool  `json:"resyncable"`
-	RowsMerged int64 `json:"rowsMerged"`
+	Resyncable bool `json:"resyncable"`
+
+	// RowCheck How the table's rows compare in Postgres and Snowflake, by its last check with a result, and how the latest check went; absent for a custom source's topic
+	RowCheck   *TableRowCheck `json:"rowCheck,omitempty"`
+	RowsMerged int64          `json:"rowsMerged"`
 
 	// Schema The Postgres table's schema; empty for a custom source's topic, which name names
 	Schema string `json:"schema"`
@@ -2249,6 +2303,25 @@ type RoleChange struct {
 	Role TeamRole `json:"role"`
 }
 
+// RowCheckRange defines model for RowCheckRange.
+type RowCheckRange struct {
+	// After The key it begins after; absent for the first
+	After         *string `json:"after,omitempty"`
+	PostgresRows  int64   `json:"postgresRows"`
+	SnowflakeRows int64   `json:"snowflakeRows"`
+
+	// To Its last key; absent for the last
+	To *string `json:"to,omitempty"`
+}
+
+// RowCheckRequest defines model for RowCheckRequest.
+type RowCheckRequest struct {
+	Name string `json:"name"`
+
+	// Schema The Postgres table's schema
+	Schema string `json:"schema"`
+}
+
 // SchemaChangeNotice defines model for SchemaChangeNotice.
 type SchemaChangeNotice struct {
 	At time.Time `json:"at"`
@@ -2575,6 +2648,54 @@ type TableResync struct {
 
 // TableResyncState Requested until the sink starts it; Copying while the source copies the table again and the copy catches up, until it replaces the warehouse table's rows
 type TableResyncState string
+
+// TableRowCheck How the table's rows compare in Postgres and Snowflake, by its last check with a result, and how the latest check went; absent for a custom source's topic
+type TableRowCheck struct {
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// DifferenceRows Of Differs, how many rows more Snowflake has than it should, or less if negative, besides knownRows
+	DifferenceRows *int64 `json:"differenceRows,omitempty"`
+
+	// KnownRows How many rows more Snowflake has, or less if negative, since the table's partitions changed
+	KnownRows *int64 `json:"knownRows,omitempty"`
+
+	// KnownSince When that was noticed
+	KnownSince *time.Time `json:"knownSince,omitempty"`
+
+	// MatchedAt When the counts last matched
+	MatchedAt *time.Time `json:"matchedAt,omitempty"`
+
+	// NotChecked Why the latest check gave no result, if it gave none
+	NotChecked *string `json:"notChecked,omitempty"`
+
+	// Percent About how much of the table the check under way counted in Postgres, once it knows
+	Percent      *int32 `json:"percent,omitempty"`
+	PostgresRows *int64 `json:"postgresRows,omitempty"`
+
+	// Ranges The ranges of keys that differ, at most ten, the largest differences first; absent for keys that are not a number, a UUID or a date
+	Ranges *[]RowCheckRange `json:"ranges,omitempty"`
+
+	// Result Known differs by as much as since the table's partitions changed, of which Postgres publishes nothing; Differs was counted twice. Absent before the first result
+	Result *TableRowCheckResult `json:"result,omitempty"`
+
+	// Running What the check under way does. Requested waits for the sink to start it; Landing counted Postgres, and waits for the table's next catch-up to count Snowflake; Confirming found a difference, and counts again
+	Running *TableRowCheckRunning `json:"running,omitempty"`
+
+	// SavedTable The copy of the warehouse table, in the destination's schema, saved when the counts first differed
+	SavedTable *string `json:"savedTable,omitempty"`
+
+	// SavedUntil When the sink drops the copy
+	SavedUntil *time.Time `json:"savedUntil,omitempty"`
+
+	// SnowflakeRows Without the rows marked deleted
+	SnowflakeRows *int64 `json:"snowflakeRows,omitempty"`
+}
+
+// TableRowCheckResult Known differs by as much as since the table's partitions changed, of which Postgres publishes nothing; Differs was counted twice. Absent before the first result
+type TableRowCheckResult string
+
+// TableRowCheckRunning What the check under way does. Requested waits for the sink to start it; Landing counted Postgres, and waits for the table's next catch-up to count Snowflake; Confirming found a difference, and counts again
+type TableRowCheckRunning string
 
 // TailHeader defines model for TailHeader.
 type TailHeader struct {
@@ -3199,6 +3320,9 @@ type ChangeDestinationJSONRequestBody = DestinationChange
 // ResyncDestinationTableJSONRequestBody defines body for ResyncDestinationTable for application/json ContentType.
 type ResyncDestinationTableJSONRequestBody = ResyncRequest
 
+// CheckDestinationTableRowsJSONRequestBody defines body for CheckDestinationTableRows for application/json ContentType.
+type CheckDestinationTableRowsJSONRequestBody = RowCheckRequest
+
 // SkipDestinationMessageJSONRequestBody defines body for SkipDestinationMessage for application/json ContentType.
 type SkipDestinationMessageJSONRequestBody = MessageSkip
 
@@ -3538,6 +3662,9 @@ type ServerInterface interface {
 	// ResyncDestinationTable Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
 	// (POST /api/customer/destinations/{destination}/resyncs)
 	ResyncDestinationTable(w http.ResponseWriter, r *http.Request, destination DestinationName)
+	// CheckDestinationTableRows Asks for a table's rows to be counted now in Postgres and Snowflake, for organization admins (docs/snowflake.md, Row counts)
+	// (POST /api/customer/destinations/{destination}/row-checks)
+	CheckDestinationTableRows(w http.ResponseWriter, r *http.Request, destination DestinationName)
 	// SkipDestinationMessage Skips the message a custom source's topic stopped at, for organization admins (docs/snowflake.md, Messages that break the rules)
 	// (POST /api/customer/destinations/{destination}/skips)
 	SkipDestinationMessage(w http.ResponseWriter, r *http.Request, destination DestinationName)
@@ -4233,6 +4360,32 @@ func (siw *ServerInterfaceWrapper) ResyncDestinationTable(w http.ResponseWriter,
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ResyncDestinationTable(w, r, destination)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CheckDestinationTableRows operation middleware
+func (siw *ServerInterfaceWrapper) CheckDestinationTableRows(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination" -------------
+	var destination DestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination", r.PathValue("destination"), &destination, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CheckDestinationTableRows(w, r, destination)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5717,6 +5870,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/customer/destinations/{destination}", wrapper.ChangeDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/checks", wrapper.CheckDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/resyncs", wrapper.ResyncDestinationTable)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/row-checks", wrapper.CheckDestinationTableRows)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/customer/destinations/{destination}/skips", wrapper.SkipDestinationMessage)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts", wrapper.ListAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/customer/alerts/stream", wrapper.StreamAlerts)
@@ -7929,6 +8083,113 @@ func (response ResyncDestinationTable409JSONResponse) VisitResyncDestinationTabl
 type ResyncDestinationTable503JSONResponse struct{ NotConfiguredJSONResponse }
 
 func (response ResyncDestinationTable503JSONResponse) VisitResyncDestinationTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRowsRequestObject struct {
+	Destination DestinationName `json:"destination"`
+	Body        *CheckDestinationTableRowsJSONRequestBody
+}
+
+type CheckDestinationTableRowsResponseObject interface {
+	VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error
+}
+
+type CheckDestinationTableRows202JSONResponse Destination
+
+func (response CheckDestinationTableRows202JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRows400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CheckDestinationTableRows400JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRows401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CheckDestinationTableRows401JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRows403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CheckDestinationTableRows403JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRows404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CheckDestinationTableRows404JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRows409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CheckDestinationTableRows409JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckDestinationTableRows503JSONResponse struct{ NotConfiguredJSONResponse }
+
+func (response CheckDestinationTableRows503JSONResponse) VisitCheckDestinationTableRowsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -13215,6 +13476,9 @@ type StrictServerInterface interface {
 	// ResyncDestinationTable Asks for a table to be resynced, for organization admins (docs/snowflake.md, Resyncing a table)
 	// (POST /api/customer/destinations/{destination}/resyncs)
 	ResyncDestinationTable(ctx context.Context, request ResyncDestinationTableRequestObject) (ResyncDestinationTableResponseObject, error)
+	// CheckDestinationTableRows Asks for a table's rows to be counted now in Postgres and Snowflake, for organization admins (docs/snowflake.md, Row counts)
+	// (POST /api/customer/destinations/{destination}/row-checks)
+	CheckDestinationTableRows(ctx context.Context, request CheckDestinationTableRowsRequestObject) (CheckDestinationTableRowsResponseObject, error)
 	// SkipDestinationMessage Skips the message a custom source's topic stopped at, for organization admins (docs/snowflake.md, Messages that break the rules)
 	// (POST /api/customer/destinations/{destination}/skips)
 	SkipDestinationMessage(ctx context.Context, request SkipDestinationMessageRequestObject) (SkipDestinationMessageResponseObject, error)
@@ -14081,6 +14345,39 @@ func (sh *strictHandler) ResyncDestinationTable(w http.ResponseWriter, r *http.R
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ResyncDestinationTableResponseObject); ok {
 		if err := validResponse.VisitResyncDestinationTableResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CheckDestinationTableRows operation middleware
+func (sh *strictHandler) CheckDestinationTableRows(w http.ResponseWriter, r *http.Request, destination DestinationName) {
+	var request CheckDestinationTableRowsRequestObject
+
+	request.Destination = destination
+
+	var body CheckDestinationTableRowsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CheckDestinationTableRows(ctx, request.(CheckDestinationTableRowsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CheckDestinationTableRows")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CheckDestinationTableRowsResponseObject); ok {
+		if err := validResponse.VisitCheckDestinationTableRowsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

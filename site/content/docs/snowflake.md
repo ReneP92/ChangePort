@@ -252,8 +252,8 @@ About once a day, Changeport counts each table of a Postgres source in your
 database and in Snowflake, and compares the two. The destination's page shows
 the last result, such as "1,204,311 rows in both". A table is counted for the
 first time as soon as its first copy has landed, and again after every
-resync. Admins can also choose **Check now**, which brings the table up to
-date first.
+resync. Admins can also choose **Check row counts now** in the table's menu,
+which brings the table up to date first.
 
 - **Writes meanwhile do not matter.** Changeport works out which changes each
   count had seen, so a busy table compares as exactly as a quiet one. Rows

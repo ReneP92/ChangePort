@@ -607,6 +607,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customer/destinations/{destination}/row-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks for a table's rows to be counted now in Postgres and Snowflake, for organization admins (docs/snowflake.md, Row counts)
+         * @description The sink counts the table in both and compares them, having the table catch up at once. A check that runs already answers the request.
+         */
+        post: operations["checkDestinationTableRows"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customer/destinations/{destination}/skips": {
         parameters: {
             query?: never;
@@ -1915,6 +1938,77 @@ export interface components {
             /** @description Whether an admin can resync the table now; the resync endpoint says why not */
             resyncable: boolean;
             resync?: components["schemas"]["TableResync"];
+            /** @description Whether an admin can have the table's rows counted now; the row checks' endpoint says why not */
+            checkable: boolean;
+            rowCheck?: components["schemas"]["TableRowCheck"];
+        };
+        /** @description How the table's rows compare in Postgres and Snowflake, by its last check with a result, and how the latest check went; absent for a custom source's topic */
+        TableRowCheck: {
+            /**
+             * @description Known differs by as much as since the table's partitions changed, of which Postgres publishes nothing; Differs was counted twice. Absent before the first result
+             * @enum {string}
+             */
+            result?: "Match" | "Known" | "Differs";
+            /** Format: int64 */
+            postgresRows?: number;
+            /**
+             * Format: int64
+             * @description Without the rows marked deleted
+             */
+            snowflakeRows?: number;
+            /**
+             * Format: int64
+             * @description Of Differs, how many rows more Snowflake has than it should, or less if negative, besides knownRows
+             */
+            differenceRows?: number;
+            /** Format: date-time */
+            checkedAt?: string;
+            /**
+             * Format: date-time
+             * @description When the counts last matched
+             */
+            matchedAt?: string;
+            /**
+             * Format: int64
+             * @description How many rows more Snowflake has, or less if negative, since the table's partitions changed
+             */
+            knownRows?: number;
+            /**
+             * Format: date-time
+             * @description When that was noticed
+             */
+            knownSince?: string;
+            /** @description The ranges of keys that differ, at most ten, the largest differences first; absent for keys that are not a number, a UUID or a date */
+            ranges?: components["schemas"]["RowCheckRange"][];
+            /** @description The copy of the warehouse table, in the destination's schema, saved when the counts first differed */
+            savedTable?: string;
+            /**
+             * Format: date-time
+             * @description When the sink drops the copy
+             */
+            savedUntil?: string;
+            /**
+             * @description What the check under way does. Requested waits for the sink to start it; Landing counted Postgres, and waits for the table's next catch-up to count Snowflake; Confirming found a difference, and counts again
+             * @enum {string}
+             */
+            running?: "Requested" | "Counting" | "Landing" | "Confirming";
+            /**
+             * Format: int32
+             * @description About how much of the table the check under way counted in Postgres, once it knows
+             */
+            percent?: number;
+            /** @description Why the latest check gave no result, if it gave none */
+            notChecked?: string;
+        };
+        RowCheckRange: {
+            /** @description The key it begins after; absent for the first */
+            after?: string;
+            /** @description Its last key; absent for the last */
+            to?: string;
+            /** Format: int64 */
+            postgresRows: number;
+            /** Format: int64 */
+            snowflakeRows: number;
         };
         /** @description Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so */
         TableDelivery: {
@@ -1993,6 +2087,11 @@ export interface components {
              * @description About how many rows the table has, while the source copies it
              */
             rowsEstimated?: number;
+        };
+        RowCheckRequest: {
+            /** @description The Postgres table's schema */
+            schema: string;
+            name: string;
         };
         ResyncRequest: {
             /** @description The Postgres table's schema; empty for a custom source's topic, which name names */
@@ -2107,6 +2206,7 @@ export interface components {
             destinationBehind: components["schemas"]["SecondsThreshold"];
             destinationStreamBehind: components["schemas"]["SecondsThreshold"];
             destinationStopped: components["schemas"]["SwitchThreshold"];
+            destinationRowCounts: components["schemas"]["SwitchThreshold"];
         };
         GigabytesThreshold: {
             enabled: boolean;
@@ -3983,6 +4083,39 @@ export interface operations {
         };
         responses: {
             /** @description The destination, whose table's resync answers the request */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["NotConfigured"];
+        };
+    };
+    checkDestinationTableRows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The destination's name, which its Snowflake user's name holds */
+                destination: components["parameters"]["DestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RowCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The destination, whose table's row check answers the request */
             202: {
                 headers: {
                     [name: string]: unknown;

@@ -158,7 +158,10 @@ func TestAConfirmedDifferenceIsSaidAfterItsCopyIsSaved(t *testing.T) {
 	r.mu.Lock()
 	var said []string
 	for _, s := range r.statuses {
-		said = append(said, s.Running+"/"+s.Result+"/"+s.SavedTable)
+		// Snowflake is there already, so waiting for it is seldom seen.
+		if s.Running != v1alpha1.RowCheckLanding {
+			said = append(said, s.Running+"/"+s.Result+"/"+s.SavedTable)
+		}
 	}
 	r.mu.Unlock()
 	want := []string{"Counting//", "Confirming//" + notesCounted, "/Differs/" + notesCounted}
@@ -286,7 +289,7 @@ func TestARestartedSinkGoesOn(t *testing.T) {
 		t.Errorf("after a restart, %+v, and Postgres was counted %d times", got, len(r.postgres.counts))
 	}
 	r.set(func() { r.at = began.Add(time.Hour) })
-	soon(t, "check within the hour", func() bool { return r.status().Running == v1alpha1.RowCheckCounting })
+	soon(t, "check within the hour", func() bool { return r.status().Running != "" })
 	r.land(t)
 	soon(t, "result", func() bool { got := r.status(); return got.Running == "" && got.CheckedAt.After(checked) })
 }
@@ -294,7 +297,7 @@ func TestARestartedSinkGoesOn(t *testing.T) {
 func TestAStoppedSinkSaysThatItsCheckWasCutShort(t *testing.T) {
 	r := prepareChecks(t)
 	r.start(t)
-	soon(t, "count", func() bool { return r.status().Running == v1alpha1.RowCheckCounting })
+	soon(t, "count", func() bool { return r.status().Running != "" })
 	r.stop()
 	if got := r.status(); got.Running != "" || got.NotChecked != reasonCutShort {
 		t.Errorf("a stopped sink left %+v", got)
@@ -311,7 +314,7 @@ func TestACheckEndsOnceItsTableMayNotBeChecked(t *testing.T) {
 	} {
 		r := prepareChecks(t)
 		r.start(t)
-		soon(t, "count", func() bool { return r.status().Running == v1alpha1.RowCheckCounting && len(r.postgres.counts) == 1 })
+		soon(t, "count", func() bool { return r.status().Running != "" && len(r.postgres.counts) == 1 })
 		r.set(func() {
 			r.destination.Tables = slices.Clone(r.destination.Tables)
 			change(&r.destination)
@@ -382,6 +385,28 @@ func TestACheckAskedForHasItsTableCatchUp(t *testing.T) {
 	})
 	if r.checks.hurries(notesTable) {
 		t.Error("the table is still to catch up at once")
+	}
+}
+
+// A table's daily check waits for its next catch-up, a day away for a quiet
+// one; asked to check now, it goes on at once, with the count it has.
+func TestARunningCheckAnswersARequest(t *testing.T) {
+	r := prepareChecks(t)
+	yesterday := timeOf(r.at.Add(-23 * time.Hour))
+	r.destination.Tables[0].RowCheck = &v1alpha1.TableRowCheck{Result: v1alpha1.RowCheckMatch, CheckedAt: yesterday, AttemptedAt: yesterday}
+	r.start(t)
+	r.land(t)
+	r.set(func() { r.at = r.at.Add(2 * time.Hour) })
+	soon(t, "wait for Snowflake", func() bool { return r.status().Running == v1alpha1.RowCheckLanding })
+	time.Sleep(30 * time.Millisecond)
+	if got := r.status(); got.Running != v1alpha1.RowCheckLanding {
+		t.Fatalf("the daily check did not wait: %+v", got)
+	}
+	r.set(func() { r.destination.CheckRequests = map[cdc.Table]string{notesTable: "r1"} })
+	soon(t, "answer", func() bool { got := r.status(); return got.Running == "" && got.CheckedAt.After(yesterday.Time) })
+	time.Sleep(30 * time.Millisecond)
+	if got := r.status(); got.RequestedAt != "r1" || got.Running != "" || len(r.postgres.counts) != 1 {
+		t.Errorf("after %d counts, the status says %+v", len(r.postgres.counts), got)
 	}
 }
 

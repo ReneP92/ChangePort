@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"time"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -110,6 +112,10 @@ const ResyncRequestAnnotation = "changeport.io/resync-requested"
 // answers.
 const RowCheckRequestAnnotation = "changeport.io/row-check-requested"
 
+// RowCheckKeepsCopy is how long the sink keeps the copy of a warehouse table
+// whose row counts differed, from when it found so.
+const RowCheckKeepsCopy = 14 * 24 * time.Hour
+
 // The results of a table's row check.
 const (
 	// RowCheckMatch: Postgres and Snowflake have the same number of rows.
@@ -125,6 +131,9 @@ const (
 const (
 	// RowCheckCounting: it counts the table for the first time.
 	RowCheckCounting = "Counting"
+	// RowCheckLanding: it counted Postgres, and waits for the table's next
+	// catch-up to count Snowflake.
+	RowCheckLanding = "Landing"
 	// RowCheckConfirming: the counts differed, and it counts again.
 	RowCheckConfirming = "Confirming"
 )
@@ -443,8 +452,8 @@ type TableRowCheck struct {
 	// +optional
 	Partitions string `json:"partitions,omitempty"`
 
-	// Running is Counting or Confirming while a check runs.
-	// +kubebuilder:validation:Enum=Counting;Confirming
+	// Running is Counting, Landing or Confirming while a check runs.
+	// +kubebuilder:validation:Enum=Counting;Landing;Confirming
 	// +optional
 	Running string `json:"running,omitempty"`
 

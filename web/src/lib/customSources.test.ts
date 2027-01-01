@@ -114,6 +114,7 @@ describe("messageStop", () => {
     state: "Merging",
     rowsMerged: 0,
     resyncable: true,
+    checkable: true,
     skippable: false,
     ...extra,
   });

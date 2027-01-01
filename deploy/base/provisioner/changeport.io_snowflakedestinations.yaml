@@ -601,10 +601,11 @@ spec:
                           - Differs
                           type: string
                         running:
-                          description: Running is Counting or Confirming while a check
-                            runs.
+                          description: Running is Counting, Landing or Confirming
+                            while a check runs.
                           enum:
                           - Counting
+                          - Landing
                           - Confirming
                           type: string
                         savedTable:

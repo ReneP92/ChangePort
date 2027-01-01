@@ -1003,6 +1003,38 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/NotConfigured"
+  /api/customer/destinations/{destination}/row-checks:
+    parameters:
+      - $ref: "#/components/parameters/DestinationName"
+    post:
+      operationId: checkDestinationTableRows
+      summary: Asks for a table's rows to be counted now in Postgres and Snowflake, for organization admins (docs/snowflake.md, Row counts)
+      description: The sink counts the table in both and compares them, having the table catch up at once. A check that runs already answers the request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RowCheckRequest"
+      responses:
+        "202":
+          description: The destination, whose table's row check answers the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
   /api/customer/destinations/{destination}/skips:
     parameters:
       - $ref: "#/components/parameters/DestinationName"
@@ -3334,7 +3366,7 @@ components:
           enum: [Running, Stopped]
     DestinationTableStatus:
       type: object
-      required: [schema, name, state, rowsMerged, resyncable, skippable]
+      required: [schema, name, state, rowsMerged, resyncable, checkable, skippable]
       properties:
         schema:
           type: string
@@ -3368,6 +3400,84 @@ components:
           description: Whether an admin can resync the table now; the resync endpoint says why not
         resync:
           $ref: "#/components/schemas/TableResync"
+        checkable:
+          type: boolean
+          description: Whether an admin can have the table's rows counted now; the row checks' endpoint says why not
+        rowCheck:
+          $ref: "#/components/schemas/TableRowCheck"
+    TableRowCheck:
+      type: object
+      description: How the table's rows compare in Postgres and Snowflake, by its last check with a result, and how the latest check went; absent for a custom source's topic
+      properties:
+        result:
+          type: string
+          enum: [Match, Known, Differs]
+          description: Known differs by as much as since the table's partitions changed, of which Postgres publishes nothing; Differs was counted twice. Absent before the first result
+        postgresRows:
+          type: integer
+          format: int64
+        snowflakeRows:
+          type: integer
+          format: int64
+          description: Without the rows marked deleted
+        differenceRows:
+          type: integer
+          format: int64
+          description: Of Differs, how many rows more Snowflake has than it should, or less if negative, besides knownRows
+        checkedAt:
+          type: string
+          format: date-time
+        matchedAt:
+          type: string
+          format: date-time
+          description: When the counts last matched
+        knownRows:
+          type: integer
+          format: int64
+          description: How many rows more Snowflake has, or less if negative, since the table's partitions changed
+        knownSince:
+          type: string
+          format: date-time
+          description: When that was noticed
+        ranges:
+          type: array
+          description: The ranges of keys that differ, at most ten, the largest differences first; absent for keys that are not a number, a UUID or a date
+          items:
+            $ref: "#/components/schemas/RowCheckRange"
+        savedTable:
+          type: string
+          description: The copy of the warehouse table, in the destination's schema, saved when the counts first differed
+        savedUntil:
+          type: string
+          format: date-time
+          description: When the sink drops the copy
+        running:
+          type: string
+          enum: [Requested, Counting, Landing, Confirming]
+          description: What the check under way does. Requested waits for the sink to start it; Landing counted Postgres, and waits for the table's next catch-up to count Snowflake; Confirming found a difference, and counts again
+        percent:
+          type: integer
+          format: int32
+          description: About how much of the table the check under way counted in Postgres, once it knows
+        notChecked:
+          type: string
+          description: Why the latest check gave no result, if it gave none
+    RowCheckRange:
+      type: object
+      required: [postgresRows, snowflakeRows]
+      properties:
+        after:
+          type: string
+          description: The key it begins after; absent for the first
+        to:
+          type: string
+          description: Its last key; absent for the last
+        postgresRows:
+          type: integer
+          format: int64
+        snowflakeRows:
+          type: integer
+          format: int64
     TableDelivery:
       type: object
       description: Whether the warehouse table has every change of its source; absent while the destination is paused or being deleted, or the table refused or stopped, as their own state says so
@@ -3444,6 +3554,15 @@ components:
           type: integer
           format: int64
           description: About how many rows the table has, while the source copies it
+    RowCheckRequest:
+      type: object
+      required: [schema, name]
+      properties:
+        schema:
+          type: string
+          description: The Postgres table's schema
+        name:
+          type: string
     ResyncRequest:
       type: object
       required: [schema, name]
@@ -3627,7 +3746,7 @@ components:
             $ref: "#/components/schemas/Alert"
     AlertThresholds:
       type: object
-      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, destinationBehind, destinationStreamBehind, destinationStopped]
+      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, destinationBehind, destinationStreamBehind, destinationStopped, destinationRowCounts]
       properties:
         consumerLag:
           $ref: "#/components/schemas/SecondsThreshold"
@@ -3650,6 +3769,8 @@ components:
         destinationStreamBehind:
           $ref: "#/components/schemas/SecondsThreshold"
         destinationStopped:
+          $ref: "#/components/schemas/SwitchThreshold"
+        destinationRowCounts:
           $ref: "#/components/schemas/SwitchThreshold"
     GigabytesThreshold:
       type: object

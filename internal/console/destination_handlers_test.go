@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
@@ -125,6 +127,14 @@ func (f *fakeDestinations) RequestChecks(_ context.Context, destination *v1alpha
 }
 
 func (f *fakeDestinations) RequestResync(_ context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+	return f.request(destination, v1alpha1.ResyncRequestAnnotation, table)
+}
+
+func (f *fakeDestinations) RequestRowCheck(_ context.Context, destination *v1alpha1.SnowflakeDestination, table cdc.Table) (string, error) {
+	return f.request(destination, v1alpha1.RowCheckRequestAnnotation, table)
+}
+
+func (f *fakeDestinations) request(destination *v1alpha1.SnowflakeDestination, annotation string, table cdc.Table) (string, error) {
 	customerID := strings.TrimPrefix(destination.Namespace, "customer-")
 	i := f.index(customerID, destination.Name)
 	if i < 0 {
@@ -132,14 +142,14 @@ func (f *fakeDestinations) RequestResync(_ context.Context, destination *v1alpha
 	}
 	stored := &f.destinations[customerID][i]
 	requested := "2026-12-02T10:00:00Z"
-	value, err := withResync(stored.Annotations[v1alpha1.ResyncRequestAnnotation], stored.SourceTables(), table, requested)
+	value, err := withRequest(stored.Annotations[annotation], stored.SourceTables(), table, requested)
 	if err != nil {
 		return "", err
 	}
 	if stored.Annotations == nil {
 		stored.Annotations = map[string]string{}
 	}
-	stored.Annotations[v1alpha1.ResyncRequestAnnotation] = value
+	stored.Annotations[annotation] = value
 	destination.Annotations = maps.Clone(stored.Annotations)
 	return requested, nil
 }
@@ -201,6 +211,7 @@ func TestMembersReadDestinationsAndOnlyAdminsChangeThem(t *testing.T) {
 			{http.MethodDelete, "/api/customer/destinations/warehouse?confirm=warehouse", ""},
 			{http.MethodPost, "/api/customer/destinations/warehouse/checks", ""},
 			{http.MethodPost, "/api/customer/destinations/warehouse/resyncs", `{"schema":"public","name":"orders"}`},
+			{http.MethodPost, "/api/customer/destinations/warehouse/row-checks", `{"schema":"public","name":"orders"}`},
 		} {
 			status, body := send(t, f.handler, r.method, r.path, token, r.body)
 			if status != 403 {
@@ -681,6 +692,117 @@ func TestAdminsResyncATable(t *testing.T) {
 	}
 }
 
+func TestAdminsHaveATablesRowsCounted(t *testing.T) {
+	f := newFixture(t)
+	source := f.sources.addApp("public.orders", "public.customers")
+	source.Status.Tables = []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Copied: true}, {Schema: "public", Name: "customers", Copied: true}}
+	destination := f.destinations.addWarehouse("public.orders", "public.customers")
+	destination.Status.Conditions = append(destination.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionChecked, Status: metav1.ConditionTrue, ObservedGeneration: 1})
+	at := func(hour int) *metav1.Time {
+		return &metav1.Time{Time: time.Date(2026, 12, 1, hour, 0, 0, 0, time.UTC)}
+	}
+	destination.Status.Tables = []v1alpha1.DestinationTableStatus{
+		{Schema: "public", Name: "orders", WarehouseTable: "ORDERS", State: v1alpha1.TableMerging, RowCheck: &v1alpha1.TableRowCheck{
+			Result: v1alpha1.RowCheckDiffers, Postgres: 100, Snowflake: 103, Known: 5, KnownSince: at(1), CheckedAt: at(3), MatchedAt: at(0), FoundAt: at(2),
+			SavedTable: "_CHANGEPORT_COUNTED_A1", RequestedAt: "r1", NotChecked: "The password is wrong.",
+			Ranges: []v1alpha1.RowCheckRange{{To: "40", Postgres: 50, Snowflake: 48}, {After: "40", Postgres: 50, Snowflake: 55}},
+		}},
+		{Schema: "public", Name: "customers", WarehouseTable: "CUSTOMERS", State: v1alpha1.TableMerging},
+	}
+	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
+	tables := func(body string) (orders, customers api.DestinationTableStatus) {
+		t.Helper()
+		d := decode[api.Destination](t, body)
+		return d.Tables[0], d.Tables[1]
+	}
+	_, body, _ := get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	orders, customers := tables(body)
+	want := api.TableRowCheck{
+		Result: ptr.To(api.Differs), PostgresRows: ptr.To[int64](100), SnowflakeRows: ptr.To[int64](103), DifferenceRows: ptr.To[int64](-2),
+		KnownRows: ptr.To[int64](5), KnownSince: ptr.To(at(1).Time), CheckedAt: ptr.To(at(3).Time), MatchedAt: ptr.To(at(0).Time),
+		SavedTable: ptr.To("_CHANGEPORT_COUNTED_A1"), SavedUntil: ptr.To(at(2).AddDate(0, 0, 14)), NotChecked: ptr.To("The password is wrong."),
+		Ranges: &[]api.RowCheckRange{{To: ptr.To("40"), PostgresRows: 50, SnowflakeRows: 48}, {After: ptr.To("40"), PostgresRows: 50, SnowflakeRows: 55}},
+	}
+	if !orders.Checkable || orders.RowCheck == nil || !reflect.DeepEqual(*orders.RowCheck, want) {
+		t.Errorf("orders' row check %+v, want %+v", orders.RowCheck, want)
+	}
+	if !customers.Checkable || customers.RowCheck == nil || *customers.RowCheck != (api.TableRowCheck{}) {
+		t.Errorf("the row check of a table not checked yet %+v", customers.RowCheck)
+	}
+
+	path := "/api/customer/destinations/warehouse/row-checks"
+	for _, name := range []string{"customers", "orders", "orders"} {
+		if status, body := send(t, f.handler, http.MethodPost, path, admin, `{"schema":"public","name":"`+name+`"}`); status != 202 {
+			t.Fatalf("checking %s = %d %s, want 202", name, status, body)
+		} else if name == "orders" {
+			if orders, customers := tables(body); *orders.RowCheck.Running != api.TableRowCheckRunningRequested || *customers.RowCheck.Running != api.TableRowCheckRunningRequested || *orders.RowCheck.DifferenceRows != -2 {
+				t.Errorf("the requested checks %+v %+v", orders.RowCheck, customers.RowCheck)
+			}
+		}
+	}
+	if got, want := destination.Annotations[v1alpha1.RowCheckRequestAnnotation], `{"public.customers":"2026-12-02T10:00:00Z","public.orders":"2026-12-02T10:00:00Z"}`; got != want {
+		t.Errorf("the requests %s, want %s", got, want)
+	}
+	if !strings.Contains(f.log.String(), `"msg":"table row check requested","audit":true,"tenant":"acme","user":"user_3","organization":"org_acme","destination":"warehouse","table":"public.orders"`) {
+		t.Errorf("no audit line for the request in %s", f.log.String())
+	}
+	check := destination.Status.Tables[0].RowCheck
+	check.RequestedAt, check.Running, check.Percent, check.NotChecked = "2026-12-02T10:00:00Z", v1alpha1.RowCheckCounting, 40, ""
+	_, body, _ = get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	if orders, _ := tables(body); *orders.RowCheck.Running != api.TableRowCheckRunningCounting || *orders.RowCheck.Percent != 40 || *orders.RowCheck.Result != api.Differs {
+		t.Errorf("the running check %+v", orders.RowCheck)
+	}
+
+	table, stored := &destination.Status.Tables[0], *destination.Status.Tables[0].DeepCopy()
+	for _, refused := range []struct {
+		name   string
+		change func()
+		status int
+		says   string
+	}{
+		{"invoices", func() {}, 400, "The destination does not deliver the table public.invoices."},
+		{"orders", func() { table.State, table.Message = v1alpha1.TableStopped, "Its column changed." }, 409, "The table is stopped: Its column changed."},
+		{"orders", func() { table.State = v1alpha1.TableLoading }, 409, "The table is still being copied; its rows are counted once it is."},
+		{"orders", func() { table.Resync = &v1alpha1.TableResync{RequestedAt: "r1", State: v1alpha1.ResyncCopying} }, 409, "The table is being resynced; its rows are counted once it is."},
+		{"orders", func() { source.Spec.State = v1alpha1.StateStopped }, 409, "The source app is paused; resume it first."},
+		{"orders", func() {
+			source.Spec.State = v1alpha1.StateRunning
+			destination.Status.Conditions = destination.Status.Conditions[:1]
+		}, 409, "The destination counts its tables' rows once it runs."},
+		{"orders", func() { destination.Spec.State = v1alpha1.StateStopped }, 409, "A stopped destination does not count its tables' rows; run it first."},
+	} {
+		stored.DeepCopyInto(table)
+		refused.change()
+		status, body := send(t, f.handler, http.MethodPost, path, admin, `{"schema":"public","name":"`+refused.name+`"}`)
+		if status != refused.status || !strings.Contains(body, refused.says) {
+			t.Errorf("checking %s = %d %s, want %d saying %q", refused.name, status, body, refused.status, refused.says)
+		}
+	}
+	// What a stopped destination's sink will not start does not show as
+	// under way.
+	check = destination.Status.Tables[0].RowCheck
+	check.Running, check.RequestedAt = "", "r1"
+	_, body, _ = get(t, f.handler, "/api/customer/destinations/warehouse", admin)
+	if orders, _ := tables(body); orders.Checkable || orders.RowCheck.Running != nil {
+		t.Errorf("a stopped destination's table %+v %+v", orders.Checkable, orders.RowCheck)
+	}
+}
+
+func TestACustomSourcesTopicHasNoRowCheck(t *testing.T) {
+	f := newFixture(t)
+	f.customSources.addShop("orders")
+	f.destinations.addShopLake("orders")
+	admin := f.signer.token(t, session{user: "user_3", org: "org_acme", role: "admin"})
+	status, body := send(t, f.handler, http.MethodPost, "/api/customer/destinations/shop-lake/row-checks", admin, `{"schema":"","name":"orders"}`)
+	if status != 400 || !strings.Contains(body, "A custom source has no database whose rows Changeport could count.") {
+		t.Errorf("checking a topic = %d %s, want 400", status, body)
+	}
+	_, body, _ = get(t, f.handler, "/api/customer/destinations/shop-lake", admin)
+	if table := decode[api.Destination](t, body).Tables[0]; table.Checkable || table.RowCheck != nil {
+		t.Errorf("the topic %+v", table)
+	}
+}
+
 func TestResyncRequestsKeepOnlyTheDestinationsTables(t *testing.T) {
 	tables := []v1alpha1.PostgresTable{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "customers"}}
 	for _, c := range []struct{ before, want string }{
@@ -688,7 +810,7 @@ func TestResyncRequestsKeepOnlyTheDestinationsTables(t *testing.T) {
 		{"not json", `{"public.orders":"now"}`},
 		{`{"public.customers":"then","public.gone":"then","public.orders":"then"}`, `{"public.customers":"then","public.orders":"now"}`},
 	} {
-		got, err := withResync(c.before, tables, cdc.Table{Schema: "public", Name: "orders"}, "now")
+		got, err := withRequest(c.before, tables, cdc.Table{Schema: "public", Name: "orders"}, "now")
 		if err != nil || got != c.want {
 			t.Errorf("%q: %s %v, want %s", c.before, got, err, c.want)
 		}

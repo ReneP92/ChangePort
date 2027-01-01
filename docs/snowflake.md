@@ -1021,6 +1021,7 @@ change is in the audit log.
 | `DELETE destinations/{destination}?confirm={destination}` | Deletes a destination, with its name typed, and answers with its cleanup SQL |
 | `POST destinations/{destination}/checks` | Asks the destination controller to check the account again, once the customer has run the setup SQL |
 | `POST destinations/{destination}/resyncs` | Asks for a table, `{schema, name}`, to be resynced (see Resyncing a table), for admins |
+| `POST destinations/{destination}/row-checks` | Asks for a table's rows, `{schema, name}`, to be counted now (see Row counts), for admins |
 
 - **The key and the setup SQL:** the destination controller generates the
   key in the cluster, and the console never sees its private half. The

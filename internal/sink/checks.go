@@ -18,8 +18,7 @@ import (
 const (
 	// lookAtChecks is how often a destination's checks look what is due.
 	lookAtChecks = 5 * time.Second
-	// keepSaved is how long the copy of a table whose counts differed stays.
-	keepSaved = 14 * 24 * time.Hour
+	keepSaved    = v1alpha1.RowCheckKeepsCopy
 	// sayPercent is how often a check's progress is written at most.
 	sayPercent = time.Minute
 	// maxLanding is how long a check waits for Snowflake, besides twice the
@@ -138,6 +137,7 @@ func (c *rowChecks) step(ctx context.Context) {
 	now := c.now()
 	c.mu.Lock()
 	c.follow(d, interval)
+	c.adopt()
 	c.tidy(ctx, d, now)
 	if table, ok := c.plan.next(now); ok {
 		c.start(ctx, d, c.plan.find(table), now)
@@ -211,6 +211,17 @@ func (c *rowChecks) follow(d Destination, interval time.Duration) {
 		p.checkable = reason == ""
 		if !p.checkable {
 			c.end(p, reason)
+		}
+	}
+}
+
+// adopt has the checks that run answer the requests that came meanwhile, as
+// one may wait for a day for a quiet table's next catch-up.
+func (c *rowChecks) adopt() {
+	for p, state := range c.states {
+		if state.cancel != nil && p.requested() {
+			p.check.RequestedAt, p.prompt = p.request, true
+			state.hurries, state.hurriedAt, state.unwritten = true, time.Time{}, true
 		}
 	}
 }
@@ -435,6 +446,9 @@ func (c *rowChecks) compare(ctx context.Context, p *plannedCheck, run *checkRun)
 	state.run, state.release = run, release
 	at, landed := c.landings[p.table]
 	p.stage, p.landed = waitingToLand, landed && run.ready(at)
+	if p.check.Running == v1alpha1.RowCheckCounting {
+		p.check.Running, p.check.Percent, state.unwritten = v1alpha1.RowCheckLanding, 0, true
+	}
 	limit := maxLanding + 2*c.plan.interval
 	c.mu.Unlock()
 	signal(c.look)

@@ -19,6 +19,7 @@ import (
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/console/api"
+	"github.com/ReneP92/changeport/internal/delivery"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -729,6 +730,44 @@ func (s *Server) ResyncDestinationTable(ctx context.Context, request api.ResyncD
 	return api.ResyncDestinationTable202JSONResponse(s.toAPIDestination(ctx, destination, view)), nil
 }
 
+// CheckDestinationTableRows implements api.StrictServerInterface: it asks
+// the destination's sink to count a table's rows now (docs/snowflake.md, Row
+// counts).
+func (s *Server) CheckDestinationTableRows(ctx context.Context, request api.CheckDestinationTableRowsRequestObject) (api.CheckDestinationTableRowsResponseObject, error) {
+	caller, refused, err := s.destinationCaller(ctx, true)
+	switch {
+	case err != nil:
+		return nil, err
+	case refused != nil && forbidden(refused):
+		return api.CheckDestinationTableRows403JSONResponse{ForbiddenJSONResponse: api.ForbiddenJSONResponse(*refused)}, nil
+	case refused != nil:
+		return api.CheckDestinationTableRows404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*refused)}, nil
+	}
+	destination, p, err := s.existingDestination(ctx, caller, request.Destination)
+	switch {
+	case err != nil:
+		return nil, err
+	case p != nil:
+		return api.CheckDestinationTableRows404JSONResponse{NotFoundJSONResponse: api.NotFoundJSONResponse(*p)}, nil
+	}
+	view := s.destinationView(ctx, caller.id())
+	table := cdc.Table{Schema: request.Body.Schema, Name: request.Body.Name}
+	switch status, why := rowCheckRefused(destination, view.source(destination), table); status {
+	case http.StatusBadRequest:
+		p := problem(status, "The table's rows cannot be counted", why)
+		p.Field = ptr.To("name")
+		return api.CheckDestinationTableRows400JSONResponse{BadRequestJSONResponse: api.BadRequestJSONResponse(p)}, nil
+	case http.StatusConflict:
+		return api.CheckDestinationTableRows409JSONResponse{ConflictJSONResponse: api.ConflictJSONResponse(problem(status, "The table's rows are not counted now", why))}, nil
+	}
+	requested, err := s.destinations.RequestRowCheck(ctx, destination, table)
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, caller.principal, caller.id(), "table row check requested", "destination", destination.Name, "table", table.String(), "request", requested)
+	return api.CheckDestinationTableRows202JSONResponse(s.toAPIDestination(ctx, destination, view)), nil
+}
+
 // SkipDestinationMessage implements api.StrictServerInterface: it records
 // the skip of the message a custom source's topic stopped its table at,
 // which the sink passes over from then on, so that the table resumes
@@ -895,6 +934,111 @@ func resyncRefused(destination *v1alpha1.SnowflakeDestination, source *destinati
 	return 0, ""
 }
 
+// rowCheckRefused says why a destination's table's rows cannot be counted
+// now, with the status that answers, or nothing if they can: what the sink
+// would find, before it is asked.
+func rowCheckRefused(destination *v1alpha1.SnowflakeDestination, source *destinationSource, table cdc.Table) (int, string) {
+	switch {
+	case destination.DeletionTimestamp != nil:
+		return http.StatusConflict, "The destination is being deleted."
+	case destination.Custom():
+		return http.StatusBadRequest, "A custom source has no database whose rows Changeport could count."
+	case !slices.Contains(deliveredTables(destination), table):
+		return http.StatusBadRequest, fmt.Sprintf("The destination does not deliver the table %s.", table)
+	case destination.Spec.State == v1alpha1.StateStopped:
+		return http.StatusConflict, "A stopped destination does not count its tables' rows; run it first."
+	case source == nil:
+		return http.StatusBadRequest, fmt.Sprintf("The source %s does not exist.", destination.SourceName())
+	}
+	if why := source.missing(table); why != "" {
+		return http.StatusBadRequest, why
+	}
+	if source.postgres != nil && source.postgres.Spec.State == v1alpha1.StateStopped {
+		return http.StatusConflict, fmt.Sprintf("The source %s is paused; resume it first.", source.name)
+	}
+	if !destination.Lands() {
+		return http.StatusConflict, "The destination counts its tables' rows once it runs."
+	}
+	status, _ := statusOf(destination, table)
+	resync := toAPIResync(destination, nil, table)
+	switch {
+	case status.State == v1alpha1.TableRefused, status.State == v1alpha1.TableStopped:
+		return http.StatusConflict, fmt.Sprintf("The table is %s: %s", strings.ToLower(status.State), status.Message)
+	case delivery.Loading(status, source.postgres, table):
+		return http.StatusConflict, "The table is still being copied; its rows are counted once it is."
+	case resync != nil && (resync.State == api.TableResyncStateRequested || resync.State == api.TableResyncStateCopying):
+		return http.StatusConflict, "The table is being resynced; its rows are counted once it is."
+	}
+	return 0, ""
+}
+
+// toAPIRowCheck describes how a table's rows compare for the API, with the
+// check asked for while the sink has not started it, unless it cannot.
+func toAPIRowCheck(destination *v1alpha1.SnowflakeDestination, table cdc.Table, checkable bool) *api.TableRowCheck {
+	if destination.Custom() {
+		return nil
+	}
+	var check v1alpha1.TableRowCheck
+	if status, ok := statusOf(destination, table); ok && status.RowCheck != nil {
+		check = *status.RowCheck
+	}
+	out := &api.TableRowCheck{}
+	if check.Running != "" {
+		out.Running = ptr.To(api.TableRowCheckRunning(check.Running))
+		if check.Percent > 0 {
+			out.Percent = ptr.To(check.Percent)
+		}
+	} else if requested := requestOf(destination, v1alpha1.RowCheckRequestAnnotation, table); checkable && requested != "" && requested != check.RequestedAt {
+		out.Running = ptr.To(api.TableRowCheckRunningRequested)
+	}
+	if check.NotChecked != "" {
+		out.NotChecked = ptr.To(check.NotChecked)
+	}
+	if check.SavedTable != "" && check.FoundAt != nil {
+		out.SavedTable, out.SavedUntil = ptr.To(check.SavedTable), ptr.To(check.FoundAt.Add(v1alpha1.RowCheckKeepsCopy).UTC())
+	}
+	if check.Result == "" || check.CheckedAt == nil {
+		return out
+	}
+	out.Result, out.CheckedAt = ptr.To(api.TableRowCheckResult(check.Result)), ptr.To(check.CheckedAt.UTC())
+	out.PostgresRows, out.SnowflakeRows = ptr.To(check.Postgres), ptr.To(check.Snowflake)
+	if check.MatchedAt != nil {
+		out.MatchedAt = ptr.To(check.MatchedAt.UTC())
+	}
+	if check.Known != 0 {
+		out.KnownRows = ptr.To(check.Known)
+		if check.KnownSince != nil {
+			out.KnownSince = ptr.To(check.KnownSince.UTC())
+		}
+	}
+	if check.Result != v1alpha1.RowCheckDiffers {
+		return out
+	}
+	out.DifferenceRows = ptr.To(check.Difference())
+	if len(check.Ranges) > 0 {
+		ranges := make([]api.RowCheckRange, len(check.Ranges))
+		for i, r := range check.Ranges {
+			ranges[i] = api.RowCheckRange{PostgresRows: r.Postgres, SnowflakeRows: r.Snowflake}
+			if r.After != "" {
+				ranges[i].After = ptr.To(r.After)
+			}
+			if r.To != "" {
+				ranges[i].To = ptr.To(r.To)
+			}
+		}
+		out.Ranges = &ranges
+	}
+	return out
+}
+
+// requestOf is what was last asked for a table in an annotation of the
+// destination's tables' requests.
+func requestOf(destination *v1alpha1.SnowflakeDestination, annotation string, table cdc.Table) string {
+	var requests map[string]string
+	_ = json.Unmarshal([]byte(destination.Annotations[annotation]), &requests)
+	return requests[table.String()]
+}
+
 // toAPIResync describes a table's latest resync for the API: the one the
 // destination's sink reports, or Requested while the sink has not started
 // the one asked for since; with the source's progress while it copies the
@@ -904,9 +1048,7 @@ func toAPIResync(destination *v1alpha1.SnowflakeDestination, source *v1alpha1.Po
 	if status, ok := statusOf(destination, table); ok {
 		reported = status.Resync
 	}
-	var requests map[string]string
-	_ = json.Unmarshal([]byte(destination.Annotations[v1alpha1.ResyncRequestAnnotation]), &requests)
-	requested := requests[table.String()]
+	requested := requestOf(destination, v1alpha1.ResyncRequestAnnotation, table)
 	if requested != "" && (reported == nil || reported.RequestedAt != requested) {
 		out := &api.TableResync{State: api.TableResyncStateRequested, Message: ptr.To("Waiting for the destination's sink to start it.")}
 		if at, err := time.Parse(time.RFC3339Nano, requested); err == nil {
@@ -1092,6 +1234,9 @@ func (s *Server) toAPIDestination(ctx context.Context, destination *v1alpha1.Sno
 		table.Resyncable = refusal == ""
 		table.Skippable = skippable(destination, source, t)
 		table.Resync = toAPIResync(destination, postgres, t)
+		_, refusal = rowCheckRefused(destination, source, t)
+		table.Checkable = refusal == ""
+		table.RowCheck = toAPIRowCheck(destination, t, table.Checkable)
 		out.Tables = append(out.Tables, table)
 	}
 	checks := status.Checks
