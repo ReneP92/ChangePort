@@ -22,6 +22,8 @@ type SourceDatabase struct {
 	Names      cdc.Names
 	// Retention is how long the source's topics keep messages.
 	Retention time.Duration
+	// Paused says the source is, whose slot then confirms nothing.
+	Paused bool
 }
 
 const (
@@ -111,6 +113,20 @@ func (p *databases) count(ctx context.Context, d Destination, t DestinationTable
 	}
 	counted.until = state.ends()
 	return counted, nil
+}
+
+// describe returns a table's key and partitions.
+func (p *databases) describe(ctx context.Context, d Destination, t DestinationTable) (rowcount.TableShape, error) {
+	conn, err := p.connect(ctx, d)
+	if err != nil {
+		return rowcount.TableShape{}, err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	shape, err := rowcount.Source{Conn: conn}.Describe(ctx, t.Table)
+	if err != nil {
+		return rowcount.TableShape{}, noCount(err)
+	}
+	return shape, nil
 }
 
 func (p *databases) countPieces(ctx context.Context, conn *pgx.Conn, table cdc.Table, counted *postgresCount, ranges []keyRange, progress func(rows, estimated int64)) error {
@@ -232,7 +248,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 }
 
 // offsetsSince returns a topic's ID, and for each partition the offset of
-// its first message since a time, or its end if it has none.
+// its first message since a time, or its end if it has none. A table without
+// a row or a change may not have a topic yet, which has no ID.
 func offsetsSince(ctx context.Context, client *kgo.Client, topic string, since time.Time) (id string, offsets []int64, err error) {
 	kafka, err := listTopics(ctx, client, []string{topic})
 	if err != nil {
@@ -240,7 +257,7 @@ func offsetsSince(ctx context.Context, client *kgo.Client, topic string, since t
 	}
 	state := kafka[topic]
 	if !state.exists || state.err != nil {
-		return "", nil, cmp.Or(state.err, error(tableChanged))
+		return "", nil, state.err
 	}
 	listed, err := kadm.NewClient(client).ListOffsetsAfterMilli(ctx, since.UnixMilli(), topic)
 	if err != nil {

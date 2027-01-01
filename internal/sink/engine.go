@@ -45,6 +45,9 @@ type Destination struct {
 	// Requests are the tables' resync requests, by table (docs/snowflake.md,
 	// Resyncing a table).
 	Requests map[cdc.Table]string
+	// CheckRequests are the tables' last requests of a row check, by table
+	// (docs/snowflake.md, Row counts).
+	CheckRequests map[cdc.Table]string
 	// Postgres is the source's database, if the source is a Postgres one, for
 	// the checks of its tables' rows.
 	Postgres *SourceDatabase
@@ -72,6 +75,12 @@ type DestinationTable struct {
 	MissedChangesSince time.Time
 	// Scan is the source's snapshot of the table, for its resyncs.
 	Scan Scan
+	// Copied says a snapshot has copied the table's existing rows in full
+	// once.
+	Copied bool
+	// RowCheck is the table's row check as its status last had it, which a
+	// starting sink goes on from.
+	RowCheck *v1alpha1.TableRowCheck
 	// Stopped says the table's status has it stopped, which its metrics
 	// say from the start, until a catch-up says otherwise.
 	Stopped bool
@@ -80,8 +89,9 @@ type DestinationTable struct {
 	// starts there, and so do the table's first load and its resyncs, or at
 	// the partition's start if it is later.
 	JoinedAt []int64
-	// Resync is, of a custom source's topic, its resync as its status last
-	// had it, whose copy's stop a pass that fails for now keeps.
+	// Resync is the table's resync as its status last had it: a pass that
+	// fails for now keeps its copy's stop, and its rows are not checked
+	// while it runs.
 	Resync *v1alpha1.TableResync
 	// Skips are the messages of the table's topic every read skips, as an
 	// admin chose.
@@ -137,6 +147,9 @@ type Progress struct {
 	// progress of only it changes nothing else of the table's status.
 	Resync     *v1alpha1.TableResync
 	resyncOnly bool
+	// RowCheck is the table's row check; a progress with one changes nothing
+	// else of the table's status.
+	RowCheck *v1alpha1.TableRowCheck
 	// caughtUp says the table caught up with everything its topic held.
 	caughtUp bool
 }
@@ -187,6 +200,15 @@ type Engine struct {
 	// StreamingBytes bounds the changes the tables of all streaming
 	// destinations hold at once; DefaultStreamingBytes by default.
 	StreamingBytes int64
+	// Checker, if set, reaches the Postgres sources' databases, for the
+	// checks of their tables' rows.
+	Checker *cdc.Checker
+
+	// rowChecks are the running destinations' checks, by destination, which
+	// share one checker.
+	checksMu  sync.Mutex
+	rowChecks map[string]*rowChecks
+	checker   *checker
 
 	// streamingMemory hands StreamingBytes out.
 	streamingMemory     *semaphore.Weighted
@@ -359,6 +381,7 @@ func (e *Engine) acquire(ctx context.Context) (func(), error) {
 func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Duration), wake <-chan struct{}) {
 	d, _ := latest()
 	defer e.Metrics.forget(d.Name)
+	defer e.checkRows(ctx, latest)()
 	for ctx.Err() == nil {
 		if d, _ := latest(); d.Streaming {
 			e.runStreaming(ctx, latest, wake)
@@ -373,7 +396,8 @@ func (e *Engine) Run(ctx context.Context, latest func() (Destination, time.Durat
 // has the destination then, so that the tables it has and their snapshots'
 // progress take effect without a restart. Woken, it does only its tables'
 // resyncs' work, between its catch-ups, so that a resync does not wait for a
-// destination's pace, which can be a day, and sets the next catch-up by the
+// destination's pace, which can be a day, and catches up the tables whose row
+// checks an admin waits for; and it sets the next catch-up by the
 // pace as it is then.
 // Whenever it signs in anew, it first aborts the open transactions a killed
 // sink of the destination left.
@@ -388,7 +412,10 @@ func (e *Engine) runBatch(ctx context.Context, latest func() (Destination, time.
 	aborted := false
 	next := time.Now()
 	var caughtUp time.Time
+	destination, _ := latest()
+	checks := e.checksOf(destination.Name)
 	for {
+		checks.paced(next)
 		timer := time.NewTimer(time.Until(next))
 		full := true
 		select {
@@ -397,6 +424,8 @@ func (e *Engine) runBatch(ctx context.Context, latest func() (Destination, time.
 			return
 		case <-timer.C:
 		case <-wake:
+			full = false
+		case <-checks.hurried():
 			full = false
 		}
 		timer.Stop()
@@ -518,7 +547,8 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 	}
 	var transient []error
 	for i, t := range d.Tables {
-		if !resyncing(d, t) && (!full || t.CopyOnly) && !t.Resume {
+		hurries := e.checksOf(d.Name).hurries(t.Table)
+		if !resyncing(d, t) && (!full || t.CopyOnly) && !t.Resume && !hurries {
 			continue
 		}
 		release, err := e.acquire(ctx)
@@ -532,7 +562,7 @@ func (e *Engine) catchUp(ctx context.Context, db *sql.DB, d Destination, full bo
 			continue
 		}
 		tc := tableCatchUp{engine: e, session: session, admin: kadm.NewClient(client), destination: d, table: t, topic: topics[i], kafka: kafka[topics[i]], added: added}
-		_, err = tc.run(ctx, full || t.Resume)
+		_, err = tc.run(ctx, full || t.Resume || hurries)
 		release()
 		if err != nil {
 			e.forgetPrepared(d, t.Warehouse)
@@ -700,8 +730,9 @@ type tableRun struct {
 	// inPlace says the table starts in place, Loading until the source has
 	// copied it again; resyncing, that a resync's copy replaces it.
 	inPlace, resyncing bool
-	// caughtUp says the run caught up with the end of the topic it read to.
-	caughtUp bool
+	// caughtUp says the run caught up with the end of the topic it read to,
+	// and worked that it had something to read, for which the warehouse ran.
+	caughtUp, worked bool
 	// stopped is where a copy waits, if it does.
 	stopped *copyStop
 
@@ -891,6 +922,7 @@ func (r *tableRun) attempt(ctx context.Context) error {
 		r.progress.Message = addedNote(r.added)
 	}
 	if behind(r.position.nexts(), r.kafka.ends()) >= 0 {
+		r.worked = true
 		if err := r.read(ctx); err != nil {
 			return err
 		}
@@ -1456,6 +1488,45 @@ func (e *Engine) stepped(name string) error {
 		return fmt.Errorf("%w %s: %w", errStepped, name, err)
 	}
 	return nil
+}
+
+// checkRows checks the rows of a Postgres source's destination's tables
+// beside the engine until ctx ends, which the function it returns waits for.
+func (e *Engine) checkRows(ctx context.Context, latest func() (Destination, time.Duration)) (wait func()) {
+	d, _ := latest()
+	if e.Checker == nil || d.Custom {
+		return func() {}
+	}
+	e.checksMu.Lock()
+	defer e.checksMu.Unlock()
+	if e.checker == nil {
+		e.checker = &checker{
+			kafka: e.Kafka, decoder: e.Decoder, postgres: &databases{checker: *e.Checker, kafka: e.Kafka}, hold: e.holdTable, logger: e.logger(), pollTimeout: e.PollTimeout,
+		}
+	}
+	checks := newRowChecks(e.checker, latest, e.Reporter, e.logger())
+	if e.rowChecks == nil {
+		e.rowChecks = map[string]*rowChecks{}
+	}
+	e.rowChecks[d.Name] = checks
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		checks.run(ctx)
+	}()
+	return func() {
+		<-done
+		e.checksMu.Lock()
+		defer e.checksMu.Unlock()
+		delete(e.rowChecks, d.Name)
+	}
+}
+
+// checksOf are a destination's running row checks, or nil.
+func (e *Engine) checksOf(destination string) *rowChecks {
+	e.checksMu.Lock()
+	defer e.checksMu.Unlock()
+	return e.rowChecks[destination]
 }
 
 func (e *Engine) logger() *slog.Logger {

@@ -146,7 +146,7 @@ CREATE PUBLICATION app_publication FOR TABLE notes, texts`)
 			run(c.sql)
 		}
 		_, err := counter.count(t.Context(), changed, table, nil, noProgress)
-		if none = (noResult{}); !errors.As(err, &none) || !strings.HasPrefix(none.Reason, c.reason) || none.Soon {
+		if none = (noResult{}); !errors.As(err, &none) || !strings.HasPrefix(none.Reason, c.reason) {
 			t.Errorf("%s: the count ends with %v, want %q", c.name, err, c.reason)
 		}
 	}

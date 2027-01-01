@@ -14,7 +14,7 @@ import (
 
 // StatusReporter writes tables' progress into their destinations' status,
 // in a namespace. It writes only the tables' entries the destination's
-// controller made, and of one it refused only the resync, so that the two do
+// controller made, and of one it refused only the resync and the row check, so that the two do
 // not undo each other's work; the controller works the destination's phase
 // out from the tables.
 type StatusReporter struct {
@@ -34,7 +34,7 @@ func (s *StatusReporter) Report(ctx context.Context, destination string, progres
 			i := slices.IndexFunc(d.Status.Tables, func(t v1alpha1.DestinationTableStatus) bool {
 				return t.Schema == p.Table.Schema && t.Name == p.Table.Name
 			})
-			if i < 0 || d.Status.Tables[i].State == v1alpha1.TableRefused && !p.resyncOnly {
+			if i < 0 || d.Status.Tables[i].State == v1alpha1.TableRefused && !p.resyncOnly && p.RowCheck == nil {
 				continue
 			}
 			changed = apply(&d.Status.Tables[i], p) || changed
@@ -48,6 +48,11 @@ func (s *StatusReporter) Report(ctx context.Context, destination string, progres
 
 // apply adds progress to a table's status, and reports whether it changed.
 func apply(t *v1alpha1.DestinationTableStatus, progress Progress) bool {
+	if progress.RowCheck != nil {
+		changed := !equality.Semantic.DeepEqual(t.RowCheck, progress.RowCheck)
+		t.RowCheck = progress.RowCheck
+		return changed
+	}
 	if progress.resyncOnly {
 		changed := !equality.Semantic.DeepEqual(t.Resync, progress.Resync)
 		t.Resync = progress.Resync

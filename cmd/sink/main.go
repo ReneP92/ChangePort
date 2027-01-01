@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
+	"github.com/ReneP92/changeport/internal/cdc"
 	"github.com/ReneP92/changeport/internal/kafkatls"
 	"github.com/ReneP92/changeport/internal/sink"
 	"github.com/ReneP92/changeport/internal/tail"
@@ -120,6 +121,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		Reporter: &sink.StatusReporter{Client: kube, Namespace: o.namespace},
 		Metrics:  sink.NewMetrics(registry),
 		Logger:   logger,
+		Checker:  &cdc.Checker{},
 	}
 	health := &health{started: time.Now(), stale: 10 * o.resync}
 	supervisor := &sink.Supervisor{

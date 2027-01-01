@@ -1,6 +1,7 @@
 package sink
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -158,6 +159,10 @@ func update(id int64, note string) change { return change{op: OpUpdate, id: id, 
 func remove(id int64) change              { return change{op: OpDelete, id: id} }
 func truncate() change                    { return change{op: OpTruncate} }
 
+// context outlives the test's own, which ends before its cleanups, when an
+// engine that they stop may still use the source.
+func (s *source) context() context.Context { return context.WithoutCancel(s.t.Context()) }
+
 // poll applies changes to the table and writes them in one transaction.
 func (s *source) poll(changes ...change) {
 	s.t.Helper()
@@ -222,7 +227,7 @@ func (s *source) deliverAgain(n int) {
 
 func (s *source) write(records []*kgo.Record) {
 	s.t.Helper()
-	ctx := s.t.Context()
+	ctx := s.context()
 	if err := s.producer.BeginTransaction(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -248,7 +253,7 @@ func (s *source) writeRawTo(partition int32, value []byte) {
 // abort writes changes in a transaction it aborts, which never happened.
 func (s *source) abort(changes ...change) {
 	s.t.Helper()
-	ctx := s.t.Context()
+	ctx := s.context()
 	if err := s.producer.BeginTransaction(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -274,7 +279,7 @@ func (s *source) dropFirstOf(partition int32, offset int64) {
 	admin := kadm.NewClient(s.producer)
 	var offsets kadm.Offsets
 	offsets.Add(kadm.Offset{Topic: notesTopic, Partition: partition, At: offset, LeaderEpoch: -1})
-	responses, err := admin.DeleteRecords(s.t.Context(), offsets)
+	responses, err := admin.DeleteRecords(s.context(), offsets)
 	if err == nil {
 		err = responses.Error()
 	}
@@ -288,10 +293,10 @@ func (s *source) dropFirstOf(partition int32, offset int64) {
 func (s *source) remake() {
 	s.t.Helper()
 	admin := kadm.NewClient(s.producer)
-	if _, err := admin.DeleteTopic(s.t.Context(), notesTopic); err != nil {
+	if _, err := admin.DeleteTopic(s.context(), notesTopic); err != nil {
 		s.t.Fatal(err)
 	}
-	if _, err := admin.CreateTopic(s.t.Context(), int32(s.partitions), 1, nil, notesTopic); err != nil {
+	if _, err := admin.CreateTopic(s.context(), int32(s.partitions), 1, nil, notesTopic); err != nil {
 		s.t.Fatal(err)
 	}
 	clear(s.rows)
@@ -302,7 +307,7 @@ func (s *source) remake() {
 // addPartitions adds partitions to the topic, which moves keys.
 func (s *source) addPartitions(n int) {
 	s.t.Helper()
-	responses, err := kadm.NewClient(s.producer).CreatePartitions(s.t.Context(), n, notesTopic)
+	responses, err := kadm.NewClient(s.producer).CreatePartitions(s.context(), n, notesTopic)
 	if err == nil {
 		err = responses.Error()
 	}

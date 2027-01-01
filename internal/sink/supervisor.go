@@ -16,6 +16,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/provisioning"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -37,6 +38,8 @@ type Supervisor struct {
 
 	mu      sync.Mutex
 	running map[string]*running
+	// unreachable is why each source's password could last not be read.
+	unreachable map[string]string
 }
 
 // running is a destination's running engine and the destination as the
@@ -129,6 +132,7 @@ func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDesti
 		return Destination{}, false, nil
 	}
 	var tables []DestinationTable
+	var postgres *SourceDatabase
 	if d.Custom() {
 		i := slices.IndexFunc(customSources, func(source v1alpha1.CustomSource) bool { return source.Name == d.Spec.CustomSource })
 		if i < 0 {
@@ -141,6 +145,7 @@ func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDesti
 			return Destination{}, false, nil
 		}
 		tables = tablesOf(d, &sources[i])
+		postgres = s.sourceDatabase(ctx, &sources[i])
 	}
 	names, err := snowflake.NamesFor(d.Name, d.Spec.ID)
 	if err != nil {
@@ -164,10 +169,12 @@ func (s *Supervisor) destination(ctx context.Context, d *v1alpha1.SnowflakeDesti
 			Identifier: d.Spec.Account, User: names.User, Key: key,
 			Role: names.Role, Warehouse: d.Spec.Warehouse, Database: d.Spec.Database, Schema: d.Spec.Schema,
 		},
-		Tables:    tables,
-		Requests:  s.requests(d),
-		Streaming: d.Streaming(),
-		Attention: attention(d),
+		Tables:        tables,
+		Requests:      s.requests(d, v1alpha1.ResyncRequestAnnotation),
+		CheckRequests: s.requests(d, v1alpha1.RowCheckRequestAnnotation),
+		Postgres:      postgres,
+		Streaming:     d.Streaming(),
+		Attention:     attention(d),
 	}, true, nil
 }
 
@@ -180,16 +187,44 @@ func attention(d *v1alpha1.SnowflakeDestination) string {
 	return fmt.Sprintf("%d %s", d.Status.Checks.Generation, d.Status.Checks.RequestedAt)
 }
 
-// requests are a destination's resync requests, by table, from its
-// annotation (docs/snowflake.md, Resyncing a table).
-func (s *Supervisor) requests(d *v1alpha1.SnowflakeDestination) map[cdc.Table]string {
-	value := d.Annotations[v1alpha1.ResyncRequestAnnotation]
+// sourceDatabase is how the row checks reach a source's database, or nil
+// while they cannot: the sink lands the source's changes all the same.
+func (s *Supervisor) sourceDatabase(ctx context.Context, source *v1alpha1.PostgresSource) *SourceDatabase {
+	names, err := cdc.NamesFor(source.Name, source.Spec.ID)
+	if err != nil {
+		return nil
+	}
+	var secret corev1.Secret
+	var connection cdc.Connection
+	if err = s.Client.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: provisioning.ConnectSourcesSecret}, &secret); err == nil {
+		connection, err = cdc.SourceConnection(source.Spec.Connection, names, secret.Data[source.Name])
+	}
+	if err != nil {
+		if s.unreachable[source.Name] != err.Error() {
+			s.Logger.Warn("a source's password could not be read, so its tables' rows are not checked", "source", source.Name, "error", err.Error())
+		}
+		if s.unreachable == nil {
+			s.unreachable = map[string]string{}
+		}
+		s.unreachable[source.Name] = err.Error()
+		return nil
+	}
+	delete(s.unreachable, source.Name)
+	return &SourceDatabase{
+		Connection: connection, Names: names, Retention: time.Duration(source.Spec.RetentionMs) * time.Millisecond,
+		Paused: source.Spec.State == v1alpha1.StateStopped,
+	}
+}
+
+// requests are a destination's requests of an annotation, by table.
+func (s *Supervisor) requests(d *v1alpha1.SnowflakeDestination, annotation string) map[cdc.Table]string {
+	value := d.Annotations[annotation]
 	if value == "" {
 		return nil
 	}
 	var byName map[string]string
 	if err := json.Unmarshal([]byte(value), &byName); err != nil {
-		s.Logger.Warn("a destination's resync requests are no JSON object of tables' requests", "destination", d.Name, "error", err.Error())
+		s.Logger.Warn("a destination's requests are no JSON object of tables' requests", "destination", d.Name, "annotation", annotation, "error", err.Error())
 		return nil
 	}
 	requests := map[cdc.Table]string{}
@@ -214,9 +249,11 @@ func tablesOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource)
 			continue
 		}
 		var scan Scan
+		firstCopied := false
 		if i := slices.IndexFunc(source.Status.Tables, func(s v1alpha1.TableStatus) bool { return s.Schema == t.Schema && s.Name == t.Name }); i >= 0 {
 			s := source.Status.Tables[i]
 			scan = Scan{State: s.Snapshot, Resyncs: s.Resyncs, Message: s.Message}
+			firstCopied = s.Copied || s.Snapshot == v1alpha1.SnapshotDone
 		}
 		// A copy for a resync is no first copy: the other destinations of
 		// the source merge its rows as changes.
@@ -225,6 +262,7 @@ func tablesOf(d *v1alpha1.SnowflakeDestination, source *v1alpha1.PostgresSource)
 		table := DestinationTable{
 			Table: cdc.Table{Schema: t.Schema, Name: t.Name}, Warehouse: t.WarehouseTable,
 			Snapshotting: snapshotting, CopyOnly: copyOnly, Scan: scan, Stopped: t.State == v1alpha1.TableStopped,
+			Copied: firstCopied, Resync: t.Resync, RowCheck: t.RowCheck,
 		}
 		if copyOnly {
 			table.MissedChangesSince = t.MissedChangesSince.Time

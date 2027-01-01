@@ -21,6 +21,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/provisioning"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -195,6 +196,52 @@ func TestTheSupervisorRunsALandingDestinationsEngine(t *testing.T) {
 	}
 }
 
+func TestTheSupervisorSaysHowToCheckRows(t *testing.T) {
+	source := &v1alpha1.PostgresSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: testNamespace},
+		Spec: v1alpha1.PostgresSourceSpec{
+			ID: "src001", RetentionMs: 3_600_000, Connection: v1alpha1.PostgresConnection{Host: "db.example.com", Port: 5433, Database: "shop", TLS: v1alpha1.PostgresTLS{CA: "pem"}},
+		},
+		Status: v1alpha1.PostgresSourceStatus{Tables: []v1alpha1.TableStatus{{Schema: "public", Name: "orders", Snapshot: v1alpha1.SnapshotRunning, Copied: true}}},
+	}
+	destination := landingDestination()
+	destination.Annotations = map[string]string{v1alpha1.RowCheckRequestAnnotation: `{"public.orders": "r1", "public.other": "r2"}`}
+	destination.Status.Tables[0].RowCheck = &v1alpha1.TableRowCheck{Result: v1alpha1.RowCheckMatch}
+	destination.Status.Tables[0].Resync = &v1alpha1.TableResync{State: v1alpha1.ResyncDone, RequestedAt: "r0"}
+	s, e, c := newSupervisor(t, destination, source, keySecret(t))
+	syncOnce(t, s)
+
+	// Without the source's password its changes land all the same.
+	d := e.latest(t)
+	if d.Postgres != nil || len(d.Requests) != 0 || len(d.CheckRequests) != 1 || d.CheckRequests[tableNamed("orders")] != "r1" {
+		t.Errorf("without a password, %+v", d)
+	}
+	if orders := d.Tables[0]; !orders.Copied || orders.RowCheck == nil || orders.RowCheck.Result != v1alpha1.RowCheckMatch || orders.Resync == nil {
+		t.Errorf("the table is %+v", orders)
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: provisioning.ConnectSourcesSecret, Namespace: testNamespace}, Data: map[string][]byte{"app": []byte("secret")}}
+	if err := c.Create(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	postgres := e.latest(t).Postgres
+	if postgres == nil {
+		t.Fatal("no way to the source's database")
+	}
+	want := cdc.Connection{Host: "db.example.com", Port: 5433, Database: "shop", User: "changeport_app_src001", Password: "secret", TLSMode: cdc.VerifyFull, CA: "pem"}
+	if postgres.Connection != want || postgres.Names.Slot != "changeport_app_src001" || postgres.Retention != time.Hour || postgres.Paused {
+		t.Errorf("the source's database is %+v", postgres)
+	}
+	source.Spec.State = v1alpha1.StateStopped
+	if err := c.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, s)
+	if !e.latest(t).Postgres.Paused {
+		t.Error("the source is not paused")
+	}
+}
+
 func TestOnlyDestinationsThatLandRun(t *testing.T) {
 	for name, change := range map[string]func(d *v1alpha1.SnowflakeDestination){
 		"stopped":         func(d *v1alpha1.SnowflakeDestination) { d.Spec.State = v1alpha1.StateStopped },
@@ -238,6 +285,9 @@ func TestTheReporterWritesOnlyTheTablesItMay(t *testing.T) {
 		// A resync is written apart from the rest, even of a refused table.
 		{Table: tableNamed("taken"), Resync: &v1alpha1.TableResync{RequestedAt: "r1", Attempt: "A1B2C3D4", State: v1alpha1.ResyncCopying}, resyncOnly: true},
 		{Table: tableNamed("orders"), Resync: &v1alpha1.TableResync{RequestedAt: "r2", State: v1alpha1.ResyncDone}, resyncOnly: true},
+		// So is a row check.
+		{Table: tableNamed("taken"), RowCheck: &v1alpha1.TableRowCheck{Result: v1alpha1.RowCheckDiffers, Postgres: 7}},
+		{Table: tableNamed("orders"), RowCheck: &v1alpha1.TableRowCheck{Result: v1alpha1.RowCheckMatch, Postgres: 3}},
 	} {
 		if err := r.Report(t.Context(), "warehouse", progress); err != nil {
 			t.Fatal(err)
@@ -255,6 +305,9 @@ func TestTheReporterWritesOnlyTheTablesItMay(t *testing.T) {
 	}
 	if orders.Resync == nil || orders.Resync.State != v1alpha1.ResyncDone {
 		t.Errorf("orders' resync %+v", orders.Resync)
+	}
+	if orders.RowCheck == nil || orders.RowCheck.Postgres != 3 || taken.RowCheck == nil || taken.RowCheck.Postgres != 7 {
+		t.Errorf("the row checks are %+v and %+v", orders.RowCheck, taken.RowCheck)
 	}
 	if taken.State != v1alpha1.TableRefused || taken.RowsMerged != 0 {
 		t.Errorf("the refused table was written: %+v", taken)

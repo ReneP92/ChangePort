@@ -503,6 +503,122 @@ spec:
                       - requestedAt
                       - state
                       type: object
+                    rowCheck:
+                      description: |-
+                        RowCheck compares the table's rows in Postgres and Snowflake; a
+                        custom source's topic has none.
+                      properties:
+                        attemptedAt:
+                          description: AttemptedAt is when the last check began.
+                          format: date-time
+                          type: string
+                        checkedAt:
+                          description: CheckedAt is when the result was found.
+                          format: date-time
+                          type: string
+                        foundAt:
+                          description: |-
+                            FoundAt is when the difference shown was confirmed, and stays, once
+                            the counts match again, as long as its saved copy.
+                          format: date-time
+                          type: string
+                        known:
+                          description: |-
+                            Known is how many rows more Snowflake has than Postgres, or less if
+                            negative, since the table's partitions changed.
+                          format: int64
+                          type: integer
+                        knownSince:
+                          description: KnownSince is when that was noticed.
+                          format: date-time
+                          type: string
+                        matchedAt:
+                          description: MatchedAt is when the counts last matched.
+                          format: date-time
+                          type: string
+                        notChecked:
+                          description: NotChecked says why the last check gave no
+                            result, if it gave none.
+                          type: string
+                        partitions:
+                          description: Partitions is a digest of the table's partitions
+                            as last counted.
+                          type: string
+                        percent:
+                          description: |-
+                            Percent is about how much of the table the running check counted in
+                            Postgres, by Postgres's own estimate of the table's rows.
+                          format: int32
+                          maximum: 99
+                          minimum: 0
+                          type: integer
+                        postgres:
+                          description: Postgres is how many rows the result counted
+                            in Postgres.
+                          format: int64
+                          type: integer
+                        ranges:
+                          description: |-
+                            Ranges are the ranges of keys that differ, the largest differences
+                            first; none for a key whose ranges only Postgres can tell.
+                          items:
+                            description: RowCheckRange is a range of a table's keys
+                              whose rows differ.
+                            properties:
+                              after:
+                                description: After is the key the range begins after;
+                                  empty for the first.
+                                type: string
+                              postgres:
+                                description: Postgres and Snowflake are its rows in
+                                  each.
+                                format: int64
+                                type: integer
+                              snowflake:
+                                format: int64
+                                type: integer
+                              to:
+                                description: To is the range's last key; empty for
+                                  the last range.
+                                type: string
+                            required:
+                            - postgres
+                            - snowflake
+                            type: object
+                          maxItems: 10
+                          type: array
+                        requestedAt:
+                          description: |-
+                            RequestedAt is the request the last check answered: the table's value
+                            in RowCheckRequestAnnotation.
+                          type: string
+                        result:
+                          description: Result is Match, Known or Differs; empty before
+                            the first.
+                          enum:
+                          - Match
+                          - Known
+                          - Differs
+                          type: string
+                        running:
+                          description: Running is Counting or Confirming while a check
+                            runs.
+                          enum:
+                          - Counting
+                          - Confirming
+                          type: string
+                        savedTable:
+                          description: |-
+                            SavedTable is the copy of the warehouse table that the sink saved,
+                            in the destination's schema, when the counts first differed.
+                          type: string
+                        snowflake:
+                          description: |-
+                            Snowflake is how many rows, not marked deleted, it counted in
+                            Snowflake.
+                          format: int64
+                          type: integer
+                      type: object
                     rowsMerged:
                       description: RowsMerged is how many rows the table's changes
                         have merged.

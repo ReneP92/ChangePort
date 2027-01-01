@@ -33,6 +33,9 @@ type counting struct {
 	// counts are the ranges of each count made.
 	counts [][]keyRange
 	err    error
+	// partitions is the table's digest of them, asked for described times.
+	partitions string
+	described  int
 }
 
 func (c *counting) count(_ context.Context, _ Destination, _ DestinationTable, ranges []keyRange, progress func(rows, estimated int64)) (*postgresCount, error) {
@@ -40,8 +43,8 @@ func (c *counting) count(_ context.Context, _ Destination, _ DestinationTable, r
 	if c.err != nil {
 		return nil, c.err
 	}
-	shape := rowcount.TableShape{Key: []rowcount.KeyColumn{{Name: "id", Type: "int8"}}}
-	counted := rowcount.Count{StartedAt: time.Now()}
+	shape := rowcount.TableShape{Key: []rowcount.KeyColumn{{Name: "id", Type: "int8"}}, Partitions: c.partitions}
+	counted := rowcount.Count{StartedAt: time.Now(), Partitions: c.partitions}
 	size := max(c.size, 1)
 	if c.size == 0 {
 		size = 10
@@ -90,6 +93,11 @@ func (c *counting) count(_ context.Context, _ Destination, _ DestinationTable, r
 	return result, nil
 }
 
+func (c *counting) describe(context.Context, Destination, DestinationTable) (rowcount.TableShape, error) {
+	c.described++
+	return rowcount.TableShape{Partitions: c.partitions}, c.err
+}
+
 func (c *counting) comparer(context.Context, Destination, rowcount.TableShape) (rowcount.Comparer, func()) {
 	order, _ := rowcount.OrderOf([]rowcount.KeyColumn{{Type: "int8"}})
 	return order, func() {}
@@ -113,12 +121,15 @@ type account struct {
 	// saved are the rows of the saved copy, nil for none, and saving why
 	// none can be made.
 	saved    []int64
+	saves    int
 	saving   error
 	policies map[string]string
 	live     offsetsRow
-	attempt  *offsetsRow
-	topicID  string
-	ranged   bool
+	// unmade says no change has merged, so that the table does not exist.
+	unmade  bool
+	attempt *offsetsRow
+	topicID string
+	ranged  bool
 }
 
 func (a *account) rows() []int64 {
@@ -177,6 +188,9 @@ func (a *account) rangedColumn(context.Context, string, []rowcount.KeyColumn) (r
 }
 
 func (a *account) resyncRows(context.Context, string) (live, attempt *offsetsRow, err error) {
+	if a.unmade {
+		return nil, a.attempt, nil
+	}
 	return &a.live, a.attempt, nil
 }
 
@@ -191,6 +205,7 @@ func (a *account) hidesRows(_ context.Context, _ string, columns ...string) (str
 
 func (a *account) saveCounted(context.Context, string) error {
 	if a.saving == nil {
+		a.saves++
 		a.saved = a.rows()
 	}
 	return a.saving
@@ -204,7 +219,7 @@ func (a *account) dropCounted(context.Context, string) error {
 // topicID is the ID of the source's topic.
 func (s *source) topicID() string {
 	s.t.Helper()
-	topics, err := listTopics(s.t.Context(), s.producer, []string{notesTopic})
+	topics, err := listTopics(s.context(), s.producer, []string{notesTopic})
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -232,6 +247,11 @@ func newChecking(t *testing.T, rows int64) *checking {
 		changes = append(changes, insert(id, "a"))
 	}
 	s.poll(changes...)
+	return newCheckingOf(t, s)
+}
+
+func newCheckingOf(t *testing.T, s *source) *checking {
+	t.Helper()
 	c := &checking{source: s, postgres: &counting{source: s}, table: DestinationTable{Table: notesTable, Warehouse: "NOTES"}}
 	c.account = &account{source: s, topicID: s.topicID(), ranged: true, lost: map[int64]bool{}, extra: map[int64]bool{}}
 	c.checker = &checker{
@@ -489,36 +509,36 @@ func TestChecksWithoutAResult(t *testing.T) {
 		// counts differed.
 		after, between func(t *testing.T, c *checking)
 		reason         string
-		soon           bool
 	}{
-		{"a truncate", func(_ *testing.T, c *checking) { c.source.poll(truncate(), insert(1, "a")) }, nil, changed, true},
+		{"a truncate", func(_ *testing.T, c *checking) { c.source.poll(truncate(), insert(1, "a")) }, nil, changed},
 		{"a topic made again", func(_ *testing.T, c *checking) {
 			c.source.remake()
 			c.source.poll(insert(1, "a"))
 			c.account.topicID = c.source.topicID()
-		}, nil, changed, true},
-		{"a resync asked for", func(_ *testing.T, c *checking) { c.request = "2026-12-31T10:00:00Z" }, nil, resynced, true},
-		{"a resync under way", func(_ *testing.T, c *checking) { c.account.attempt = &offsetsRow{} }, nil, resynced, true},
+		}, nil, changed},
+		{"a resync asked for", func(_ *testing.T, c *checking) { c.request = "2026-12-31T10:00:00Z" }, nil, resynced},
+		{"a resync under way", func(_ *testing.T, c *checking) { c.account.attempt = &offsetsRow{} }, nil, resynced},
 		{"a resync in place", func(_ *testing.T, c *checking) {
 			c.account.live = offsetsRow{Request: startKey(0), ResyncFrom: []int64{0}}
 			c.request = "x"
-		}, nil, resynced, true},
-		{"a resync asked for between the counts", nil, func(_ *testing.T, c *checking) { c.request = "2026-12-31T10:00:00Z" }, resynced, true},
+		}, nil, resynced},
+		{"a resync asked for between the counts", nil, func(_ *testing.T, c *checking) { c.request = "2026-12-31T10:00:00Z" }, resynced},
 		{"a resync done between the counts", nil, func(_ *testing.T, c *checking) {
 			c.request, c.account.live.Request = "2026-12-31T10:00:00Z", "2026-12-31T10:00:00Z"
 			clear(c.account.lost)
-		}, resynced, true},
+		}, resynced},
+		{"a partition dropped between the counts", nil, func(_ *testing.T, c *checking) { c.postgres.partitions = "B" }, changed},
 		{"a topic that lost the changes", func(t *testing.T, c *checking) {
 			c.source.poll(insert(400, "a"))
 			c.source.dropFirst(end(t, c.source) - 1)
-		}, nil, "The source's topics no longer hold the changes made since the count began. Keep their messages for longer, or land changes more often.", false},
+		}, nil, "The source's topics no longer hold the changes made since the count began. Keep their messages for longer, or land changes more often."},
 		{
 			"a policy on the table", func(_ *testing.T, c *checking) { c.account.policies = map[string]string{"": "TENANTS"} }, nil,
-			"The policy TENANTS on the warehouse table hides rows or values from Changeport's role, so Changeport cannot count them.", false,
+			"The policy TENANTS on the warehouse table hides rows or values from Changeport's role, so Changeport cannot count them.",
 		},
 		{
 			"a policy on the key", func(_ *testing.T, c *checking) { c.account.policies = map[string]string{"ID": "SECRET"} }, nil,
-			"The policy SECRET on the warehouse table hides rows or values from Changeport's role, so Changeport cannot count them.", false,
+			"The policy SECRET on the warehouse table hides rows or values from Changeport's role, so Changeport cannot count them.",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -535,18 +555,41 @@ func TestChecksWithoutAResult(t *testing.T) {
 					t.Fatal(err)
 				}
 				test.between(t, c)
-				if run, err = run.again(t.Context(), result, noProgress); err != nil {
-					t.Fatal(err)
+				if run, err = run.again(t.Context(), result, noProgress); err == nil {
+					c.land(t, run)
+					_, err = run.compare(t.Context(), c.account)
 				}
-				c.land(t, run)
-				_, err = run.compare(t.Context(), c.account)
 			}
 			var none noResult
-			if !errors.As(err, &none) || none.Reason != test.reason || none.Soon != test.soon {
-				t.Errorf("the check ended with %v (%+v), want %q, soon %t", err, none, test.reason, test.soon)
+			if !errors.As(err, &none) || none.Reason != test.reason {
+				t.Errorf("the check ended with %v (%+v), want %q", err, none, test.reason)
 			}
 		})
 	}
+}
+
+// A resync that failed left the table as it was.
+func TestAFailedResyncDoesNotEndACheck(t *testing.T) {
+	c := newChecking(t, 95)
+	c.request, c.account.attempt = "r1", &offsetsRow{Request: "r1", Failed: "The table has no primary key."}
+	wantCounts(t, c.once(t, c.start(t)), 95, 95)
+}
+
+// Of a table no change of which has merged, Snowflake has no row, and no
+// table either.
+func TestATableThatNeverLandedHasNoRows(t *testing.T) {
+	s := newSource(t)
+	c := newCheckingOf(t, s)
+	c.account.unmade = true
+	s.abort(insert(1, "never"))
+	run := c.start(t)
+	run.landed = onePartition(notesTopic, end(t, s), -1)
+	run.landed.TopicID = s.topicID()
+	result, err := run.compare(t.Context(), c.account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, result, 0, 0)
 }
 
 // A resync for another destination of the source reads the table's rows

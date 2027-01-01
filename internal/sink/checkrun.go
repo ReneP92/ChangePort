@@ -30,9 +30,6 @@ const maxRanges = 100
 type noResult struct {
 	// Reason is why, in words for the customer.
 	Reason string
-	// Soon says the next attempt needs nobody to put anything right, as
-	// after a resync, so that the reason is not worth showing.
-	Soon bool
 }
 
 func (n noResult) Error() string { return n.Reason }
@@ -80,7 +77,7 @@ type rangeDifference struct {
 // comparison is a table's two counts compared.
 type comparison struct {
 	Postgres, Snowflake int64
-	// At is when Snowflake was counted.
+	// At is when they were compared.
 	At time.Time
 	// Ranges are the ranges that differ, if the key has ranges.
 	Ranges []rangeDifference
@@ -106,6 +103,8 @@ type warehouse interface {
 type postgres interface {
 	// count counts a table, or only some ranges of its keys.
 	count(ctx context.Context, d Destination, t DestinationTable, ranges []keyRange, progress func(rows, estimated int64)) (*postgresCount, error)
+	// describe returns a table's key and partitions.
+	describe(ctx context.Context, d Destination, t DestinationTable) (rowcount.TableShape, error)
 	// comparer compares a table's keys; it connects once it has to.
 	comparer(ctx context.Context, d Destination, shape rowcount.TableShape) (comparer rowcount.Comparer, closeIt func())
 }
@@ -123,9 +122,22 @@ type checker struct {
 	// 30 seconds by default.
 	pollTimeout time.Duration
 
-	// turn lets one table be counted in Postgres at a time, of all sources.
-	turn   sync.Mutex
-	counts map[string]*sharedCount
+	// turn has a token while a table is being counted in Postgres, of all
+	// sources one at a time.
+	turn     chan struct{}
+	turnOnce sync.Once
+	counts   map[string]*sharedCount
+}
+
+// takeTurn waits until no other table is being counted in Postgres.
+func (c *checker) takeTurn(ctx context.Context) (release func(), err error) {
+	c.turnOnce.Do(func() { c.turn = make(chan struct{}, 1) })
+	select {
+	case c.turn <- struct{}{}:
+		return func() { <-c.turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // sharedCount is a table's latest count in Postgres, and the destinations
@@ -142,8 +154,11 @@ const shareFor = time.Hour
 // countPostgres counts a table in Postgres once it is its turn, or returns
 // the count another destination of the source just had made.
 func (c *checker) countPostgres(ctx context.Context, d Destination, t DestinationTable, progress func(rows, estimated int64)) (*postgresCount, error) {
-	c.turn.Lock()
-	defer c.turn.Unlock()
+	release, err := c.takeTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	maps.DeleteFunc(c.counts, func(_ string, shared *sharedCount) bool { return time.Since(shared.count.count.EndedAt) > shareFor })
 	topic := d.topic(t)
 	if shared, ok := c.counts[topic]; ok && !shared.used[d.Name] {
@@ -176,6 +191,9 @@ type checkRun struct {
 	keepsCopy bool
 	// resyncs returns the table's resync request as it is now.
 	resyncs func() string
+	// landed is where the table last caught up to, as far as the engine
+	// says: the position of one that no change has merged into yet.
+	landed Position
 	// first is, of a second count, what the first one found, and request
 	// the resync the warehouse table had last then.
 	first   *comparison
@@ -218,16 +236,22 @@ func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error)
 	defer tally.close()
 	if r.first != nil && len(r.first.Ranges) > 0 {
 		if !ranged {
-			return comparison{}, noResult{Reason: "The type of the warehouse table's key changed.", Soon: true}
+			return comparison{}, noResult{Reason: "The type of the warehouse table's key changed."}
 		}
 		return r.confirmRanges(ctx, w, column, tally)
 	}
 
-	rows, at, err := w.countRows(ctx, name)
+	live, _, err := w.resyncRows(ctx, name)
 	if err != nil {
 		return comparison{}, err
 	}
-	result := comparison{Snowflake: rows, At: time.Now(), Saved: r.first != nil && r.first.Saved}
+	rows, at := int64(0), r.landed
+	if live != nil {
+		if rows, at, err = w.countRows(ctx, name); err != nil {
+			return comparison{}, err
+		}
+	}
+	result := comparison{Snowflake: rows, Saved: r.first != nil && r.first.Saved}
 	if err := r.undisturbed(ctx, w, at); err != nil {
 		return comparison{}, err
 	}
@@ -246,6 +270,10 @@ func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error)
 	if !r.keepsCopy {
 		if err := w.saveCounted(ctx, name); err != nil {
 			r.log().Warn("could not save a copy of a table whose row counts differ", "error", err.Error())
+			// An earlier difference's would pass for this one's.
+			if err := w.dropCounted(ctx, name); err != nil {
+				r.log().Warn("could not drop the saved copy of a table", "error", err.Error())
+			}
 		} else {
 			result.Saved = true
 		}
@@ -264,8 +292,9 @@ func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error)
 	if err := tally.readTo(ctx, at); err != nil {
 		return comparison{}, err
 	}
+	r.all = make([]rangeDifference, len(counted))
 	for i, postgres := range tally.rows() {
-		r.all = append(r.all, rangeDifference{r.count.ranges[i], postgres, counted[i]})
+		r.all[i] = rangeDifference{r.count.ranges[i], postgres, counted[i]}
 	}
 	result.Ranges = differing(r.all)
 	r.log().Info("a table's row counts differ; counting again", "postgres", result.Postgres, "snowflake", result.Snowflake, "ranges", len(result.Ranges))
@@ -279,7 +308,7 @@ func (r *checkRun) confirmRanges(ctx context.Context, w warehouse, column ranged
 	if err != nil {
 		return comparison{}, err
 	}
-	result := comparison{At: time.Now(), Saved: r.first.Saved}
+	result := comparison{Saved: r.first.Saved}
 	if err := r.undisturbed(ctx, w, at); err != nil {
 		return comparison{}, err
 	}
@@ -333,13 +362,16 @@ func (r *checkRun) again(ctx context.Context, first comparison, progress func(ro
 	for i, of := range first.Ranges {
 		ranges[i] = of.keyRange
 	}
-	r.checker.turn.Lock()
-	count, err := r.checker.postgres.count(ctx, r.destination, r.table, ranges, progress)
-	r.checker.turn.Unlock()
+	release, err := r.checker.takeTurn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(count.shape.Key, r.count.shape.Key) || count.topicID != r.count.topicID {
+	count, err := r.checker.postgres.count(ctx, r.destination, r.table, ranges, progress)
+	release()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(count.shape.Key, r.count.shape.Key) || count.topicID != r.count.topicID || count.shape.Partitions != r.count.shape.Partitions {
 		return nil, tableChanged
 	}
 	second := *r
@@ -366,14 +398,17 @@ func (r *checkRun) undisturbed(ctx context.Context, w warehouse, at Position) er
 		done = live.Request
 	}
 	asked := r.resyncs()
-	if attempt != nil || live != nil && live.startingInPlace() || asked != "" && asked != done || r.first != nil && done != r.request {
-		return noResult{Reason: "The table is being resynced.", Soon: true}
+	// One that failed left the table as it was.
+	failed := attempt != nil && attempt.Failed != ""
+	waits := asked != "" && asked != done && (!failed || asked != attempt.Request)
+	if attempt != nil && !failed || live.startingInPlace() || waits || r.first != nil && done != r.request {
+		return noResult{Reason: "The table is being resynced."}
 	}
 	r.request = done
 	return nil
 }
 
-var tableChanged = noResult{Reason: "The table changed while it was counted.", Soon: true}
+var tableChanged = noResult{Reason: "The table changed while it was counted."}
 
 // differing returns the ranges whose counts differ.
 func differing(ranges []rangeDifference) []rangeDifference {
