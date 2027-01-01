@@ -32,10 +32,7 @@ type TableShape struct {
 	// EstimatedRows is Postgres's estimate, 0 before the table was first
 	// analyzed.
 	EstimatedRows int64
-	// Partitions changes with the table's partitions: a digest of them and
-	// of the storage of each, which a truncate replaces. It is empty for an
-	// ordinary table.
-	Partitions string
+	Partitions    Partitions
 }
 
 // NotCountable is why a table cannot be counted, in words for the customer.
@@ -91,8 +88,8 @@ type Source struct {
 	sizes sizes
 }
 
-// shapeQuery reads a table's primary key, its estimated rows, and the
-// digest of its partitions.
+// shapeQuery reads a table's primary key, its estimated rows, and its
+// partitions.
 const shapeQuery = `
 SELECT coalesce((SELECT array_agg(a.attname::text ORDER BY k.ord) FROM key k JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum), '{}'),
        coalesce((SELECT array_agg(base.typname::text ORDER BY k.ord)
@@ -105,22 +102,26 @@ SELECT coalesce((SELECT array_agg(a.attname::text ORDER BY k.ord) FROM key k JOI
        CASE WHEN c.relkind = 'p'
             THEN coalesce((SELECT sum(greatest(l.reltuples, 0)) FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid WHERE t.isleaf), 0)
             ELSE greatest(c.reltuples, 0) END::bigint,
-       CASE WHEN c.relkind = 'p'
-            THEN (SELECT encode(sha256(convert_to(coalesce(string_agg(t.relid::oid::text || ':' || coalesce(pg_relation_filenode(t.relid)::text, ''), ',' ORDER BY t.relid::oid), ''), 'UTF8')), 'hex')
-                  FROM pg_partition_tree(c.oid) t WHERE t.isleaf)
-            ELSE '' END
-FROM pg_class c
+       c.relkind = 'p', p.ids, p.storages, p.unused
+FROM pg_class c CROSS JOIN LATERAL (
+  SELECT coalesce(array_agg(t.relid::oid::bigint ORDER BY t.relid::oid), '{}') AS ids,
+         coalesce(array_agg(coalesce(pg_relation_filenode(t.relid)::text, '') ORDER BY t.relid::oid), '{}') AS storages,
+         coalesce(array_agg(pg_relation_filenode(t.relid) IS NOT NULL AND coalesce(pg_relation_size(t.relid) = 0, false) ORDER BY t.relid::oid), '{}') AS unused
+  FROM pg_partition_tree(c.oid) t WHERE c.relkind = 'p' AND t.isleaf AND t.relid <> c.oid) p
 WHERE c.oid = to_regclass($1::text) AND c.relkind IN ('r', 'p')`
 
 // Describe returns a table's shape, or NotCountable if it has none to count
 // by.
 func (s Source) Describe(ctx context.Context, table cdc.Table) (TableShape, error) {
 	var shape TableShape
-	var names, types, collations []string
+	var names, types, collations, storages []string
+	var partitioned bool
+	var ids []int64
+	var unused []bool
 	with := `WITH key AS (
   SELECT k.attnum, k.ord FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
   WHERE i.indrelid = to_regclass($1::text) AND i.indisprimary AND k.ord <= i.indnkeyatts)`
-	err := s.Conn.QueryRow(ctx, with+shapeQuery, tableName(table)).Scan(&names, &types, &collations, &shape.EstimatedRows, &shape.Partitions)
+	err := s.Conn.QueryRow(ctx, with+shapeQuery, tableName(table)).Scan(&names, &types, &collations, &shape.EstimatedRows, &partitioned, &ids, &storages, &unused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TableShape{}, NotCountable{Reason: "The table does not exist in Postgres."}
 	}
@@ -129,6 +130,12 @@ func (s Source) Describe(ctx context.Context, table cdc.Table) (TableShape, erro
 	}
 	if len(names) == 0 {
 		return TableShape{}, NotCountable{Reason: "The table has no primary key to count it by."}
+	}
+	if partitioned {
+		shape.Partitions = make(Partitions, len(ids))
+		for i, id := range ids {
+			shape.Partitions[i] = Partition{ID: id, Storage: storages[i], Unused: unused[i]}
+		}
 	}
 	for i, name := range names {
 		shape.Key = append(shape.Key, KeyColumn{Name: name, Type: types[i], Collation: collations[i]})
@@ -204,7 +211,7 @@ func (s Source) Count(ctx context.Context, table cdc.Table, shape TableShape, pr
 	if err != nil {
 		return Count{}, err
 	}
-	if after.Partitions != shape.Partitions || !slices.Equal(after.Key, shape.Key) {
+	if after.Partitions.Note() != shape.Partitions.Note() || !slices.Equal(after.Key, shape.Key) {
 		return Count{}, ErrTableChanged
 	}
 	return count, nil
@@ -291,12 +298,13 @@ func (c KeyColumn) read(text string) string {
 }
 
 // Comparer returns the comparer of a table's keys, which has Postgres
-// compare them: nothing else sorts text as its collations do.
-func (s Source) Comparer(shape TableShape) Comparer { return comparer{conn: s.Conn, key: shape.Key} }
+// compare them: nothing else sorts text as its collations do. It rests after
+// each comparison as a count does after each piece.
+func (s Source) Comparer(shape TableShape) Comparer { return comparer{Source: s, key: shape.Key} }
 
 type comparer struct {
-	conn *pgx.Conn
-	key  []KeyColumn
+	Source
+	key []KeyColumn
 }
 
 func (c comparer) AtOrBelow(ctx context.Context, comparisons []Comparison) ([]bool, error) {
@@ -331,10 +339,15 @@ func (c comparer) AtOrBelow(ctx context.Context, comparisons []Comparison) ([]bo
 	if bounds, err = side("b", func(c Comparison) Key { return c.Bound }); err != nil {
 		return nil, err
 	}
-	rows, err := c.conn.Query(ctx, "SELECT ("+strings.Join(keys, ", ")+") <= ("+strings.Join(bounds, ", ")+") FROM unnest("+strings.Join(arrays, ", ")+
+	began := time.Now()
+	rows, err := c.Conn.Query(ctx, "SELECT ("+strings.Join(keys, ", ")+") <= ("+strings.Join(bounds, ", ")+") FROM unnest("+strings.Join(arrays, ", ")+
 		") WITH ORDINALITY AS u("+strings.Join(names, ", ")+", n) ORDER BY u.n", args...)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[bool])
+	answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return nil, err
+	}
+	return answers, c.Sleep(ctx, restTimes*time.Since(began))
 }

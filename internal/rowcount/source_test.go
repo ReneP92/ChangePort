@@ -264,7 +264,7 @@ ALTER TABLE heavy ENABLE ROW LEVEL SECURITY;`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if shape.EstimatedRows != 450000 || shape.Partitions != "" || len(shape.Key) != 1 {
+		if shape.EstimatedRows != 450000 || shape.Partitions != nil || len(shape.Key) != 1 {
 			t.Errorf("the table is %+v", shape)
 		}
 		var progress []int64
@@ -437,37 +437,39 @@ CREATE TABLE parted_1 PARTITION OF parted FOR VALUES FROM (1) TO (2); CREATE TAB
 CREATE TABLE apart (id int, day int, PRIMARY KEY (id, day)); CREATE TABLE keyless (id int);
 INSERT INTO parted SELECT g, 1 + g % 3 FROM generate_series(1, 300) g; ANALYZE parted`)
 			source := Source{Conn: s.role(t), Sleep: noRest}
-			digest := func() string {
+			describe := func() Partitions {
 				t.Helper()
 				shape, err := source.Describe(t.Context(), ordinary("parted"))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(shape.Partitions) != 64 || shape.EstimatedRows != 300 {
-					t.Errorf("the table is %+v", shape)
-				}
 				return shape.Partitions
 			}
-			last := digest()
-			s.run(t, `INSERT INTO parted VALUES (1000, 1); DELETE FROM parted WHERE id = 1000`)
-			if got := digest(); got != last {
-				t.Error("an insert changes the partitions")
+			if shape, err := source.Describe(t.Context(), ordinary("parted")); err != nil || len(shape.Partitions) != 3 || shape.EstimatedRows != 300 {
+				t.Errorf("the table is %+v, %v", shape, err)
 			}
-			for _, change := range []string{
-				"ALTER TABLE parted ATTACH PARTITION apart FOR VALUES FROM (4) TO (5)", "DROP TABLE parted_1", "ALTER TABLE parted DETACH PARTITION parted_2", "TRUNCATE parted_3",
+			for _, c := range []struct {
+				sql  string
+				want PartitionChange
+			}{
+				{"INSERT INTO parted VALUES (1000, 1); DELETE FROM parted WHERE id = 1000", PartitionsSame},
+				{"CREATE TABLE parted_5 PARTITION OF parted FOR VALUES FROM (5) TO (6)", PartitionsSame},
+				{"INSERT INTO parted VALUES (1000, 5)", PartitionsSame},
+				{"CREATE TABLE parted_6 (id int, day int, PRIMARY KEY (id, day)); INSERT INTO parted_6 VALUES (1, 6); ALTER TABLE parted ATTACH PARTITION parted_6 FOR VALUES FROM (6) TO (7)", PartitionsAdded},
+				{"ALTER TABLE parted ATTACH PARTITION apart FOR VALUES FROM (4) TO (5)", PartitionsChanged},
+				{"DROP TABLE parted_1", PartitionsChanged},
+				{"ALTER TABLE parted DETACH PARTITION parted_2", PartitionsChanged},
+				{"TRUNCATE parted_3", PartitionsChanged},
 			} {
-				s.run(t, change)
-				if change == "DROP TABLE parted_1" || strings.Contains(change, "DETACH") || strings.HasPrefix(change, "TRUNCATE") {
-					s.run(t, "ANALYZE parted")
+				before := describe().Note()
+				s.run(t, c.sql)
+				if got := describe().Since(before); got != c.want {
+					t.Errorf("%s: %d, want %d", c.sql, got, c.want)
 				}
-				shape, err := source.Describe(t.Context(), ordinary("parted"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if shape.Partitions == last {
-					t.Errorf("%s does not change the partitions", change)
-				}
-				last = shape.Partitions
+			}
+			s.run(t, `CREATE TABLE childless (id int PRIMARY KEY) PARTITION BY RANGE (id)`)
+			if shape, err := source.Describe(t.Context(), ordinary("childless")); err != nil || shape.Partitions == nil || len(shape.Partitions) != 0 {
+				t.Errorf("a table without partitions yet is %+v, %v", shape, err)
 			}
 
 			shape, err := source.Describe(t.Context(), ordinary("parted"))

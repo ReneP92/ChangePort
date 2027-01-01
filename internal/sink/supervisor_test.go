@@ -213,7 +213,7 @@ func TestTheSupervisorSaysHowToCheckRows(t *testing.T) {
 
 	// Without the source's password its changes land all the same.
 	d := e.latest(t)
-	if d.Postgres != nil || len(d.Requests) != 0 || len(d.CheckRequests) != 1 || d.CheckRequests[tableNamed("orders")] != "r1" {
+	if d.Postgres == nil || d.Postgres.Problem != reasonNoPassword || len(d.Requests) != 0 || len(d.CheckRequests) != 1 || d.CheckRequests[tableNamed("orders")] != "r1" {
 		t.Errorf("without a password, %+v", d)
 	}
 	if orders := d.Tables[0]; !orders.Copied || orders.RowCheck == nil || orders.RowCheck.Result != v1alpha1.RowCheckMatch || orders.Resync == nil {
@@ -225,7 +225,7 @@ func TestTheSupervisorSaysHowToCheckRows(t *testing.T) {
 	}
 	syncOnce(t, s)
 	postgres := e.latest(t).Postgres
-	if postgres == nil {
+	if postgres == nil || postgres.Problem != "" {
 		t.Fatal("no way to the source's database")
 	}
 	want := cdc.Connection{Host: "db.example.com", Port: 5433, Database: "shop", User: "changeport_app_src001", Password: "secret", TLSMode: cdc.VerifyFull, CA: "pem"}

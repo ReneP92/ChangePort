@@ -9,6 +9,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/rowcount"
 )
 
 // When a destination's tables are checked (docs/snowflake.md, Row counts).
@@ -20,10 +21,16 @@ const (
 	// much as counting it.
 	checkAgain = time.Hour
 	// anyTime is the slowest pace at which a check starts whenever it is
-	// due. At a slower one it starts so that Postgres is counted by the next
-	// catch-up, in leadAtLeast and half as much again as it last took.
+	// due. At a slower one the checks start so that Postgres is counted by
+	// the next catch-up, in leadAtLeast and half as much again as the tables
+	// due then last took, one after the other.
 	anyTime     = 15 * time.Minute
 	leadAtLeast = 2 * time.Minute
+	// A table not counted since the sink started is taken to have as many
+	// rows counted a second as a slow database manages, and connectFor to
+	// begin and end a count.
+	countsPerSecond = 50_000
+	connectFor      = 5 * time.Second
 	// early is how much earlier than a day after its last check a table may
 	// be checked at such a pace, whose catch-ups come no later than that.
 	early = time.Hour
@@ -52,6 +59,9 @@ type checkPlan struct {
 	// when its tables catch up next.
 	interval time.Duration
 	catchUp  time.Time
+	// leadAtMost is how long before a catch-up checks start at the earliest,
+	// if it is set, as the topics must still hold the changes since.
+	leadAtMost time.Duration
 	// awakeAt is when the destination's warehouse last ran.
 	awakeAt time.Time
 }
@@ -68,7 +78,7 @@ type plannedCheck struct {
 	// check is the table's status.
 	check v1alpha1.TableRowCheck
 	// failures are how many checks in a row gave no result, as far as this
-	// sink knows, and took is how long Postgres was last counted for.
+	// sink knows, and took is how long counting Postgres last took in all.
 	failures int
 	took     time.Duration
 
@@ -91,11 +101,12 @@ func (p *checkPlan) find(table cdc.Table) *plannedCheck {
 // counted in Postgres, while others may wait for Snowflake.
 func (p *checkPlan) next(now time.Time) (cdc.Table, bool) {
 	var next *plannedCheck
+	starts := p.catchUp.Add(-p.lead())
 	for _, t := range p.tables {
 		if t.stage == countingRows {
 			return cdc.Table{}, false
 		}
-		if p.due(t, now) && (next == nil || t.before(next)) {
+		if p.due(t, now, starts) && (next == nil || t.before(next)) {
 			next = t
 		}
 	}
@@ -127,7 +138,9 @@ func (t *plannedCheck) before(other *plannedCheck) bool {
 	return checkedAt(t).Before(checkedAt(other))
 }
 
-func (p *checkPlan) due(t *plannedCheck, now time.Time) bool {
+// due reports whether a table is to be checked now, if those due by the next
+// catch-up are to start at a time.
+func (p *checkPlan) due(t *plannedCheck, now, starts time.Time) bool {
 	if !t.checkable || t.stage != idleCheck {
 		return false
 	}
@@ -146,8 +159,34 @@ func (p *checkPlan) due(t *plannedCheck, now time.Time) bool {
 	if p.interval <= anyTime {
 		return !now.Before(t.check.CheckedAt.Add(checkEvery))
 	}
-	lead := leadAtLeast + t.took*3/2
-	return !p.catchUp.Before(t.check.CheckedAt.Add(checkEvery-early)) && !now.Before(p.catchUp.Add(-lead))
+	return p.dueByCatchUp(t) && !now.Before(starts)
+}
+
+func (p *checkPlan) dueByCatchUp(t *plannedCheck) bool {
+	return t.first() || !p.catchUp.Before(t.check.CheckedAt.Add(checkEvery-early))
+}
+
+// lead is how long before the next catch-up the checks due by then start.
+func (p *checkPlan) lead() time.Duration {
+	var all time.Duration
+	for _, t := range p.tables {
+		if t.stage == countingRows || t.stage == idleCheck && t.checkable && p.dueByCatchUp(t) {
+			all += t.takes()
+		}
+	}
+	lead := leadAtLeast + all*3/2
+	if p.leadAtMost > 0 {
+		lead = min(lead, p.leadAtMost)
+	}
+	return lead
+}
+
+// takes is how long counting the table in Postgres is expected to take.
+func (t *plannedCheck) takes() time.Duration {
+	if t.took > 0 {
+		return t.took
+	}
+	return connectFor + time.Duration(t.check.Postgres/countsPerSecond)*time.Second
 }
 
 // compares returns the tables to count in Snowflake now: those whose check
@@ -168,30 +207,44 @@ func (p *checkPlan) compares(now time.Time) []cdc.Table {
 	return tables
 }
 
-// judge returns a table's status after a check that compared its counts,
-// whose partitions then had a digest. A confirmed difference stays one until
-// a check matches or a resync, and after a change of the partitions, of
-// which Postgres publishes nothing, a new one is known.
-func judge(before v1alpha1.TableRowCheck, c comparison, partitions string, resyncedAt time.Time) v1alpha1.TableRowCheck {
+// judge returns a table's status after a check that compared its counts. A
+// confirmed difference stays one until a check matches or a resync. Of a
+// change of the partitions Postgres publishes nothing, so a new difference
+// that one explains is known.
+func judge(before v1alpha1.TableRowCheck, c comparison, partitions rowcount.Partitions, resyncedAt time.Time) v1alpha1.TableRowCheck {
 	at := &metav1.Time{Time: c.At.UTC()}
 	resynced := before.CheckedAt != nil && resyncedAt.After(before.CheckedAt.Time)
 	last, known := before.Result, before.Known
 	after := before
-	after.Postgres, after.Snowflake, after.CheckedAt, after.Partitions = c.Postgres, c.Snowflake, at, partitions
+	after.Postgres, after.Snowflake, after.CheckedAt, after.Partitions = c.Postgres, c.Snowflake, at, partitions.Note()
 	after.Running, after.Percent, after.NotChecked, after.Ranges = "", 0, "", nil
 	if resynced {
 		last, known = "", 0
 	}
-	// Before the first check, a table without a digest was not seen while it
-	// was copied.
-	changed := before.Partitions != partitions && (before.Result != "" || before.Partitions != "")
-	switch difference := c.difference(); {
+	difference := c.difference()
+	explained := false
+	// Before the first check, a table whose partitions were not noted was
+	// not seen while it was copied.
+	if before.Result != "" || before.Partitions != "" {
+		switch partitions.Since(before.Partitions) {
+		case rowcount.PartitionsAdded:
+			explained = difference < known
+		case rowcount.PartitionsChanged:
+			explained = true
+		}
+	}
+	// A change of a row Snowflake lacks lands it, and a delete of one leaves
+	// Postgres without it, too.
+	fewerLacking := known < difference && difference < 0
+	switch {
 	case difference == 0:
 		after.Result, after.MatchedAt, known = v1alpha1.RowCheckMatch, at, 0
 	case difference == known:
 		after.Result = v1alpha1.RowCheckKnown
-	case last != v1alpha1.RowCheckDiffers && changed:
+	case last != v1alpha1.RowCheckDiffers && explained:
 		after.Result, after.KnownSince, known = v1alpha1.RowCheckKnown, at, difference
+	case last != v1alpha1.RowCheckDiffers && fewerLacking:
+		after.Result, known = v1alpha1.RowCheckKnown, difference
 	default:
 		after.Result, after.Ranges = v1alpha1.RowCheckDiffers, largest(c.Ranges)
 		if last != v1alpha1.RowCheckDiffers {

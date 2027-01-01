@@ -18,6 +18,8 @@ import (
 // SourceDatabase is how the sink reaches a Postgres source's database, as
 // the source's role.
 type SourceDatabase struct {
+	// Problem is why it cannot, if it cannot, in words for the customer.
+	Problem    string
 	Connection cdc.Connection
 	Names      cdc.Names
 	// Retention is how long the source's topics keep messages.
@@ -45,11 +47,29 @@ type databases struct {
 	// passing and sleep are maxPassing and a plain sleep by default.
 	passing time.Duration
 	sleep   func(context.Context, time.Duration) error
+
+	// comparing has a token while one check has Postgres compare keys,
+	// whose connection is the only one besides a count's.
+	comparing chan struct{}
+}
+
+func newDatabases(checker cdc.Checker, kafka []kgo.Opt) *databases {
+	return &databases{checker: checker, kafka: kafka, comparing: make(chan struct{}, 1)}
+}
+
+func (p *databases) resting() func(context.Context, time.Duration) error {
+	if p.sleep != nil {
+		return p.sleep
+	}
+	return sleep
 }
 
 func (p *databases) connect(ctx context.Context, d Destination) (*pgx.Conn, error) {
 	if d.Postgres == nil {
 		return nil, errors.New("the destination has no Postgres source")
+	}
+	if d.Postgres.Problem != "" {
+		return nil, noResult{Reason: d.Postgres.Problem}
 	}
 	conn, err := p.checker.Connect(ctx, d.Postgres.Connection)
 	if err != nil && ctx.Err() == nil {
@@ -130,10 +150,7 @@ func (p *databases) describe(ctx context.Context, d Destination, t DestinationTa
 }
 
 func (p *databases) countPieces(ctx context.Context, conn *pgx.Conn, table cdc.Table, counted *postgresCount, ranges []keyRange, progress func(rows, estimated int64)) error {
-	source := rowcount.Source{Conn: conn, Sleep: p.sleep}
-	if source.Sleep == nil {
-		source.Sleep = sleep
-	}
+	source := rowcount.Source{Conn: conn, Sleep: p.resting()}
 	shape, err := source.Describe(ctx, table)
 	if err != nil {
 		return noCount(err)
@@ -275,12 +292,25 @@ func offsetsSince(ctx context.Context, client *kgo.Client, topic string, since t
 }
 
 // comparer returns a comparer of a table's keys in the source's database,
-// which connects for the first comparison, if there is one.
+// which connects for the first comparison, if there is one, once no other
+// check is comparing.
 func (p *databases) comparer(ctx context.Context, d Destination, shape rowcount.TableShape) (rowcount.Comparer, func()) {
-	lazy := &lazyComparer{connect: func() (*pgx.Conn, error) { return p.connect(ctx, d) }, shape: shape}
+	lazy := &lazyComparer{shape: shape, sleep: p.resting(), connect: func() (*pgx.Conn, error) {
+		select {
+		case p.comparing <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		conn, err := p.connect(ctx, d)
+		if err != nil {
+			<-p.comparing
+		}
+		return conn, err
+	}}
 	return lazy, func() {
 		if lazy.conn != nil {
 			_ = lazy.conn.Close(context.WithoutCancel(ctx))
+			<-p.comparing
 		}
 	}
 }
@@ -288,6 +318,7 @@ func (p *databases) comparer(ctx context.Context, d Destination, shape rowcount.
 type lazyComparer struct {
 	connect func() (*pgx.Conn, error)
 	shape   rowcount.TableShape
+	sleep   func(context.Context, time.Duration) error
 	conn    *pgx.Conn
 }
 
@@ -299,5 +330,5 @@ func (l *lazyComparer) AtOrBelow(ctx context.Context, comparisons []rowcount.Com
 		}
 		l.conn = conn
 	}
-	return rowcount.Source{Conn: l.conn}.Comparer(l.shape).AtOrBelow(ctx, comparisons)
+	return rowcount.Source{Conn: l.conn, Sleep: l.sleep}.Comparer(l.shape).AtOrBelow(ctx, comparisons)
 }

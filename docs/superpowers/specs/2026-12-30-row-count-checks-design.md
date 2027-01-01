@@ -121,13 +121,20 @@ and lacks those of one attached with rows in it.
   partition dropped before the first check does not raise an alert.
 - A difference that was confirmed before stays one: only a resync or a match
   ends it, never a partition change after it.
-- If they changed since the last check and the counts now differ, the
-  difference is **known**: it is shown with its reason, and does not alert.
-- From then on a check matches if the difference is still the same, and
-  alerts if it is not. A resync clears it, as Snowflake then has the source's
-  rows only.
+- If they changed since the last check so that it explains why the counts now
+  differ, the difference is **known**: it is shown with its reason, and does
+  not alert.
+- New partitions explain a difference only if they came with rows, and then
+  only rows that Snowflake lacks. Otherwise a table that gets an empty
+  partition every day, as most partitioned by time do, would never alert.
+- From then on a check alerts if the difference is not the same, with one
+  exception: of the rows Snowflake lacks, fewer may be lacking, as a change of
+  one lands it and a delete takes it from Postgres, too. Fewer rows too many
+  do alert: lost rows look just like that.
+- A resync clears it, as Snowflake then has the source's rows only.
 - A loss that happens between the same two checks as a partition change is
-  hidden in the known difference. The docs say so.
+  hidden in the known difference, so a table of which a partition is dropped
+  every day has no protection. The docs say so.
 
 ### Load on the customer's database
 
@@ -149,7 +156,10 @@ and lacks those of one attached with rows in it.
   first, so that one of very many is checked later, not never.
 - **At the destination's pace:** a run starts so that it is done counting
   Postgres just before the table's next catch-up, and counts Snowflake right
-  after it. Only "Check now" makes a table catch up earlier.
+  after it. All the tables due by a catch-up are to be counted before it, so
+  the first starts as long before it as they took last time together, and
+  half as much again. Only "Check now", and counts that differed once, make a
+  table catch up earlier.
 - **Tables without changes** have no catch-up to follow. They are counted in
   Snowflake with the destination's next catch-up of another table, or, if
   there is none all day, all together: one wake of the warehouse a day at
@@ -168,7 +178,8 @@ and lacks those of one attached with rows in it.
 
 ### When the counts differ
 
-1. The sink at once saves a copy of the warehouse table with Snowflake's
+1. The sink writes the copy's name into the status, so that one is never
+   forgotten, and at once saves a copy of the warehouse table with Snowflake's
    `CLONE`, `_CHANGEPORT_COUNTED_<KEY>`, before anything is said, as an admin
    may ask for a resync at any time. The table's merges and a resync's replace
    wait meanwhile, as a clone of a table without Time Travel can fail while it
@@ -177,7 +188,8 @@ and lacks those of one attached with rows in it.
 2. For number, UUID and date keys, it counts Snowflake again in up to 100
    ranges of keys, to see which ranges differ.
 3. It counts a second time: only the ranges that differ where it knows them,
-   otherwise the whole table.
+   otherwise the whole table. The table catches up for it at once, so that at
+   a day's pace a loss is told the same day.
 4. **Equal the second time:** the copy is dropped and the table shows a
    match. We keep a log line of both counts, as a first count that is wrong
    is a fault of ours.
@@ -329,8 +341,14 @@ On kind with Postgres 17 and the Snowflake test account, on 31 December 2026
   first.
 - **Finds a loss:** a row deleted and one added were each confirmed within a
   minute of asking, with the right range and a saved copy. Both alerts fired
-  40 to 76 seconds after that, since the same second.
+  35 to 76 seconds after that, since the same second.
 - **Partitions and policies** behaved as asked above.
+- **Load:** 20 million rows, attached as a partition and so counted twice to
+  confirm the difference, took 39 seconds in 475 pieces: half of them within
+  18 ms, the slowest 51 ms, and Postgres busy for 7.9 seconds, a fifth of the
+  time. The role's oldest transaction was seen 19 ms old. The sink held 93 MiB
+  at most while the other tables' changes landed. Correcting a count by as
+  many changes in the topic was not measured.
 
 ## Approaches
 

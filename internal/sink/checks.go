@@ -12,6 +12,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/rowcount"
 	"github.com/ReneP92/changeport/internal/snowflake"
 )
 
@@ -30,14 +31,15 @@ const (
 )
 
 const (
-	reasonCutShort  = "The check was cut short, as by an update of Changeport or a pause."
-	reasonForNow    = "Changeport could not finish the check for now."
-	reasonResynced  = "The table is being resynced."
-	reasonCopied    = "The table is still being copied."
-	reasonStopped   = "The table stopped."
-	reasonRefused   = "The table misses changes until it is resynced."
-	reasonPaused    = "The source is paused."
-	reasonNotLanded = "Snowflake did not get the table's latest changes in time."
+	reasonCutShort   = "The check was cut short, as by an update of Changeport or a pause."
+	reasonForNow     = "Changeport could not finish the check for now."
+	reasonResynced   = "The table is being resynced."
+	reasonCopied     = "The table is still being copied."
+	reasonStopped    = "The table stopped."
+	reasonRefused    = "The table misses changes until it is resynced."
+	reasonPaused     = "The source is paused."
+	reasonNoPassword = "Changeport could not read the source's password."
+	reasonNotLanded  = "Snowflake did not get the table's latest changes in time."
 )
 
 // rowChecks runs the checks of one destination's tables beside its engine,
@@ -60,6 +62,10 @@ type rowChecks struct {
 	look, hurry chan struct{}
 	comparing   chan struct{}
 	running     sync.WaitGroup
+
+	// writing has one write at a time, so that none writes a status older
+	// than the one before.
+	writing sync.Mutex
 
 	mu     sync.Mutex
 	plan   checkPlan
@@ -128,7 +134,7 @@ func (c *rowChecks) run(ctx context.Context) {
 	c.running.Wait()
 	last, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
-	c.write(last)
+	_ = c.write(last)
 }
 
 // step follows the destination as it is now, and starts what is due.
@@ -157,7 +163,7 @@ func (c *rowChecks) step(ctx context.Context) {
 		}
 	}
 	c.mu.Unlock()
-	c.write(ctx)
+	_ = c.write(ctx)
 }
 
 // signal wakes what waits for a channel of one place.
@@ -174,6 +180,10 @@ func (c *rowChecks) follow(d Destination, interval time.Duration) {
 	c.plan.interval = interval
 	if d.Streaming {
 		c.plan.interval = 0
+	}
+	c.plan.leadAtMost = 0
+	if d.Postgres != nil {
+		c.plan.leadAtMost = d.Postgres.Retention / 2
 	}
 	c.plan.tables = slices.DeleteFunc(c.plan.tables, func(p *plannedCheck) bool {
 		gone := d.find(p.table) == nil
@@ -298,13 +308,13 @@ func (c *rowChecks) dropSaved(ctx context.Context, d Destination, t DestinationT
 
 func (c *rowChecks) notePartitions(ctx context.Context, d Destination, t DestinationTable, p *plannedCheck) {
 	release, err := c.checker.takeTurn(ctx)
-	partitions := ""
+	var partitions rowcount.Partitions
 	if err == nil {
 		shape, describeErr := c.checker.postgres.describe(ctx, d, t)
 		release()
 		partitions, err = shape.Partitions, describeErr
 	}
-	c.tidied(ctx, p, err, func(state *checkState) { state.noted, p.check.Partitions = true, partitions })
+	c.tidied(ctx, p, err, func(state *checkState) { state.noted, p.check.Partitions = true, partitions.Note() })
 }
 
 func (c *rowChecks) tidied(ctx context.Context, p *plannedCheck, err error, done func(*checkState)) {
@@ -350,9 +360,9 @@ func (c *rowChecks) check(ctx context.Context, d Destination, t DestinationTable
 	}
 	counted := count.count
 	c.update(p, func() {
-		p.took = counted.EndedAt.Sub(counted.StartedAt)
+		p.took = count.took
 		if before.Result == "" && before.Partitions == "" {
-			p.check.Partitions = counted.Partitions
+			p.check.Partitions = counted.Partitions.Note()
 		}
 	})
 	run := &checkRun{
@@ -367,6 +377,15 @@ func (c *rowChecks) check(ctx context.Context, d Destination, t DestinationTable
 	run.keepsCopy = before.Result == v1alpha1.RowCheckDiffers && found != nil && (before.SavedTable != "" || !c.now().Before(found.Add(keepSaved)))
 	if before.CheckedAt != nil && resyncedAt.After(before.CheckedAt.Time) {
 		run.known, run.keepsCopy = 0, false
+	}
+	run.naming = func(ctx context.Context) error {
+		c.update(p, func() {
+			p.check.SavedTable = snowflake.CountedTable(t.Warehouse)
+			if p.check.Result != v1alpha1.RowCheckDiffers {
+				p.check.FoundAt = nil
+			}
+		})
+		return c.write(ctx)
 	}
 	result, err := c.compare(ctx, p, run)
 	if err != nil {
@@ -385,16 +404,18 @@ func (c *rowChecks) check(ctx context.Context, d Destination, t DestinationTable
 		c.update(p, func() {
 			p.stage = countingRows
 			p.check.Running, p.check.Percent = v1alpha1.RowCheckConfirming, 0
-			if p.check.Result != v1alpha1.RowCheckDiffers {
-				p.check.FoundAt = nil
-			}
 			saved(result)
 		})
 		second, err := run.again(ctx, result, c.progress(p))
 		if err != nil {
 			return err
 		}
-		c.update(p, func() { p.prompt = true })
+		c.update(p, func() {
+			p.prompt = true
+			if state, ok := c.states[p]; ok {
+				state.hurries, state.hurriedAt = true, time.Time{}
+			}
+		})
 		if result, err = c.compare(ctx, p, second); err != nil {
 			return err
 		}
@@ -579,7 +600,9 @@ func (c *rowChecks) hurries(table cdc.Table) bool {
 
 // write writes the statuses that changed; what cannot be written is tried
 // again at the next look.
-func (c *rowChecks) write(ctx context.Context) {
+func (c *rowChecks) write(ctx context.Context) error {
+	c.writing.Lock()
+	defer c.writing.Unlock()
 	c.mu.Lock()
 	var progress []Progress
 	var written []*checkState
@@ -592,10 +615,11 @@ func (c *rowChecks) write(ctx context.Context) {
 	}
 	c.mu.Unlock()
 	if len(progress) == 0 || c.reporter == nil {
-		return
+		return nil
 	}
 	d, _ := c.latest()
-	if err := c.reporter.Report(ctx, d.Name, progress...); err != nil {
+	err := c.reporter.Report(ctx, d.Name, progress...)
+	if err != nil {
 		c.logger.Info("could not write the row checks' results", "destination", d.Name, "error", err.Error())
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -603,4 +627,5 @@ func (c *rowChecks) write(ctx context.Context) {
 			state.unwritten = true
 		}
 	}
+	return err
 }

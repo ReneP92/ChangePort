@@ -17,7 +17,7 @@
 # of it streaming and half in batches, while the sink, Kafka Connect and the
 # broker are killed in turn every few minutes, and fails at one count that
 # differs. With LOAD=<million rows>, it counts a table of as many while
-# changes land, and prints how long its pieces took and what the sink held.
+# other tables' changes land, and prints how long its pieces took and what the sink held.
 # Without the test account in the environment or .env, it skips.
 # Usage: [SOAK=minutes] [LOAD=millions] hack/snowflake-row-count-test.sh [customer-id] (default demo)
 # shellcheck source=lib.sh
@@ -118,7 +118,7 @@ cleanup() {
   delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "$tables" | pg >/dev/null 2>&1 || true
-  pg -c "DROP PROCEDURE IF EXISTS $writer_procedure; DROP TABLE IF EXISTS $(tr ' ' ',' <<<"${all[*]}"), ${partitioned[1]}_1" >/dev/null 2>&1 || true
+  pg -c "DROP PROCEDURE IF EXISTS $writer_procedure; DROP TABLE IF EXISTS $(tr ' ' ',' <<<"${all[*]}"), ${partitioned[1]}_1, ${big}_2" >/dev/null 2>&1 || true
   for table in "${all[@]}"; do
     for _ in $(seq 20); do
       [[ -n ${bootstrap:-} ]] || break
@@ -175,6 +175,7 @@ expect_counts() {
 # Fails if a count differed, even one that did not when counted again, by the
 # sink's log since it was followed.
 expect_no_difference() {
+  grep -q "the destination's engine starts.*$destination" "$work/sink.log" || die "the sink's log was not kept"
   ! grep "row counts differ" "$work/sink.log" || die "a table's row counts differed"
 }
 # The answer to a query of the metrics store, its first value, or nothing.
@@ -234,10 +235,16 @@ for table in "${partitioned[@]}"; do
     INSERT INTO $table SELECT n, 'first' FROM generate_series(0, 199) n" >/dev/null
 done
 if ((LOAD > 0)); then
-  log "Filling a table of $LOAD million rows"
-  pg -c "CREATE TABLE $big (id bigint PRIMARY KEY, amount integer NOT NULL, note text);
-    INSERT INTO $big SELECT n, n % 1000, 'row ' || n FROM generate_series(1, $LOAD * 1000000::bigint) n" >/dev/null
-  pg -c "VACUUM ANALYZE $big" >/dev/null
+  pg -c "CREATE TABLE $big (id bigint PRIMARY KEY, amount integer NOT NULL, note text) PARTITION BY RANGE (id);
+    CREATE TABLE ${big}_1 PARTITION OF $big FOR VALUES FROM (-100) TO (1);
+    INSERT INTO $big SELECT -n, n, 'first' FROM generate_series(0, 99) n" >/dev/null
+  # Attached as a partition later, the rows need not pass through Kafka,
+  # which takes half an hour and more disk than a kind cluster has. Written
+  # before the source has a slot, they do not outgrow the WAL it may keep.
+  log "Filling a partition of $LOAD million rows"
+  pg -c "CREATE TABLE ${big}_2 (id bigint PRIMARY KEY, amount integer NOT NULL, note text)" \
+    -c "INSERT INTO ${big}_2 SELECT n, n % 1000, 'row ' || n FROM generate_series(1, $LOAD * 1000000::bigint) n" \
+    -c "VACUUM ANALYZE ${big}_2" >/dev/null
 fi
 # Each writer, until it is stopped, changes, deletes and adds rows of every
 # table in a transaction, some of which roll back; the first commits quickly,
@@ -283,12 +290,8 @@ END
 SQL
 cdcsql -step role -password "$password" | pg
 cdcsql -step tables -tables "$tables" | pg
-# Copying a large table takes longer than an hour, for which its topic must
-# keep the copy's beginning.
-create_source_as_console "$namespace" "$source_name" "$source_id" "$password" "$tables" $((LOAD ? 86400000 : 3600000))
-until (wait_source_streaming "$namespace" "$source_name"); do
-  ((SECONDS < 600 + 600 * LOAD)) || die "the source is not streaming after $SECONDS seconds"
-done
+create_source_as_console "$namespace" "$source_name" "$source_id" "$password" "$tables" 3600000
+wait_source_streaming "$namespace" "$source_name"
 start_writers
 
 log "Creating the destination $destination in schema $schema"
@@ -296,9 +299,9 @@ start_snowflake_destination "$namespace" "$destination" "$destination_id" "$sour
 follow_sink
 start=$SECONDS
 for table in "${all[@]}"; do
-  until [[ $(row_check "$table" .result) == Match ]]; do
-    [[ $(row_check "$table" .result) == null ]] || die "the first row check of $table says $(row_check "$table" tojson)"
-    ((SECONDS - start < 900 + 120 * LOAD)) || die "$table was not checked 15 minutes after the destination began: $(row_check "$table" tojson)"
+  until result=$(row_check "$table" .result) && [[ $result == Match ]]; do
+    [[ -z $result || $result == null ]] || die "the first row check of $table says $(row_check "$table" tojson)"
+    ((SECONDS - start < 900)) || die "$table was not checked 15 minutes after the destination began: $(row_check "$table" tojson)"
     sleep 2
   done
 done
@@ -358,7 +361,9 @@ if ((SOAK > 0)); then
 fi
 
 if ((LOAD > 0)); then
-  log "Counting $LOAD million rows while changes land"
+  log "Attaching the partition of $LOAD million rows"
+  pg -c "ALTER TABLE $big ATTACH PARTITION ${big}_2 FOR VALUES FROM (1) TO (MAXVALUE)" >/dev/null
+  log "Counting them while the other tables' changes land"
   # New sessions of the source's role log how long each statement took.
   pg -c "ALTER ROLE \"$role\" SET log_min_duration_statement = 0" >/dev/null
   load_from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -367,17 +372,20 @@ if ((LOAD > 0)); then
   docker exec "$sink_node" sh -c 'cg=/sys/fs/cgroup$(cut -d: -f3 "/proc/$1/cgroup" | sed "s#^/\.\./\.\.##"); while sleep 0.5; do
     echo $(($(cat "$cg/memory.current") - $(sed -n "s/^inactive_file //p" "$cg/memory.stat"))); done' sh "$sink_pid" >"$work/memory" 2>"$work/memory.err" &
   sampler=$!
-  pg -c "SELECT coalesce(max(extract(epoch FROM clock_timestamp() - xact_start)), 0) FROM pg_stat_activity WHERE usename = '$role' AND backend_type = 'client backend'" -c '\watch 0.5' >"$work/open" 2>/dev/null &
+  pg >"$work/open" 2>/dev/null <<<"SELECT coalesce(max(extract(epoch FROM clock_timestamp() - xact_start)), 0) FROM pg_stat_activity WHERE usename = '$role' AND backend_type = 'client backend' \\watch 0.5" &
   activity=$!
   ask row-check "$big"
   wait_answer "$big" 3600
-  [[ $(row_check "$big" .result) == Match ]] || die "the row check of $big says $(row_check "$big" tojson)"
+  expect_answer Known $((LOAD * -1000000)) "$big"
   kill "$sampler" "$activity" 2>/dev/null || true
   sampler="" activity=""
   kubectl -n source-postgres logs deploy/postgres --since-time="$load_from" >"$work/postgres.log"
-  # The pieces alone take the snapshot they saw.
-  grep "duration:" "$work/postgres.log" | grep "pg_current_snapshot" | sed -nE 's/.*duration: ([0-9.]+) ms.*/\1/p' | sort -n >"$work/pieces"
-  log "$(wc -l <"$work/pieces" | tr -d ' ') pieces, half of them within $(awk '{ a[NR] = $1 } END { print a[int((NR + 1) / 2)] }' "$work/pieces") ms and the slowest $(tail -1 "$work/pieces") ms, $(awk '{ s += $1 } END { printf "%.1f", s / 1000 }' "$work/pieces") seconds in all"
+  # When each piece ended, in seconds of the day, and how many milliseconds
+  # it took; the pieces alone take the snapshot they saw.
+  awk '/ms  execute/ { split($2, t, ":"); at = t[1] * 3600 + t[2] * 60 + t[3]; match($0, /duration: [0-9.]+/); ms = substr($0, RSTART + 10, RLENGTH - 10) }
+    /pg_current_snapshot/ && ms != "" { print at, ms; ms = "" }' "$work/postgres.log" >"$work/pieces"
+  log "$(sort -n -k 2 "$work/pieces" | awk 'NR == 1 { from = to = $1 } { ms[NR] = $2; sum += $2 / 1000; if ($1 < from) from = $1; if ($1 > to) to = $1 }
+    END { printf "%d pieces, half of them within %.0f ms and the slowest %.0f ms, busy for %.1f of %.1f seconds", NR, ms[int((NR + 1) / 2)], ms[NR], sum, to - from + ms[1] / 1000 }')"
   log "The role's longest open transaction was seen $(sort -n "$work/open" | tail -1) seconds old, and the sink held $(($(sort -n "$work/memory" | tail -1) >> 20)) MiB at most"
   pg -c "ALTER ROLE \"$role\" RESET log_min_duration_statement" >/dev/null
 fi
@@ -425,6 +433,11 @@ pg -c "DROP TABLE ${dropped}_1" \
 ask row-check "${partitioned[@]}"
 expect_answer Known 100 "$dropped" "$detached" "$truncated"
 expect_answer Known -50 "$attached"
+# A change of a row Snowflake lacks lands it, and a deleted one is gone from
+# both.
+pg -c "UPDATE $attached SET note = 'changed' WHERE id = (SELECT min(id) FROM ${attached}_3)" \
+  -c "DELETE FROM $attached WHERE id = (SELECT max(id) FROM ${attached}_3)" >/dev/null
+expect_counts Known -48 "$attached"
 
 log "A table whose policy hides its rows is not checked"
 pg -c "ALTER TABLE $by_pair ENABLE ROW LEVEL SECURITY" >/dev/null

@@ -69,7 +69,8 @@ CREATE PUBLICATION app_publication FOR TABLE notes, texts`)
 	}}
 	table := DestinationTable{Table: notesTable, Warehouse: "NOTES"}
 	noRest := func(context.Context, time.Duration) error { return nil }
-	counter := &databases{checker: cdc.Checker{Guard: cdc.Guard{AllowPrivate: true}}, kafka: s.kafka(), sleep: noRest, passing: 3 * time.Second}
+	counter := newDatabases(cdc.Checker{Guard: cdc.Guard{AllowPrivate: true}}, s.kafka())
+	counter.sleep, counter.passing = noRest, 3*time.Second
 
 	// The topic's ends are read only once the slot has confirmed what the
 	// count saw.
@@ -119,8 +120,16 @@ CREATE PUBLICATION app_publication FOR TABLE notes, texts`)
 	if answers, err := comparer.AtOrBelow(t.Context(), []rowcount.Comparison{{Key: rowcount.Key{"a"}, Bound: rowcount.Key{"B"}}, {Key: rowcount.Key{"c"}, Bound: rowcount.Key{"B"}}}); err != nil || !slices.Equal(answers, []bool{true, false}) {
 		t.Errorf("a is below B, and c is not: %v, %v", answers, err)
 	}
+	// Another check's comparisons wait until this one's are done.
+	waiting, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	another, closeIt3 := counter.comparer(waiting, d, rowcount.TableShape{Key: []rowcount.KeyColumn{{Name: "id", Type: "text"}}})
+	if _, err := another.AtOrBelow(waiting, []rowcount.Comparison{{Key: rowcount.Key{"a"}, Bound: rowcount.Key{"b"}}}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("two checks compare at once: %v", err)
+	}
 	closeIt()
 	closeIt2()
+	closeIt3()
 
 	for _, c := range []struct {
 		name   string
@@ -129,6 +138,7 @@ CREATE PUBLICATION app_publication FOR TABLE notes, texts`)
 		reason string
 	}{
 		{"a source that stands still", nil, "INSERT INTO texts VALUES ('b')", "The source did not pass on the table's latest changes within 300ms."},
+		{"a password that cannot be read", func(d *Destination, _ *databases, _ *DestinationTable) { d.Postgres.Problem = reasonNoPassword }, "", reasonNoPassword},
 		{"a wrong password", func(d *Destination, _ *databases, _ *DestinationTable) { d.Postgres.Connection.Password = "wrong" }, "", "The password of role app_role is wrong"},
 		{"a database that does not answer", func(d *Destination, _ *databases, _ *DestinationTable) { d.Postgres.Connection.Port = 1 }, "", "Changeport cannot reach localhost:1"},
 		{"a count that takes too long", func(d *Destination, counter *databases, _ *DestinationTable) {

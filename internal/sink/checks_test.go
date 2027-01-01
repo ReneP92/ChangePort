@@ -11,6 +11,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/rowcount"
 )
 
 // checksRun is the row checks of a destination of the simulated source,
@@ -336,12 +337,13 @@ func TestACheckEndsOnceItsTableMayNotBeChecked(t *testing.T) {
 func TestPartitionsAreNotedWhileATableIsCopied(t *testing.T) {
 	r := prepareChecks(t)
 	r.destination.Tables[0].Snapshotting, r.destination.Tables[0].Copied = true, false
-	r.postgres.partitions = "A"
+	before, after := rowcount.Partitions{{ID: 1}, {ID: 2}}, rowcount.Partitions{{ID: 2}}
+	r.postgres.partitions = before
 	r.start(t)
-	soon(t, "digest", func() bool { return r.status().Partitions == "A" })
+	soon(t, "digest", func() bool { return r.status().Partitions == before.Note() })
 	// A partition with the rows 1 to 5 is dropped before the first check.
 	r.set(func() {
-		r.postgres.partitions = "B"
+		r.postgres.partitions = after
 		for id := int64(1); id <= 5; id++ {
 			delete(r.source.rows, id)
 		}
@@ -350,7 +352,7 @@ func TestPartitionsAreNotedWhileATableIsCopied(t *testing.T) {
 	})
 	r.land(t)
 	soon(t, "result", func() bool { return r.status().Result != "" })
-	if got := r.status(); got.Result != v1alpha1.RowCheckKnown || got.Known != 5 || got.Partitions != "B" || r.postgres.described != 1 {
+	if got := r.status(); got.Result != v1alpha1.RowCheckKnown || got.Known != 5 || got.Partitions != after.Note() || r.postgres.described != 1 {
 		t.Errorf("the first check says %+v", got)
 	}
 	soon(t, "drop of the copy", func() bool { return r.status().SavedTable == "" })
@@ -493,4 +495,73 @@ func TestTheStatusOf200TablesStaysSmall(t *testing.T) {
 	if len(data) > 500_000 {
 		t.Errorf("the status takes %d bytes", len(data))
 	}
+}
+
+// The status names a copy before it is made, so that one is never forgotten,
+// whatever ends the check after it.
+func TestACheckCutShortAfterItsCopyLeavesNone(t *testing.T) {
+	r := prepareChecks(t)
+	r.account.lost[12] = true
+	named := ""
+	r.account.copying = func() { named = r.status().SavedTable }
+	r.account.counted = func(n int) {
+		if n == 2 {
+			r.set(func() { r.destination.Postgres = &SourceDatabase{Paused: true} })
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	r.start(t)
+	r.land(t)
+	soon(t, "end", func() bool { got := r.status(); return got.NotChecked == reasonPaused && got.SavedTable == "" })
+	r.stop()
+	if named != notesCounted || r.account.saves != 1 || r.account.saved != nil {
+		t.Errorf("the status named the copy %q when it was made, and %d rows are left of %d copies", named, len(r.account.saved), r.account.saves)
+	}
+}
+
+// A copy the status cannot name is not made, and the count is not wasted.
+func TestACopyThatCannotBeNamedIsNotMade(t *testing.T) {
+	r := prepareChecks(t)
+	r.account.lost[12] = true
+	tries := 0
+	r.account.counted = func(int) {
+		if tries++; tries == 1 {
+			r.set(func() { r.failing = errors.New("the API server is away") })
+			return
+		}
+		r.set(func() { r.failing = nil })
+	}
+	r.start(t)
+	r.land(t)
+	soon(t, "difference", func() bool { return r.status().Result == v1alpha1.RowCheckDiffers })
+	if got := r.status(); got.SavedTable != notesCounted || r.account.saves != 1 || len(r.postgres.counts) != 2 {
+		t.Errorf("after %d copies and %d counts, the status says %+v", r.account.saves, len(r.postgres.counts), got)
+	}
+}
+
+// At a day's pace the next catch-up is a day away, and a loss found at one
+// is told the same day.
+func TestADifferenceIsCountedAgainAtOnce(t *testing.T) {
+	r := prepareChecks(t)
+	r.interval = 24 * time.Hour
+	r.account.lost[12] = true
+	count := 0
+	r.postgres.after = func() {
+		if count++; count == 2 {
+			r.source.poll(insert(500, "z"))
+		}
+	}
+	r.start(t)
+	r.land(t)
+	select {
+	case <-r.checks.hurried():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the engine is not asked to catch up")
+	}
+	if !r.checks.hurries(notesTable) {
+		t.Error("the table that differs is not to catch up")
+	}
+	r.account.at = end(t, r.source)
+	r.land(t)
+	soon(t, "difference", func() bool { return r.status().Result == v1alpha1.RowCheckDiffers })
 }

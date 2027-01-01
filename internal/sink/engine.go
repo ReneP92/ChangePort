@@ -1501,7 +1501,7 @@ func (e *Engine) checkRows(ctx context.Context, latest func() (Destination, time
 	defer e.checksMu.Unlock()
 	if e.checker == nil {
 		e.checker = &checker{
-			kafka: e.Kafka, decoder: e.Decoder, postgres: &databases{checker: *e.Checker, kafka: e.Kafka}, hold: e.holdTable, logger: e.logger(), pollTimeout: e.PollTimeout,
+			kafka: e.Kafka, decoder: e.Decoder, postgres: newDatabases(*e.Checker, e.Kafka), hold: e.holdTable, logger: e.logger(), pollTimeout: e.PollTimeout,
 		}
 	}
 	checks := newRowChecks(e.checker, latest, e.Reporter, e.logger())

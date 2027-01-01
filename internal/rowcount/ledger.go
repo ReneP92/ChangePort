@@ -33,9 +33,7 @@ type Range struct {
 type Count struct {
 	Pieces             []Piece
 	StartedAt, EndedAt time.Time
-	// Partitions tells whether the table's partitions have changed since
-	// another count (TableShape).
-	Partitions string
+	Partitions         Partitions
 }
 
 // Rows returns the rows the pieces counted, each as of its own snapshot.

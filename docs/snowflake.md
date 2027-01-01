@@ -960,9 +960,11 @@ Custom sources' topics have no database to compare with.
    count, correct it: each transaction's changes count for a piece only if
    its snapshot did not see them.
 4. If the counts differ, the sink first saves a copy of the warehouse table,
-   `_CHANGEPORT_COUNTED_<key>`, with Snowflake's `CLONE`. It then finds the
+   `_CHANGEPORT_COUNTED_<key>`, with Snowflake's `CLONE`; the status names it
+   before it is made, so that none is forgotten. It then finds the
    ranges of keys that differ, where the key is a number, a UUID or a date,
-   and counts both sides a second time. Only a difference found twice is
+   and counts both sides a second time, for which the table catches up at
+   once whatever its pace. Only a difference found twice is
    one; a first count that differed and a second that did not is logged, as
    a fault of ours.
 
@@ -970,7 +972,10 @@ Custom sources' topics have no database to compare with.
 copy or a resync has landed, daily after that, and when an admin asks
 (the annotation `changeport.io/row-check-requested`), which also has the
 table catch up at once. One table of a customer is counted in Postgres at a
-time. Snowflake is counted right after the table merged changes, while the
+time, over one connection; a second one compares keys whose order only
+Postgres knows, as of texts, and rests as the count does. At a pace slower
+than 15 minutes, the checks start early enough that all the tables due are
+counted by the next catch-up. Snowflake is counted right after the table merged changes, while the
 warehouse runs anyway; the tables without changes are counted together, which
 wakes the warehouse once a day at most. An attempt without a result is made
 again after an hour, then after two, four and so on up to a day, as counting
@@ -987,8 +992,13 @@ and ranges of keys, no other values, and never a range of text keys.
 detached, attached or truncated by itself, so Snowflake keeps, or lacks, its
 rows. A difference first seen after the table's partitions changed is
 `Known`, and does not alert; from then on the counts must differ by exactly
-that much. A loss between the same two checks as such a change is hidden in
-it.
+that much, or Snowflake lack fewer of an attached partition's rows, which land
+once they change. Fewer rows too many do alert, as lost rows look the same: a
+truncated partition that gets its old keys back is resynced first. New
+partitions without rows explain no difference, and new ones with rows only
+rows that Snowflake lacks. A loss between the same two checks as such a change
+is hidden in it, so a table of which a partition is dropped every day is not
+protected.
 
 **What equal counts do not prove:** that the rows' values match, or that no
 row is missing while another is one too many. The console and the docs say
@@ -1245,7 +1255,7 @@ Against the Snowflake test account (CHA-90), with the tests in
   add. By hand, `SOAK=60` checks for an hour while the sink, Kafka Connect
   and the broker are killed in turn, half of it streaming and half in
   batches, and fails at one count that differs, and `LOAD=20` counts 20
-  million rows while changes land.
+  million rows while other tables' changes land.
 - **A custom source's topics** (`hack/snowflake-custom-sink-test.sh`, in
   the destinations suite): the customer writes a topic of 3 partitions
   before it joins a custom source, then the source's program

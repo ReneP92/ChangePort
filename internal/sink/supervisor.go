@@ -187,12 +187,12 @@ func attention(d *v1alpha1.SnowflakeDestination) string {
 	return fmt.Sprintf("%d %s", d.Status.Checks.Generation, d.Status.Checks.RequestedAt)
 }
 
-// sourceDatabase is how the row checks reach a source's database, or nil
-// while they cannot: the sink lands the source's changes all the same.
+// sourceDatabase is how the row checks reach a source's database, or why they
+// cannot: the sink lands the source's changes all the same.
 func (s *Supervisor) sourceDatabase(ctx context.Context, source *v1alpha1.PostgresSource) *SourceDatabase {
 	names, err := cdc.NamesFor(source.Name, source.Spec.ID)
 	if err != nil {
-		return nil
+		return &SourceDatabase{Problem: reasonNoPassword}
 	}
 	var secret corev1.Secret
 	var connection cdc.Connection
@@ -207,7 +207,7 @@ func (s *Supervisor) sourceDatabase(ctx context.Context, source *v1alpha1.Postgr
 			s.unreachable = map[string]string{}
 		}
 		s.unreachable[source.Name] = err.Error()
-		return nil
+		return &SourceDatabase{Problem: reasonNoPassword}
 	}
 	delete(s.unreachable, source.Name)
 	return &SourceDatabase{

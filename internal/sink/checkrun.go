@@ -49,6 +49,9 @@ type postgresCount struct {
 	// it has those before until.
 	topicID     string
 	from, until []int64
+	// took is how long all of it took, with connecting and waiting for the
+	// source.
+	took time.Duration
 }
 
 // cutRanges cuts a whole count into ranges of about as many rows each, at
@@ -165,10 +168,12 @@ func (c *checker) countPostgres(ctx context.Context, d Destination, t Destinatio
 		shared.used[d.Name] = true
 		return shared.count, nil
 	}
+	began := time.Now()
 	count, err := c.postgres.count(ctx, d, t, nil, progress)
 	if err != nil {
 		return nil, err
 	}
+	count.took = time.Since(began)
 	if c.counts == nil {
 		c.counts = map[string]*sharedCount{}
 	}
@@ -189,6 +194,8 @@ type checkRun struct {
 	// keepsCopy says the table's saved copy is an earlier difference's,
 	// which this check's does not replace.
 	keepsCopy bool
+	// naming writes the saved copy's name into the status.
+	naming func(ctx context.Context) error
 	// resyncs returns the table's resync request as it is now.
 	resyncs func() string
 	// landed is where the table last caught up to, as far as the engine
@@ -266,9 +273,16 @@ func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error)
 		return result, nil
 	}
 
-	release := r.checker.hold(r.destination, name)
 	if !r.keepsCopy {
-		if err := w.saveCounted(ctx, name); err != nil {
+		// Whatever ends the check after it, a copy the status names is
+		// dropped.
+		if err := r.naming(ctx); err != nil {
+			return comparison{}, fmt.Errorf("naming the saved copy of %s: %w", name, err)
+		}
+		release := r.checker.hold(r.destination, name)
+		err := w.saveCounted(ctx, name)
+		release()
+		if err != nil {
 			r.log().Warn("could not save a copy of a table whose row counts differ", "error", err.Error())
 			// An earlier difference's would pass for this one's.
 			if err := w.dropCounted(ctx, name); err != nil {
@@ -278,16 +292,12 @@ func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error)
 			result.Saved = true
 		}
 	}
-	var counted []int64
-	if ranged {
-		counted, at, err = w.countRanges(ctx, name, column, r.count.ranges)
-	}
-	release()
-	if err != nil {
-		return comparison{}, err
-	}
 	if !ranged {
 		return result, nil
+	}
+	counted, at, err := w.countRanges(ctx, name, column, r.count.ranges)
+	if err != nil {
+		return comparison{}, err
 	}
 	if err := tally.readTo(ctx, at); err != nil {
 		return comparison{}, err
@@ -371,7 +381,7 @@ func (r *checkRun) again(ctx context.Context, first comparison, progress func(ro
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(count.shape.Key, r.count.shape.Key) || count.topicID != r.count.topicID || count.shape.Partitions != r.count.shape.Partitions {
+	if !slices.Equal(count.shape.Key, r.count.shape.Key) || count.topicID != r.count.topicID || count.shape.Partitions.Note() != r.count.shape.Partitions.Note() {
 		return nil, tableChanged
 	}
 	second := *r

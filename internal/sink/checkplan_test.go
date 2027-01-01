@@ -2,6 +2,7 @@ package sink
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/ReneP92/changeport/api/v1alpha1"
 	"github.com/ReneP92/changeport/internal/cdc"
+	"github.com/ReneP92/changeport/internal/rowcount"
 )
 
 // planned is a plan's table that may be checked, last checked at a time.
@@ -144,9 +146,13 @@ func TestAQuietDestinationsDays(t *testing.T) {
 
 func TestJudge(t *testing.T) {
 	at := planNoon
+	sets := map[string]rowcount.Partitions{
+		"": nil, "A": {{ID: 1}, {ID: 2}}, "B": {{ID: 2}}, "C": {{ID: 3}},
+		"A and an unused one": {{ID: 1}, {ID: 2}, {ID: 9, Unused: true}}, "A and another": {{ID: 1}, {ID: 2}, {ID: 9}},
+	}
 	before, found := at.Add(-24*time.Hour), at.Add(-72*time.Hour)
 	result := func(result string, known int64, partitions string) v1alpha1.TableRowCheck {
-		r := v1alpha1.TableRowCheck{Result: result, Known: known, Partitions: partitions, Postgres: 1, Snowflake: 1, CheckedAt: timeOf(before), NotChecked: "why", Running: v1alpha1.RowCheckConfirming, Percent: 3}
+		r := v1alpha1.TableRowCheck{Result: result, Known: known, Partitions: sets[partitions].Note(), Postgres: 1, Snowflake: 1, CheckedAt: timeOf(before), NotChecked: "why", Running: v1alpha1.RowCheckConfirming, Percent: 3}
 		if known != 0 {
 			r.KnownSince = timeOf(before)
 		}
@@ -168,7 +174,7 @@ func TestJudge(t *testing.T) {
 	}{
 		{"the first matches", v1alpha1.TableRowCheck{}, 0, "A", time.Time{}, v1alpha1.RowCheckMatch, 0, time.Time{}},
 		{"the first differs", v1alpha1.TableRowCheck{}, -70, "A", time.Time{}, v1alpha1.RowCheckDiffers, 0, at},
-		{"the first differs, and its partitions changed since it was copied", v1alpha1.TableRowCheck{Partitions: "A"}, 300, "B", time.Time{}, v1alpha1.RowCheckKnown, 300, time.Time{}},
+		{"the first differs, and its partitions changed since it was copied", v1alpha1.TableRowCheck{Partitions: sets["A"].Note()}, 300, "B", time.Time{}, v1alpha1.RowCheckKnown, 300, time.Time{}},
 		{"rows are lost", result(v1alpha1.RowCheckMatch, 0, "A"), -70, "A", time.Time{}, v1alpha1.RowCheckDiffers, 0, at},
 		{"a partition is dropped", result(v1alpha1.RowCheckMatch, 0, "A"), 310_000, "B", time.Time{}, v1alpha1.RowCheckKnown, 310_000, time.Time{}},
 		{"a table gets its first partitions", result(v1alpha1.RowCheckMatch, 0, ""), 310_000, "B", time.Time{}, v1alpha1.RowCheckKnown, 310_000, time.Time{}},
@@ -178,6 +184,15 @@ func TestJudge(t *testing.T) {
 		{"another partition is dropped", result(v1alpha1.RowCheckKnown, 310_000, "B"), 400_000, "C", time.Time{}, v1alpha1.RowCheckKnown, 400_000, time.Time{}},
 		{"a difference stays one though a partition is dropped", result(v1alpha1.RowCheckDiffers, 0, "A"), -70, "B", time.Time{}, v1alpha1.RowCheckDiffers, 0, found},
 		{"only the known difference is left", result(v1alpha1.RowCheckDiffers, 310_000, "B"), 310_000, "B", time.Time{}, v1alpha1.RowCheckKnown, 310_000, found},
+		{"rows are lost as a partition without rows comes", result(v1alpha1.RowCheckMatch, 0, "A"), -70, "A and an unused one", time.Time{}, v1alpha1.RowCheckDiffers, 0, at},
+		{"a partition comes with rows", result(v1alpha1.RowCheckMatch, 0, "A"), -70, "A and another", time.Time{}, v1alpha1.RowCheckKnown, -70, time.Time{}},
+		{"rows land twice as a partition comes with rows", result(v1alpha1.RowCheckMatch, 0, "A"), 70, "A and another", time.Time{}, v1alpha1.RowCheckDiffers, 0, at},
+		{"a partition comes with rows after one went", result(v1alpha1.RowCheckKnown, 310_000, "A"), 300_000, "A and another", time.Time{}, v1alpha1.RowCheckKnown, 300_000, time.Time{}},
+		{"some of an attached partition's rows change or go", result(v1alpha1.RowCheckKnown, -50, "A"), -49, "A", time.Time{}, v1alpha1.RowCheckKnown, -49, time.Time{}},
+		{"all of them changed or went", result(v1alpha1.RowCheckKnown, -50, "A"), 0, "A", time.Time{}, v1alpha1.RowCheckMatch, 0, time.Time{}},
+		{"rows are lost besides an attached partition's", result(v1alpha1.RowCheckKnown, -50, "A"), -51, "A", time.Time{}, v1alpha1.RowCheckDiffers, -50, at},
+		{"rows land twice besides an attached partition's", result(v1alpha1.RowCheckKnown, -50, "A"), 1, "A", time.Time{}, v1alpha1.RowCheckDiffers, -50, at},
+		{"a difference stays one though it shrinks", result(v1alpha1.RowCheckDiffers, -50, "A"), -49, "A", time.Time{}, v1alpha1.RowCheckDiffers, -50, found},
 		{"a difference is gone", result(v1alpha1.RowCheckDiffers, 0, "A"), 0, "A", time.Time{}, v1alpha1.RowCheckMatch, 0, found},
 		{"a known one is gone", result(v1alpha1.RowCheckKnown, 310_000, "B"), 0, "B", time.Time{}, v1alpha1.RowCheckMatch, 0, time.Time{}},
 		{"a resync ends a known one", result(v1alpha1.RowCheckKnown, 310_000, "B"), 0, "B", resynced, v1alpha1.RowCheckMatch, 0, time.Time{}},
@@ -186,8 +201,8 @@ func TestJudge(t *testing.T) {
 		{"a resync that lost rows again", result(v1alpha1.RowCheckDiffers, 0, "B"), -5, "B", resynced, v1alpha1.RowCheckDiffers, 0, at},
 		{"a resync before the last check", result(v1alpha1.RowCheckDiffers, 0, "B"), -5, "B", found, v1alpha1.RowCheckDiffers, 0, found},
 	} {
-		got := judge(c.before, comparison{Postgres: 1_000_000, Snowflake: 1_000_000 + c.difference, At: at}, c.partitions, c.resynced)
-		if got.Result != c.want || got.Known != c.known || (got.KnownSince != nil) != (c.known != 0) || got.Partitions != c.partitions ||
+		got := judge(c.before, comparison{Postgres: 1_000_000, Snowflake: 1_000_000 + c.difference, At: at}, sets[c.partitions], c.resynced)
+		if got.Result != c.want || got.Known != c.known || (got.KnownSince != nil) != (c.known != 0) || got.Partitions != sets[c.partitions].Note() ||
 			got.Postgres != 1_000_000 || got.Snowflake != 1_000_000+c.difference || !got.CheckedAt.Time.Equal(at) {
 			t.Errorf("%s: %+v, want %s and a known difference of %d", c.name, got, c.want, c.known)
 		}
@@ -208,8 +223,63 @@ func TestTheLargestDifferencesAreKept(t *testing.T) {
 	for i := range int64(12) {
 		ranges = append(ranges, rangeDifference{keyRange{After: "k"}, 100, 100 + (i+1)*(1-2*(i%2))})
 	}
-	got := judge(v1alpha1.TableRowCheck{}, comparison{Postgres: 1200, Snowflake: 1194, At: planNoon, Ranges: ranges}, "", time.Time{}).Ranges
+	got := judge(v1alpha1.TableRowCheck{}, comparison{Postgres: 1200, Snowflake: 1194, At: planNoon, Ranges: ranges}, nil, time.Time{}).Ranges
 	if len(got) != v1alpha1.MaxRowCheckRanges || got[0].Snowflake != 100-12 || got[9].Snowflake != 103 {
 		t.Errorf("kept %+v", got)
+	}
+}
+
+// At a slow pace, a table that is not counted in time for a catch-up waits
+// for the next one, so all those due must be.
+func TestEveryTableIsCheckedDailyAtASlowPace(t *testing.T) {
+	for _, c := range []struct {
+		tables   int
+		interval time.Duration
+		takes    time.Duration
+	}{
+		{1, 24 * time.Hour, 30 * time.Second},
+		{50, 24 * time.Hour, 30 * time.Second},
+		{200, 24 * time.Hour, 30 * time.Second},
+		{10, 24 * time.Hour, 31 * time.Minute},
+		{200, 6 * time.Hour, 30 * time.Second},
+		{20, 6 * time.Hour, 10 * time.Minute},
+		{80, time.Hour, 30 * time.Second},
+	} {
+		plan := &checkPlan{interval: c.interval, catchUp: planNoon.Add(c.interval)}
+		ends := map[*plannedCheck]time.Time{}
+		for i := range c.tables {
+			p := planned(strconv.Itoa(i), planNoon)
+			// As the sink has restarted since, it knows only their rows.
+			p.check.Postgres = int64(c.takes/time.Second) * 50_000
+			plan.tables = append(plan.tables, p)
+		}
+		var longest time.Duration
+		end := planNoon.Add(5 * 24 * time.Hour)
+		for now := planNoon; now.Before(end); now = now.Add(30 * time.Second) {
+			for _, p := range plan.tables {
+				if p.stage == countingRows && !now.Before(ends[p]) {
+					p.stage, p.took = waitingToLand, c.takes
+				}
+			}
+			if !now.Before(plan.catchUp) {
+				for _, p := range plan.tables {
+					if p.stage == waitingToLand {
+						longest = max(longest, now.Sub(p.check.CheckedAt.Time))
+						p.stage, p.check.CheckedAt = idleCheck, timeOf(now)
+					}
+				}
+				plan.catchUp = plan.catchUp.Add(c.interval)
+			}
+			if table, ok := plan.next(now); ok {
+				p := plan.find(table)
+				p.stage, p.check.AttemptedAt, ends[p] = countingRows, timeOf(now), now.Add(c.takes)
+			}
+		}
+		for _, p := range plan.tables {
+			longest = max(longest, end.Sub(p.check.CheckedAt.Time))
+		}
+		if longest > 24*time.Hour+c.interval/4 {
+			t.Errorf("%d tables that take %v each, every %v: one was not checked for %v", c.tables, c.takes, c.interval, longest)
+		}
 	}
 }

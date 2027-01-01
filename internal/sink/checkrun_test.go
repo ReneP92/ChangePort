@@ -33,8 +33,8 @@ type counting struct {
 	// counts are the ranges of each count made.
 	counts [][]keyRange
 	err    error
-	// partitions is the table's digest of them, asked for described times.
-	partitions string
+	// partitions are the table's, asked for described times.
+	partitions rowcount.Partitions
 	described  int
 }
 
@@ -130,6 +130,8 @@ type account struct {
 	attempt *offsetsRow
 	topicID string
 	ranged  bool
+	// copying is called before a copy is saved.
+	copying func()
 }
 
 func (a *account) rows() []int64 {
@@ -204,6 +206,9 @@ func (a *account) hidesRows(_ context.Context, _ string, columns ...string) (str
 }
 
 func (a *account) saveCounted(context.Context, string) error {
+	if a.copying != nil {
+		a.copying()
+	}
 	if a.saving == nil {
 		a.saves++
 		a.saved = a.rows()
@@ -271,7 +276,10 @@ func (c *checking) start(t *testing.T) *checkRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &checkRun{checker: c.checker, destination: d, table: c.table, count: count, known: c.known, resyncs: func() string { return c.request }}
+	return &checkRun{
+		checker: c.checker, destination: d, table: c.table, count: count, known: c.known, resyncs: func() string { return c.request },
+		naming: func(context.Context) error { return nil },
+	}
 }
 
 // land has Snowflake take the topic's changes up to its end.
@@ -527,7 +535,7 @@ func TestChecksWithoutAResult(t *testing.T) {
 			c.request, c.account.live.Request = "2026-12-31T10:00:00Z", "2026-12-31T10:00:00Z"
 			clear(c.account.lost)
 		}, resynced},
-		{"a partition dropped between the counts", nil, func(_ *testing.T, c *checking) { c.postgres.partitions = "B" }, changed},
+		{"a partition dropped between the counts", nil, func(_ *testing.T, c *checking) { c.postgres.partitions = rowcount.Partitions{{ID: 1}} }, changed},
 		{"a topic that lost the changes", func(t *testing.T, c *checking) {
 			c.source.poll(insert(400, "a"))
 			c.source.dropFirst(end(t, c.source) - 1)
@@ -667,5 +675,26 @@ func TestCutRanges(t *testing.T) {
 				t.Errorf("range %d of %d is %v", i, len(ranges), of)
 			}
 		}
+	}
+}
+
+// Changes wait only while the table is copied.
+func TestTheTableIsHeldOnlyForItsCopy(t *testing.T) {
+	c := newChecking(t, 95)
+	c.account.lost[12] = true
+	held, copied := false, false
+	c.hold = func(Destination, string) func() {
+		held = true
+		return func() { held = false }
+	}
+	c.account.copying = func() { copied = held }
+	c.account.counted = func(n int) {
+		if held {
+			t.Errorf("count %d holds the table", n)
+		}
+	}
+	c.once(t, c.start(t))
+	if !copied || held {
+		t.Errorf("the table was held for its copy: %v, and after the check: %v", copied, held)
 	}
 }

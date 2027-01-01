@@ -2,6 +2,7 @@ package sink
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ func TestADifferenceIsCountedTwice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			run := &checkRun{checker: c, destination: d, table: d.Tables[0], count: count, resyncs: func() string { return "" }}
+			run := &checkRun{checker: c, destination: d, table: d.Tables[0], count: count, resyncs: func() string { return "" }, naming: func(context.Context) error { return nil }}
 			if at, _, err := session.Position(t.Context(), "NOTES"); err != nil || run.ready(at) {
 				t.Errorf("ready at %+v, %v, before the last changes landed", at, err)
 			}
