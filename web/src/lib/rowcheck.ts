@@ -82,7 +82,7 @@ function runningText(check: TableRowCheck): string | undefined {
 /** Which keys a range holds: after 10, up to 20. */
 export function rangeText({ after, to }: RowCheckRange): string {
   const parts = [after && `after ${after}`, to && `up to ${to}`].filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : "All";
+  return parts.length > 0 ? parts.join(", ") : "All keys";
 }
 
 const count = (n: number) => n.toLocaleString("en-US");

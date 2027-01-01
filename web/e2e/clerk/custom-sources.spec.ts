@@ -210,7 +210,16 @@ test("an admin adds a custom source, writes with it, changes it and deletes it",
   await expect(dialog).toBeHidden();
   await expect(topicBox(page, refunds)).toBeChecked();
   await expectNoSidewaysScroll(page);
-  await main.getByRole("button", { name: "Add source" }).click();
+  // Another test may just have given the customer its first source, whose
+  // schema registry starts meanwhile: until then the console asks to try again.
+  await expect(async () => {
+    const answer = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && response.url().endsWith("/api/customer/sources"),
+    );
+    await main.getByRole("button", { name: "Add source" }).click();
+    expect((await answer).status()).toBe(201);
+  }).toPass({ timeout: 5 * 60_000, intervals: [10_000] });
 
   // Its page: Starting until its user's password is made, which the
   // download waits for, then almost ready until the schema registry knows

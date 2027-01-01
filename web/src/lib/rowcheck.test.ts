@@ -152,5 +152,5 @@ test("a range names the keys it holds", () => {
   expect(rangeText({ ...counts, after: "10", to: "20" })).toBe("after 10, up to 20");
   expect(rangeText({ ...counts, to: "20" })).toBe("up to 20");
   expect(rangeText({ ...counts, after: "10" })).toBe("after 10");
-  expect(rangeText(counts)).toBe("All");
+  expect(rangeText(counts)).toBe("All keys");
 });

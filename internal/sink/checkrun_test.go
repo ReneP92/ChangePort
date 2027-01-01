@@ -698,3 +698,18 @@ func TestTheTableIsHeldOnlyForItsCopy(t *testing.T) {
 		t.Errorf("the table was held for its copy: %v, and after the check: %v", copied, held)
 	}
 }
+
+// The console would say that it cannot tell where the counts differ.
+func TestASmallTablesDifferenceIsInItsOneRange(t *testing.T) {
+	c := newChecking(t, 95)
+	c.postgres.size = 1000
+	c.account.lost[12] = true
+	first := c.start(t)
+	result := c.once(t, first)
+	wantCounts(t, result, 95, 94, rangeDifference{keyRange{}, 95, 94})
+	second, err := first.again(t.Context(), result, noProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, c.once(t, second), 95, 94, rangeDifference{keyRange{}, 95, 94})
+}

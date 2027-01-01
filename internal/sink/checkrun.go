@@ -222,7 +222,7 @@ func (r *checkRun) ready(at Position) bool {
 func (r *checkRun) compare(ctx context.Context, w warehouse) (comparison, error) {
 	name := r.table.Warehouse
 	column, ranged := rangedColumn{}, false
-	if len(r.count.ranges) > 1 || r.first != nil && len(r.first.Ranges) > 0 {
+	if _, ordered := rowcount.OrderOf(r.count.shape.Key); ordered {
 		var err error
 		if column, ranged, err = w.rangedColumn(ctx, name, r.count.shape.Key); err != nil {
 			return comparison{}, err
