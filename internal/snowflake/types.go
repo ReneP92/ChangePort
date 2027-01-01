@@ -302,16 +302,29 @@ func goTime(digits int) string { return "15:04:05." + strings.Repeat("0", digits
 // Postgres's infinity and -infinity, which Debezium writes as these values,
 // land as the last and first moments Snowflake holds, as the nearest it
 // has: pgjdbc's values in milliseconds for timestamp(0) to timestamp(3),
-// the largest and smallest int64 in microseconds for wider timestamps, and,
-// for dates, pgjdbc's milliseconds in days, overflowing an int32. Postgres's
-// 24:00:00 lands as the day's last moment, for the same reason.
+// the largest and smallest int64 in microseconds for wider timestamps, and
+// InfiniteDate's for dates. Postgres's 24:00:00 lands as the day's last
+// moment, for the same reason.
 var (
 	infiniteMillis = [2]int64{9223372036825200000, -9223372036832400000}
 	infiniteMicros = [2]int64{math.MaxInt64, math.MinInt64}
-	infiniteDays   = [2]int64{-622191234, -625821272}
 	lastMoment     = time.Date(maxSnowflakeYear, 12, 31, 23, 59, 59, 999999999, time.UTC)
 	firstMoment    = time.Date(minSnowflakeYear, 1, 1, 0, 0, 0, 0, time.UTC)
 )
+
+// InfiniteDate returns 1 for the days that stand for a date's infinity, -1
+// for those of its -infinity, and 0 for every other. Debezium writes one
+// pair for rows it copies, pgjdbc's milliseconds in days overflowing an
+// int32, and another for changes it streams.
+func InfiniteDate(days int64) int {
+	switch days {
+	case -622191234, 2146033979:
+		return 1
+	case -625821272, -2147472691:
+		return -1
+	}
+	return 0
+}
 
 // infinite returns the moment an infinity lands as, if n is one.
 func infinite(n int64, infinities [2]int64) (time.Time, bool) {
@@ -388,7 +401,7 @@ func primitiveColumn(schema *avro.PrimitiveSchema, semantic string) (Column, err
 				if !ok {
 					return "", unexpected(value)
 				}
-				return decimalText(b, scale), nil
+				return DecimalText(b, scale), nil
 			}}, nil
 		}
 		if !debeziumType(semantic) {
@@ -538,8 +551,13 @@ func dateText(value any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	t, ok := infinite(days, infiniteDays)
-	if !ok {
+	var t time.Time
+	switch InfiniteDate(days) {
+	case 1:
+		t = lastMoment
+	case -1:
+		t = firstMoment
+	default:
 		t = time.Unix(0, 0).UTC().AddDate(0, 0, int(days))
 	}
 	if err := withinYears(t); err != nil {
@@ -655,12 +673,12 @@ func variableScaleDecimal(value any) (string, error) {
 	if !ok {
 		return "", unexpected(record["value"])
 	}
-	return decimalText(unscaled, scale), nil
+	return DecimalText(unscaled, scale), nil
 }
 
-// decimalText writes a decimal of an unscaled value in big-endian two's
+// DecimalText writes a decimal of an unscaled value in big-endian two's
 // complement and a scale, which may be negative, as exact text.
-func decimalText(unscaled []byte, scale int64) string {
+func DecimalText(unscaled []byte, scale int64) string {
 	n := new(big.Int).SetBytes(unscaled)
 	if len(unscaled) > 0 && unscaled[0]&0x80 != 0 {
 		n.Sub(n, new(big.Int).Lsh(big.NewInt(1), uint(len(unscaled))*8))
