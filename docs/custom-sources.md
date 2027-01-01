@@ -259,9 +259,8 @@ names apart), SCRAM-SHA-512 on the external listener:
   until Kafka drops its idle sensors; the allow list admits only the byte
   rate, so the bound is one series per source and broker, plus a few for
   the platform's users and `admin`. The
-  brokers' metrics allowList gains `kafka_server_produce_byte_rate`; changing
-  the allowList rolls no broker. Record the bound in
-  [metrics-labels.md](metrics-labels.md).
+  brokers' metrics allowList gains `kafka_server_produce_byte_rate`. Record
+  the bound in [metrics-labels.md](metrics-labels.md).
 
 **Rotating the password:** an admin asks in the console; it sets an
 annotation, `changeport.io/rotate-password`, with the time (RFC 3339). The

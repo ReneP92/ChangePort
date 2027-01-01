@@ -67,7 +67,7 @@ HOST_DNS_PORT=15353
 # node; pulling 400 MB Kafka images on each node can outlast Strimzi's
 # timeouts. just e2e fails if a pod runs an image missing here.
 KIND_PRELOAD_IMAGES=(
-  quay.io/strimzi/operator:1.3.0
+  quay.io/strimzi/operator:1.4.0
   quay.io/strimzi/drain-cleaner:1.8.0
   chrislusf/seaweedfs:4.48
   victoriametrics/victoria-metrics:v1.154.1

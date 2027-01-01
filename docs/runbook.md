@@ -665,7 +665,7 @@ checked to arrive exactly once, and checks what the entries here say:
 | Disruption | What the test checks | Entry |
 | --- | --- | --- |
 | The active KRaft controller crashes | Another controller takes over within a minute; clients keep working; `KafkaNoActiveController` does not fire | [No active controller](#no-active-controller) |
-| A broker is cut off from the others for 90 seconds, not from clients | The console's health counts 2 active brokers and 1 fenced; `KafkaBrokersDown` matches; clients may stall on its partitions; it catches up once back | [A broker is cut off from the others](#a-broker-is-cut-off-from-the-others) |
+| The active controller's broker is cut off from the others for 90 seconds, not from clients, while Strimzi checks the cluster | Strimzi restarts no other broker; the console's health counts 2 active brokers and 1 fenced; `KafkaBrokersDown` matches; clients may stall on its partitions; it catches up once back | [A broker is cut off from the others](#a-broker-is-cut-off-from-the-others) |
 | The Kafka agent is down while a topic is created | It tiers the topic once it is back | [The Kafka agent is not reconciling](#the-kafka-agent-is-not-reconciling) |
 | The provisioning controller restarts while it creates and while it deletes a customer | Both finish | [A customer is not ready](#a-customer-is-not-ready) |
 | The Strimzi operator restarts during a rolling restart | It finishes the roll | [Upgrading Strimzi](#upgrading-strimzi) |
@@ -866,20 +866,22 @@ certificates that Strimzi renews; they need no rotation.
 
 ## Upgrading Strimzi
 
-The Strimzi version is pinned in four places, which change together:
+The Strimzi version is pinned in five places, which change together:
 
 - `deploy/upstream-files.txt`: the operator's manifest, by checksum;
 - `hack/lib.sh` (`KIND_PRELOAD_IMAGES`): its image, for kind;
 - `images/kafka/Dockerfile` (`STRIMZI_KAFKA_IMAGE`): the Kafka image of the
   new Strimzi release, which the Changeport Kafka image builds on, by
-  digest; and
+  digest;
+- `images/connect/Dockerfile` (`STRIMZI_KAFKA_IMAGE`): the same image, which
+  the Kafka Connect image builds on; and
 - `internal/provisioning` if the new release changes the supported Kafka
   versions (see [Upgrading Kafka](#upgrading-kafka)).
 
 1. Read the release's upgrade notes, change the pins, and run the whole
    suite on kind: `just dev-up e2e`. It must pass as it did before.
-2. Merge. The image workflow publishes the new Kafka image and proposes it
-   for EKS in a pull request; merge that too.
+2. Merge. The image workflow publishes the new Kafka and Connect images and
+   proposes them for EKS in a pull request; merge that too.
 3. Apply to dev, then to prod:
 
    ```bash

@@ -259,9 +259,8 @@ Kafka clients push their own metrics to a broker (KIP-714): Java clients
 from Kafka 3.7 on do by default, all of them, per topic too; librdkafka-based
 clients from 2.5 on push only KIP-714's required ones, such as request
 latency and throttle time, without a topic; franz-go pushes none. The
-brokers run Strimzi's metrics reporter built with KIP-714 support
-(`images/kafka`), which exposes what clients push as `clients_*` series on
-the same port 9404, such as
+brokers run Strimzi's metrics reporter, which exposes what clients push as
+`clients_*` series on the same port 9404, such as
 `clients_org_apache_kafka_producer_record_send_total`. Customers do not
 change their code or configuration.
 
@@ -360,6 +359,12 @@ counters. They cover:
   counts.
 - **JVM and process:** heap memory, garbage collection, threads, CPU and
   open files.
+
+Changing the allow list restarts every customer's brokers, one at a time per
+cluster. Strimzi 1.3.0 set it on running brokers instead, as a cluster-wide
+dynamic config, which still wins over the template's on a cluster that ever
+ran 1.3.0: recreate such a kind cluster (`just dev-down dev-up`), or its
+brokers ignore changes to the list.
 
 Without an allow list an idle single-broker cluster exports about 8,500
 series, most of them latency histograms for every request type; with it,
