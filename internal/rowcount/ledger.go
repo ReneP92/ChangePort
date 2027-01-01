@@ -16,10 +16,17 @@ type Key []string
 // Piece is the count of the rows after the last piece's end.
 type Piece struct {
 	Rows int64
-	// Last is the key the piece ended with; nil for the last piece, which
-	// counted to the table's end.
+	// Last is the key the piece ended with, or the end of its range; nil
+	// for one that counted to the table's end.
 	Last     Key
 	Snapshot Snapshot
+	// Range is the index of the range it counted, of those asked for.
+	Range int
+}
+
+// Range is the keys after After, up to To and with it. A nil end is open.
+type Range struct {
+	After, To Key
 }
 
 // Count is a table counted in pieces, one after the other.
@@ -85,8 +92,8 @@ func NewLedger(count Count, comparer Comparer) *Ledger {
 // less those they took away that one did.
 func (l *Ledger) Missed() int64 { return l.missed }
 
-// Add adds changes that committed, in any order, each once. When it fails,
-// it has added none of them.
+// Add adds changes that committed, in any order, each once, of keys in the
+// ranges that were counted. When it fails, it has added none of them.
 func (l *Ledger) Add(ctx context.Context, changes []Change) error {
 	if len(l.pieces) == 0 {
 		return errors.New("a count without pieces")

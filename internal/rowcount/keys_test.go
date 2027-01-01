@@ -1,6 +1,7 @@
 package rowcount
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
@@ -94,5 +95,30 @@ func TestAnotherKeyIsAChangedTable(t *testing.T) {
 	shape.Key[1].Type = "uuid"
 	if key, err := KeyOf(shape, []string{"Order_id", "line"}, row); !errors.Is(err, ErrTableChanged) {
 		t.Errorf("a message with a number for a uuid gives %v, %v, want %v", key, err, ErrTableChanged)
+	}
+}
+
+func TestOrderIsPostgress(t *testing.T) {
+	for kind, rising := range map[string][]string{
+		"int8":    {"-9223372036854775808", "-10", "-9", "0", "9", "10", "9223372036854775807"},
+		"numeric": {"-100.5", "-20", "0.00001", "0.5", "3.14159265358979323846264338327950288419716939", "12345678901234567890123456789012345678901234567890", "NaN"},
+		"uuid":    {"00000000-0000-0000-0000-00000000000f", "0fffffff-0000-0000-0000-000000000000", "a0000000-0000-0000-0000-000000000000"},
+		"date":    {"-infinity", "4713-01-01 BC", "0044-03-15 BC", "0001-01-01", "0999-12-31", "2026-12-31", "12026-01-01", "infinity"},
+	} {
+		order, ok := OrderOf([]KeyColumn{{Name: "k", Type: kind}})
+		if !ok {
+			t.Errorf("%s has no order", kind)
+			continue
+		}
+		for i := range rising {
+			for j := range rising {
+				if got, err := order.Compare(rising[i], rising[j]); err != nil || got != cmp.Compare(i, j) {
+					t.Errorf("%s: %s and %s compare as %d, %v", kind, rising[i], rising[j], got, err)
+				}
+			}
+		}
+		if _, err := order.Compare("x", rising[0]); kind != "uuid" && err == nil {
+			t.Errorf("%s: a text compares", kind)
+		}
 	}
 }

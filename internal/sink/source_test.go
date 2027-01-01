@@ -28,7 +28,8 @@ var (
 		{"name": "before", "type": ["null", {"type": "record", "name": "Value", "fields": [
 			{"name": "id", "type": "long"}, {"name": "note", "type": ["null", "string"], "default": null}]}], "default": null},
 		{"name": "after", "type": ["null", "Value"], "default": null},
-		{"name": "source", "type": {"type": "record", "name": "Source", "namespace": "io.debezium.connector.postgresql", "fields": [{"name": "ts_ms", "type": "long"}]}},
+		{"name": "source", "type": {"type": "record", "name": "Source", "namespace": "io.debezium.connector.postgresql", "fields": [
+			{"name": "ts_ms", "type": "long"}, {"name": "txId", "type": ["null", "long"], "default": null}]}},
 		{"name": "op", "type": "string"}]}`)
 )
 
@@ -42,7 +43,8 @@ type (
 		Note *string `avro:"note"`
 	}
 	noteSource struct {
-		TsMs int64 `avro:"ts_ms"`
+		TsMs int64  `avro:"ts_ms"`
+		TxID *int64 `avro:"txId"`
 	}
 	noteEnvelope struct {
 		Before *noteRow   `avro:"before"`
@@ -77,6 +79,8 @@ type source struct {
 	// log is every change committed to the topic, where it is.
 	log []logged
 	at  time.Time
+	// xid is the last transaction's, as each poll's changes are one's.
+	xid int64
 }
 
 // logged is a change the topic holds, nil for a message that is not one.
@@ -159,9 +163,14 @@ func (s *source) poll(changes ...change) {
 	s.t.Helper()
 	var records []*kgo.Record
 	var logs []*change
+	s.xid++
+	xid := s.xid
 	for _, c := range changes {
 		s.at = s.at.Add(time.Second)
 		envelope := noteEnvelope{Source: noteSource{TsMs: s.at.UnixMilli()}, Op: string(c.op)}
+		if c.op != OpRead {
+			envelope.Source.TxID = &xid
+		}
 		var key []byte
 		switch c.op {
 		case OpTruncate:

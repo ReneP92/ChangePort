@@ -373,7 +373,7 @@ ALTER DATABASE app SET datestyle = 'German, DMY'; ALTER DATABASE app SET extra_f
 		if count.Rows() != 20001 || len(count.Pieces) != 21 {
 			t.Errorf("%s: %d rows in %d pieces, want 20001 in 21", name, count.Rows(), len(count.Pieces))
 		}
-		statement, args := pieceQuery(ordinary(name), shape, count.Pieces[9].Last, 1000)
+		statement, args := pieceQuery(ordinary(name), shape, Range{After: count.Pieces[9].Last}, 1000)
 		rows, err := conn.Query(t.Context(), "EXPLAIN "+statement, args...)
 		if err != nil {
 			t.Fatal(err)
@@ -384,6 +384,31 @@ ALTER DATABASE app SET datestyle = 'German, DMY'; ALTER DATABASE app SET extra_f
 		}
 		if text := strings.Join(plan, "\n"); !strings.Contains(text, "Index Cond: ") || strings.Contains(text, "Seq Scan") || strings.Count(text, "Sort Key") > 1 {
 			t.Errorf("%s is walked by\n%s", name, text)
+		}
+		some, err := source.Count(t.Context(), ordinary(name), shape, func(int64) {}, Range{To: count.Pieces[1].Last},
+			Range{After: count.Pieces[4].Last, To: count.Pieces[5].Last}, Range{After: count.Pieces[17].Last})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var counted [3]int64
+		for _, piece := range some.Pieces {
+			counted[piece.Range] += piece.Rows
+		}
+		if counted != [3]int64{2000, 1000, 2001} || some.Pieces[len(some.Pieces)-1].Last != nil {
+			t.Errorf("%s: three ranges have %d rows, want 2000, 1000 and 2001", name, counted)
+		}
+		if order, ok := OrderOf(shape.Key); ok != (len(shape.Key) == 1 && !slices.Contains([]string{"text", "varchar", "bpchar"}, shape.Key[0].Type)) {
+			t.Errorf("%s: the key is ordered: %t", name, ok)
+		} else if ok {
+			for i := range 19 {
+				above, err1 := order.Compare(count.Pieces[i+1].Last[0], count.Pieces[i].Last[0])
+				below, err2 := order.Compare(count.Pieces[i].Last[0], count.Pieces[i+1].Last[0])
+				same, err3 := order.Compare(count.Pieces[i].Last[0], count.Pieces[i].Last[0])
+				if above != 1 || below != -1 || same != 0 || errors.Join(err1, err2, err3) != nil {
+					t.Errorf("%s: %v and %v compare as %d, %d and %d, %v", name, count.Pieces[i].Last, count.Pieces[i+1].Last, below, above, same, errors.Join(err1, err2, err3))
+				}
+			}
 		}
 		// The bounds rise in the order the comparer compares in.
 		var rising []Comparison

@@ -45,6 +45,9 @@ type Destination struct {
 	// Requests are the tables' resync requests, by table (docs/snowflake.md,
 	// Resyncing a table).
 	Requests map[cdc.Table]string
+	// Postgres is the source's database, if the source is a Postgres one, for
+	// the checks of its tables' rows.
+	Postgres *SourceDatabase
 	// Streaming says each table catches up as its changes arrive, rather
 	// than at the destination's pace.
 	Streaming bool

@@ -139,8 +139,9 @@ func (s Source) Describe(ctx context.Context, table cdc.Table) (TableShape, erro
 func tableName(table cdc.Table) string { return pgx.Identifier{table.Schema, table.Name}.Sanitize() }
 
 // Count counts a table in pieces, each a query and a transaction of its own,
-// and calls progress with the rows counted so far after each.
-func (s Source) Count(ctx context.Context, table cdc.Table, shape TableShape, progress func(rows int64)) (Count, error) {
+// and calls progress with the rows counted so far after each. Given ranges,
+// it counts only those, which rise and do not overlap.
+func (s Source) Count(ctx context.Context, table cdc.Table, shape TableShape, progress func(rows int64), ranges ...Range) (Count, error) {
 	now, sizes := s.now, s.sizes
 	if now == nil {
 		now = time.Now
@@ -156,13 +157,15 @@ func (s Source) Count(ctx context.Context, table cdc.Table, shape TableShape, pr
 			return Count{}, err
 		}
 	}
+	if len(ranges) == 0 {
+		ranges = []Range{{}}
+	}
 	count := Count{StartedAt: time.Now(), Partitions: shape.Partitions}
-	var last Key
+	rest := ranges[0]
 	var rows int64
-	done := false
-	for size := sizes.first; ; {
+	for size, i := sizes.first, 0; ; {
 		began := now()
-		piece, busy, err := s.piece(ctx, table, shape, last, size)
+		piece, ended, busy, err := s.piece(ctx, table, shape, rest, size)
 		took := now().Sub(began)
 		switch {
 		case isTimeout(err):
@@ -174,14 +177,20 @@ func (s Source) Count(ctx context.Context, table cdc.Table, shape TableShape, pr
 		case err != nil:
 			return Count{}, fmt.Errorf("counting %s: %w", table, err)
 		default:
+			piece.Range = i
 			count.Pieces = append(count.Pieces, piece)
 			rows += piece.Rows
 			progress(rows)
-			last = piece.Last
+			rest.After = piece.Last
 			size = sizes.next(size, busy)
-			done = last == nil
+			if ended {
+				i++
+				if i < len(ranges) {
+					rest = ranges[i]
+				}
+			}
 		}
-		if done {
+		if i == len(ranges) {
 			break
 		}
 		if err := s.Sleep(ctx, restTimes*took); err != nil {
@@ -209,53 +218,61 @@ func isTimeout(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled
 }
 
-// piece counts up to size rows after a key, and returns how long the
-// database was busy with it, without the way there and back.
-func (s Source) piece(ctx context.Context, table cdc.Table, shape TableShape, after Key, size int) (Piece, time.Duration, error) {
-	statement, args := pieceQuery(table, shape, after, size)
-	var piece Piece
+// piece counts up to size rows of a range, and returns whether it reached
+// the range's end, and how long the database was busy with it, without the
+// way there and back.
+func (s Source) piece(ctx context.Context, table cdc.Table, shape TableShape, of Range, size int) (piece Piece, ended bool, busy time.Duration, err error) {
+	statement, args := pieceQuery(table, shape, of, size)
 	var last []*string
 	var snapshot string
 	var milliseconds float64
 	if err := s.Conn.QueryRow(ctx, statement, args...).Scan(&piece.Rows, &last, &snapshot, &milliseconds); err != nil {
-		return Piece{}, 0, err
+		return Piece{}, false, 0, err
 	}
-	var err error
 	if piece.Snapshot, err = ParseSnapshot(snapshot); err != nil {
-		return Piece{}, 0, err
+		return Piece{}, false, 0, err
 	}
-	if piece.Rows == int64(size) {
-		for _, text := range last {
-			piece.Last = append(piece.Last, *text)
-		}
+	busy = time.Duration(milliseconds * float64(time.Millisecond))
+	if piece.Rows < int64(size) {
+		piece.Last = of.To
+		return piece, true, busy, nil
 	}
-	return piece, time.Duration(milliseconds * float64(time.Millisecond)), nil
+	for _, text := range last {
+		piece.Last = append(piece.Last, *text)
+	}
+	return piece, false, busy, nil
 }
 
-// pieceQuery counts up to size rows after a key, in one row whatever it
+// pieceQuery counts up to size rows of a range, in one row whatever it
 // finds: how many, the last one's key, what it saw, and the milliseconds it
 // took.
-func pieceQuery(table cdc.Table, shape TableShape, after Key, size int) (statement string, args []any) {
-	var columns, aliased, aliases, texts, bounds []string
+func pieceQuery(table cdc.Table, shape TableShape, of Range, size int) (statement string, args []any) {
+	var columns, aliased, aliases, texts []string
 	for i, column := range shape.Key {
 		name, alias := pgx.Identifier{column.Name}.Sanitize(), "k"+strconv.Itoa(i+1)
 		columns = append(columns, name)
 		aliased = append(aliased, name+" AS "+alias)
 		aliases = append(aliases, alias)
 		texts = append(texts, "r."+alias+`::text COLLATE "C"`)
-		bounds = append(bounds, column.read("$"+strconv.Itoa(i+1)))
 	}
-	where := ""
-	if after != nil {
-		where = " WHERE (" + strings.Join(columns, ", ") + ") > (" + strings.Join(bounds, ", ") + ")"
+	where := " WHERE true"
+	bound := func(operator string, key Key) {
+		if key == nil {
+			return
+		}
+		var bounds []string
+		for i, column := range shape.Key {
+			args = append(args, key[i])
+			bounds = append(bounds, column.read("$"+strconv.Itoa(len(args))))
+		}
+		where += " AND (" + strings.Join(columns, ", ") + ") " + operator + " (" + strings.Join(bounds, ", ") + ")"
 		if len(columns) > 1 {
 			// Comparing rows alone does not leave out partitions.
-			where += " AND " + columns[0] + " >= " + bounds[0]
-		}
-		for _, text := range after {
-			args = append(args, text)
+			where += " AND " + columns[0] + " " + operator[:1] + "= " + bounds[0]
 		}
 	}
+	bound(">", of.After)
+	bound("<=", of.To)
 	order := strings.Join(aliases, ", ")
 	statement = `SELECT coalesce(r.n, 0), ARRAY[` + strings.Join(texts, ", ") + `], pg_current_snapshot()::text,
   (extract(epoch FROM clock_timestamp() - statement_timestamp()) * 1000)::float8
