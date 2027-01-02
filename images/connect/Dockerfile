@@ -8,8 +8,9 @@
 # - Apicurio Registry's converter, which writes them as Avro with their
 #   schemas in the customer's registry, with a resolver of our own that
 #   limits how long it waits for the registry (registry-client).
-# Debezium's gets a converter and a transform of our own, which keep a NaN from
-# stopping a source (numerics).
+# Debezium's gets a converter and two transforms of our own: a pair that keeps a
+# NaN from stopping a source (numerics), and one that has a null written as null
+# rather than as its column's default (nulls).
 # Build it with just connect-image.
 
 # Strimzi 1.4.0 with Kafka 4.3.1, as images/kafka builds on, pinned by the
@@ -56,6 +57,11 @@ RUN javac -proc:none -Werror -Xlint:all,-classfile -cp "/plugins/debezium-connec
         /src/numerics/io/changeport/connect/*.java \
     && cp -R /src/numerics/META-INF /numerics-classes/ \
     && jar --create --file /plugins/debezium-connector-postgres/changeport-numerics.jar -C /numerics-classes .
+COPY nulls /src/nulls
+RUN javac -proc:none -Werror -Xlint:all,-classfile -cp "/kafka-libs/*" -d /nulls-classes \
+        /src/nulls/io/changeport/connect/*.java \
+    && cp -R /src/nulls/META-INF /nulls-classes/ \
+    && jar --create --file /plugins/debezium-connector-postgres/changeport-nulls.jar -C /nulls-classes .
 
 # No RUN instructions below this line, so building for another architecture
 # needs no emulation.

@@ -20,6 +20,7 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
+import org.apache.kafka.connect.transforms.Transformation;
 
 /**
  * Converts numerics as Debezium does, with the image's own classes, and takes
@@ -46,6 +47,8 @@ public class UnwritableNumericsTest {
         leavesOutARowWithoutItsKey();
         neverTakesAKeyForAnother();
         followsAColumnToAnotherType();
+        keepsAnUnsentDefaultBesideANumber();
+        neverReadsAsTheDefault(args[0]);
         reportsTheColumnsNameInPostgres();
         reportsOnlyWhatArrives();
         passesOtherRecords();
@@ -133,9 +136,15 @@ public class UnwritableNumericsTest {
         }
 
         Column defaulted = new Column("n", NUMERIC, 12, 2, true, new BigDecimal("7.00"));
+        Table table = new Table("defaulted", defaulted);
         Struct written = (Struct) new UnwritableNumerics<SourceRecord>()
-                .apply(new Table("defaulted", defaulted).change(1, null, defaulted.convert(SpecialValueDecimal.NOT_A_NUMBER))).value();
-        same("NaN in a column with a default", written.getStruct("after").get("n"), null);
+                .apply(table.change(1, null, defaulted.convert(SpecialValueDecimal.NOT_A_NUMBER))).value();
+        same("NaN in a nullable column with a default", written.getStruct("after").getWithoutDefault("n"), null);
+        check(written.schema() == table.envelope, "the schema of a nullable column with a default changes");
+        Column required = new Column("n", NUMERIC, 12, 2, false, new BigDecimal("7.00"));
+        written = (Struct) new UnwritableNumerics<SourceRecord>()
+                .apply(new Table("required", required).change(1, null, required.convert(SpecialValueDecimal.NOT_A_NUMBER))).value();
+        same("NaN in a NOT NULL column with a default", written.getStruct("after").get("n"), null);
 
         try {
             Decimal.fromLogical(Decimal.schema(2), (BigDecimal) new Column("n", NUMERIC, 12, 2, false, null).convert(SpecialValueDecimal.NOT_A_NUMBER));
@@ -231,6 +240,44 @@ public class UnwritableNumericsTest {
         same("the array a number became", written.getStruct("after").get("n"), List.of(new BigDecimal("1.00")));
         check(!written.schema().field("after").schema().field("n").schema().isOptional(), "a column that is no number any more may be null");
         System.out.println("A column that becomes another type is that type");
+    }
+
+    /** Debezium leaves a NOT NULL column with a default unset when it does not have the value. */
+    private static void keepsAnUnsentDefaultBesideANumber() {
+        Column number = new Column("n", NUMERIC, 12, 2, false, null);
+        Schema row = SchemaBuilder.struct().name("unsent.Value").optional().field("n", number.schema())
+                .field("unsent", SchemaBuilder.string().defaultValue("kept").build()).build();
+        Schema envelope = SchemaBuilder.struct().name("unsent.Envelope")
+                .field("before", row).field("after", row).field("source", SOURCE).field("op", Schema.STRING_SCHEMA).build();
+        Struct change = new Struct(envelope).put("op", "u")
+                .put("source", new Struct(SOURCE).put("name", "shop").put("schema", "public").put("table", "unsent"))
+                .put("after", new Struct(row).put("n", number.convert(SpecialValueDecimal.NOT_A_NUMBER)));
+        Struct written = (Struct) new UnwritableNumerics<SourceRecord>()
+                .apply(new SourceRecord(Map.of(), Map.of(), "unsent", 0, envelope, change)).value();
+        written.validate();
+        same("the NaN", written.getStruct("after").get("n"), null);
+        same("the column beside it", written.getStruct("after").get("unsent"), "kept");
+        System.out.println("A column that Debezium does not have beside a NaN keeps its default");
+    }
+
+    /** With the connector's transforms in their order, as Struct.get is what the converter reads a value with. */
+    private static void neverReadsAsTheDefault(String transforms) {
+        Column column = new Column("n", NUMERIC, 12, 2, true, new BigDecimal("7.00"));
+        SourceRecord record = new Table("chained", column).change(1, null, column.convert(SpecialValueDecimal.NOT_A_NUMBER));
+        for (String type : transforms.split(",")) {
+            record = transform(type).apply(record);
+        }
+        same("NaN in a nullable column with a default, once transformed", ((Struct) record.value()).getStruct("after").get("n"), null);
+        System.out.println("A NaN is never read as the column's default");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Transformation<SourceRecord> transform(String type) {
+        try {
+            return (Transformation<SourceRecord>) Class.forName(type).getConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static void reportsTheColumnsNameInPostgres() {

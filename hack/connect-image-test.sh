@@ -6,8 +6,8 @@
 # a source's connector gives it, must also survive a schema registry that
 # leaves a request unanswered: without a time limit, one lost answer stops a
 # source for good while Kafka Connect says that it runs (docs/cdc.md). And our
-# own converter and transform must write numerics as Debezium does, but for the
-# NaNs and infinities on which it stops a source.
+# own converter and transforms must write numerics as Debezium does, but for the
+# NaNs and infinities on which it stops a source, and nulls as nulls.
 # Usage: hack/connect-image-test.sh [image] (default changeport/connect:local)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -35,6 +35,7 @@ expect io.debezium.connector.postgresql.PostgresConnector source "$debezium"
 expect io.debezium.transforms.ExtractNewRecordState transformation "$debezium"
 expect io.apicurio.registry.utils.converter.AvroConverter converter ""
 expect io.changeport.connect.UnwritableNumerics transformation ""
+expect io.changeport.connect.ExplicitNulls transformation ""
 
 log "Converting messages while the schema registry leaves requests unanswered"
 work=$(mktemp -d)
@@ -43,7 +44,7 @@ trap 'docker rm "$container" >/dev/null; rm -rf "$work"' EXIT
 docker cp -q "$container:/opt/kafka/plugins/apicurio-converter" "$work/converter"
 docker cp -q "$container:/opt/kafka/plugins/debezium-connector-postgres" "$work/debezium"
 docker cp -q "$container:/opt/kafka/libs" "$work/libs"
-cp "$ROOT/hack/RegistryStallTest.java" "$ROOT/hack/UnwritableNumericsTest.java" "$work/"
+cp "$ROOT/hack/RegistryStallTest.java" "$ROOT/hack/UnwritableNumericsTest.java" "$ROOT/hack/ExplicitNullsTest.java" "$work/"
 sed -n 's/^ *value\.converter\.\(apicurio\.[^:]*\): */\1=/p' "$ROOT/internal/provisioning/testdata/kind-dev-sources.golden.yaml" |
   sort -u >"$work/converter.properties"
 [[ -s $work/converter.properties ]] || die "the sources' golden file has no settings of the value converter"
@@ -54,6 +55,16 @@ docker run --rm -v "$work:/work:ro" "$jdk" java -cp "/work/converter/*:/work/lib
   die "the converter does not survive a schema registry that leaves requests unanswered"
 
 log "Converting numerics, with NaNs and infinities among them"
-docker run --rm -v "$work:/work:ro" "$jdk" java -cp "/work/debezium/*:/work/libs/*" /work/UnwritableNumericsTest.java ||
+# The transforms' classes, in the order a source's connector runs them.
+connector=$ROOT/internal/provisioning/testdata/kind-dev-sources.golden.yaml
+transforms=$(for name in $(sed -n 's/^ *transforms: //p' "$connector" | sort -u | tr ',' ' '); do
+  sed -n "s/^ *transforms\.$name\.type: //p" "$connector" | sort -u
+done | paste -sd , -)
+[[ -n $transforms ]] || die "the sources' golden file has no transforms"
+docker run --rm -v "$work:/work:ro" "$jdk" java -cp "/work/debezium/*:/work/libs/*" /work/UnwritableNumericsTest.java "$transforms" ||
   die "numerics are not written as they should be"
+
+log "Converting nulls in columns that have defaults"
+docker run --rm -v "$work:/work:ro" "$jdk" java -cp "/work/debezium/changeport-nulls.jar:/work/converter/*:/work/libs/*" /work/ExplicitNullsTest.java ||
+  die "nulls are not written as nulls"
 log "Connect image test passed: $image has Debezium's Postgres connector $debezium and Apicurio's Avro converter, which neither a registry that does not answer nor a NaN can stop for good"

@@ -96,9 +96,8 @@ Kafka can't, so Changeport leaves these out and keeps everything else
 syncing:
 
 - **In an ordinary column,** the value arrives as null, never as the column's
-  default. If the column doesn't allow null or has a default, it becomes one
-  that allows null and has none in the topic's schema, which the source's page
-  shows as a [change to the table](#what-a-change-does-to-the-apps-that-read-it).
+  default. If the column doesn't allow null, it becomes one that does in the
+  topic's schema, which the source's page shows as a [change to the table](#what-a-change-does-to-the-apps-that-read-it).
   In an array, only that element is null.
 - **In the primary key,** the whole row is left out, as nothing tells it apart
   without its key. A row whose key changes to such a number arrives as

@@ -1310,8 +1310,12 @@ spec:
     # (images/connect/numerics) and only work together.
     converters: numeric
     numeric.type: io.changeport.connect.NumericConverter
-    transforms: numeric
+    # The second writes a null as null, where Apicurio's converter would write
+    # the column's default (images/connect/nulls). It also has to see the nulls
+    # that the first leaves.
+    transforms: numeric,nulls
     transforms.numeric.type: io.changeport.connect.UnwritableNumerics
+    transforms.nulls.type: io.changeport.connect.ExplicitNulls
     # Avro names allow fewer characters than Postgres's.
     schema.name.adjustment.mode: avro
     field.name.adjustment.mode: avro
