@@ -25,10 +25,11 @@ import org.slf4j.LoggerFactory;
 /**
  * Takes the numbers that cannot be written (see {@link NumericConverter}) out
  * of a source's records. In a column, null takes its place; a column that may
- * not be null, or has a default, which a null is read as, becomes one that may
- * and has none, in the schema of its table's messages from then on, until the
- * task starts again. Other tables' schemas stay as they are. A row with one in
- * its key is left out, as nothing tells it apart without.
+ * not be null becomes one that may, and has no default, in the schema of its
+ * table's messages from then on, until the task starts again. Other tables'
+ * schemas stay as they are. A row with one in its key is left out, as nothing
+ * tells it apart without. ExplicitNulls has to follow, which keeps the
+ * null from being read as the column's default.
  *
  * <p>When a row last arrived with one in each column is a metric, which an
  * alert and the console tell the customer from.
@@ -91,7 +92,7 @@ public class UnwritableNumerics<R extends ConnectRecord<R>> implements Transform
             taken.accept(number);
             if (number instanceof Unwritable.Elements elements) {
                 row.put(field, elements.written());
-            } else if (!field.schema().isOptional() || field.schema().defaultValue() != null) {
+            } else if (!field.schema().isOptional()) {
                 tables.computeIfAbsent(topic, t -> new Relaxed()).add(field.name());
             } else {
                 row.put(field, null);
@@ -142,9 +143,11 @@ public class UnwritableNumerics<R extends ConnectRecord<R>> implements Transform
             Struct written = new Struct(row);
             for (Field field : row.fields()) {
                 Object value = original.getWithoutDefault(field.name());
-                if (value instanceof Unwritable) {
-                    value = null;
-                } else if (columns.contains(field.name()) && value instanceof Struct number) {
+                // Not put as null, which a column that only has a default refuses.
+                if (value == null || value instanceof Unwritable) {
+                    continue;
+                }
+                if (columns.contains(field.name()) && value instanceof Struct number) {
                     Struct copied = new Struct(field.schema());
                     number.schema().fields().forEach(part -> copied.put(part.name(), number.get(part)));
                     value = copied;

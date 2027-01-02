@@ -154,7 +154,7 @@ candidate=$(content_tag "$CONNECT_IMAGE" 2>/dev/null) || die "no $CONNECT_IMAGE:
 log "Building the Connect image of $base ($(git rev-parse --short "$base"))"
 git archive "$base" images/connect | tar -x -C "$work"
 candidate_container=$(docker create "$candidate")
-for ours in apicurio-converter/changeport-registry-client.jar debezium-connector-postgres/changeport-numerics.jar; do
+for ours in apicurio-converter/changeport-registry-client.jar debezium-connector-postgres/{changeport-numerics,changeport-nulls}.jar; do
   docker cp -q "$candidate_container:/opt/kafka/plugins/$ours" "$work/images/connect/"
   echo "COPY ${ours#*/} /opt/kafka/plugins/$ours" >>"$work/images/connect/Dockerfile"
 done

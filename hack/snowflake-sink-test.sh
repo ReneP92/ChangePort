@@ -209,9 +209,11 @@ wait_landed orders
 deleted=$(echo "SELECT NAME FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table customers)\" WHERE ID = $((first_id + 1)) AND _CHANGEPORT_DELETED;" | snowflake)
 [[ $deleted == "$marker-deleted" ]] || die "the deleted customer is not marked deleted with its last values: '$deleted'"
 
-log "A table added to the source and the destination lands, its snapshot first"
-pg -c "CREATE TABLE $items (id bigint PRIMARY KEY, note text, amount numeric(10,2), made_at timestamp(3));
-  INSERT INTO $items SELECT g, 'note ' || g, g / 4.0, timestamp '2026-06-01 10:00:00.123' + g * interval '1 hour' FROM generate_series(1, 50) g"
+# Row 50's note, and row 52's sku below, are null although the columns have
+# defaults, which Kafka Connect reads a null as.
+log "A table added to the source and the destination lands, its snapshot first, with its nulls"
+pg -c "CREATE TABLE $items (id bigint PRIMARY KEY, note text DEFAULT 'new', amount numeric(10,2), made_at timestamp(3));
+  INSERT INTO $items SELECT g, CASE WHEN g < 50 THEN 'note ' || g END, g / 4.0, timestamp '2026-06-01 10:00:00.123' + g * interval '1 hour' FROM generate_series(1, 50) g"
 cdcsql -step add -tables "public.$items" | pg
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type json \
   -p "[{\"op\":\"add\",\"path\":\"/spec/tables/-\",\"value\":{\"schema\":\"public\",\"name\":\"$items\"}}]" >/dev/null
@@ -224,11 +226,12 @@ columns=$(warehouse_columns "$items")
 log "Its warehouse table follows its columns as they are added, widened and dropped"
 pg -c "ALTER TABLE $items ADD COLUMN sku text DEFAULT 'none', ALTER COLUMN amount TYPE numeric(14,2), ALTER COLUMN made_at TYPE timestamp(6), DROP COLUMN note;
   UPDATE $items SET sku = 'S' || id, amount = amount + 1000000000 WHERE id <= 5;
-  INSERT INTO $items (id, amount, made_at) VALUES (51, 123456789012.34, '2026-07-01 10:00:00.123456')"
+  INSERT INTO $items (id, amount, made_at) VALUES (51, 123456789012.34, '2026-07-01 10:00:00.123456');
+  INSERT INTO $items (id, amount, made_at, sku) VALUES (52, 52, '2026-07-01 11:00:00', NULL)"
 # The rows unchanged since the column was added hold null in it, not
 # Postgres's default, which Postgres gave them without logging them; the
 # dropped column keeps the values rows had.
-items_pg="SELECT id, CASE WHEN id <= 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 100)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), CASE WHEN id BETWEEN 6 AND 50 THEN 'NULL' ELSE sku END FROM $items ORDER BY id"
+items_pg="SELECT id, CASE WHEN id < 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 100)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), CASE WHEN id BETWEEN 6 AND 50 THEN 'NULL' ELSE coalesce(sku, 'NULL') END FROM $items ORDER BY id"
 items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 100)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL') FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
 wait_landed "$items"
 columns=$(warehouse_columns "$items")
@@ -269,7 +272,7 @@ wait "$writer"
 writer=""
 # The source's rows as they are, the column of a new scale exactly; the
 # dropped column keeps the old rows' values.
-items_pg="SELECT id, CASE WHEN id <= 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 10000)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), coalesce(sku, 'NULL') FROM $items ORDER BY id"
+items_pg="SELECT id, CASE WHEN id < 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 10000)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), coalesce(sku, 'NULL') FROM $items ORDER BY id"
 items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 10000)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL') FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
 wait_landed "$items"
 gone=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$items")\" WHERE ID BETWEEN 40 AND 45;" | snowflake)

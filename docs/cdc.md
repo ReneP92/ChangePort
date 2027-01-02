@@ -357,9 +357,8 @@ only work together:
 - **`UnwritableNumerics`**, a transform that runs before the message is
   written, takes the markers out. A row with one in its key is dropped, with
   its deletes and tombstones. In any other column it writes null. A column
-  that may not be null, or has a default, which Apicurio's converter writes
-  for a null, becomes nullable without one, in that table's schema and until
-  the task starts again; the source controller notes it like a
+  that may not be null becomes nullable, without a default, in that table's
+  schema and until the task starts again; the source controller notes it like a
   `DROP NOT NULL` ([Schema changes](#schema-changes)). Other tables' messages
   pass untouched, with the schemas they had.
 
@@ -378,6 +377,27 @@ they still find any other lost row (snowflake.md, Row counts).
 not send it again, and Debezium has no placeholder for that in a `numeric` or
 a `numeric[]`. As without our converter, it arrives as null, and in a
 `NOT NULL` column it stops the source.
+
+### Nulls in columns with a default
+
+Kafka Connect's records give a column's default in place of its null, and
+Apicurio's converter writes what they give. So a null in a nullable column with
+a default arrived as the default, copied or streamed (CHA-148, seen on
+Apicurio 3.3.3). The converter has a switch against it,
+`ignoreDefaultForNullables`, but no setting for that switch.
+
+A transform of ours, `ExplicitNulls` (`images/connect/nulls`), runs last and
+gives the converter rows whose nulls are nulls. The schemas keep their defaults,
+so nothing changes for consumers but the values. It leaves two things as they
+are:
+
+- Debezium's own fields, such as `source.snapshot`, which is missing from a
+  streamed change and is written as its default, `false`;
+- `NOT NULL` columns, in which a value that Debezium does not have is still
+  written as the default, as a null would stop the source.
+
+A row that arrived with a default before stays so until it changes. A resync of
+its table copies it again with its nulls (snowflake.md).
 
 ### Hanging transactions
 
