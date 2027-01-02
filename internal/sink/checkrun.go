@@ -615,7 +615,7 @@ func (r *checkRun) change(ctx context.Context, topic topicState, record *kgo.Rec
 	if r.table.skips(topic.id, record.Partition, record.Offset) {
 		return rowcount.Change{}, false, nil
 	}
-	change, ok, err := r.checker.decoder.Decode(ctx, Place{Partition: record.Partition, Offset: record.Offset, Partitioned: topic.partitioned()}, record.Key, record.Value)
+	change, ok, err := r.checker.decoder.Decode(ctx, Place{Partition: record.Partition, Offset: record.Offset, Partitioned: topic.partitioned()}, record.Key, record.Value, record.Headers)
 	if err != nil || !ok {
 		return rowcount.Change{}, false, err
 	}

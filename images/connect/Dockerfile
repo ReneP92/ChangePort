@@ -10,7 +10,9 @@
 #   limits how long it waits for the registry (registry-client).
 # Debezium's gets a converter and two transforms of our own: a pair that keeps a
 # NaN from stopping a source (numerics), and one that has a null written as null
-# rather than as its column's default (nulls).
+# rather than as its column's default (nulls). Debezium itself has a patch of ours,
+# which keeps the large values that Postgres does not send with an update
+# (debezium).
 # Build it with just connect-image.
 
 # Strimzi 1.4.0 with Kafka 4.3.1, as images/kafka builds on, pinned by the
@@ -25,6 +27,23 @@ ARG APICURIO_VERSION=3.3.3
 
 # Its Java libraries are the same on every architecture, too.
 FROM --platform=$BUILDPLATFORM ${STRIMZI_KAFKA_IMAGE} AS kafka
+
+# Debezium's sources that our patch changes, from Maven Central as its plugin
+# is, patched. A patch that does not apply to them fails the build.
+FROM --platform=$BUILDPLATFORM alpine/git:2.52.0@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc AS debezium
+ARG DEBEZIUM_VERSION
+ADD --checksum=sha256:661efd15669ff53ed40f10ff77c648a8bd774362670aebbdfc39df9bc14a6d64 \
+    https://repo1.maven.org/maven2/io/debezium/debezium-connector-common/${DEBEZIUM_VERSION}/debezium-connector-common-${DEBEZIUM_VERSION}-sources.jar \
+    /archives/common.jar
+ADD --checksum=sha256:3fa2513019a8732aa8c2156b3c36a95cecd2bbd11657d051ee8835a4a6609855 \
+    https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres/${DEBEZIUM_VERSION}/debezium-connector-postgres-${DEBEZIUM_VERSION}-sources.jar \
+    /archives/postgres.jar
+COPY debezium/unavailable-values.patch /
+RUN mkdir /debezium && unzip -qo /archives/common.jar -d /debezium && unzip -qo /archives/postgres.jar -d /debezium \
+    && git -C /debezium apply /unavailable-values.patch \
+    && sed -n 's|^+++ b/||p' /unavailable-values.patch | while read -r file; do \
+        install -D "/debezium/$file" "/src/$file" || exit 1; \
+    done
 
 # The archives are the same on every architecture, so they are unpacked once
 # on the build machine's own platform.
@@ -52,6 +71,11 @@ RUN javac -Werror -Xlint:all,-processing,-classfile -cp "/plugins/apicurio-conve
 # In the connector's own plugin, whose classes it works with. Kafka Connect's
 # API is not among them, as the worker brings it.
 COPY --from=kafka /opt/kafka/libs /kafka-libs
+# Replaces the patched classes in Debezium's own archives.
+COPY --from=debezium /src /src/debezium
+RUN javac -proc:none -nowarn -cp "/plugins/debezium-connector-postgres/*:/kafka-libs/*" -d /debezium-classes $(find /src/debezium -name "*.java") \
+    && jar --update --file "/plugins/debezium-connector-postgres/debezium-connector-common-${DEBEZIUM_VERSION}.jar" -C /debezium-classes io/debezium/pipeline \
+    && jar --update --file "/plugins/debezium-connector-postgres/debezium-connector-postgres-${DEBEZIUM_VERSION}.jar" -C /debezium-classes io/debezium/connector
 COPY numerics /src/numerics
 RUN javac -proc:none -Werror -Xlint:all,-classfile -cp "/plugins/debezium-connector-postgres/*:/kafka-libs/*" -d /numerics-classes \
         /src/numerics/io/changeport/connect/*.java \

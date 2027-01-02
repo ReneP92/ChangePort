@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hamba/avro/v2"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 // schemas is a registry of the schemas a test gives, by ID.
@@ -31,11 +32,22 @@ func (s schemas) Schema(_ context.Context, id uint32) (avro.Schema, error) {
 // which the capture left out, under the IDs the messages name.
 type captured struct {
 	registry schemas
-	messages []struct {
-		Offset int64  `json:"offset"`
-		Key    string `json:"key"`
-		Value  string `json:"value"`
+	messages []capturedMessage
+}
+
+type capturedMessage struct {
+	Offset int64  `json:"offset"`
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	// Unavailable is its header __debezium.unavailable.after, "" for none.
+	Unavailable string `json:"unavailable"`
+}
+
+func (m capturedMessage) headers() []kgo.RecordHeader {
+	if m.Unavailable == "" {
+		return nil
 	}
+	return []kgo.RecordHeader{{Key: unavailableHeader, Value: []byte(m.Unavailable)}}
 }
 
 func loadCaptured(t *testing.T) captured {
@@ -49,12 +61,8 @@ func loadCaptured(t *testing.T) captured {
 			Subject string          `json:"subject"`
 			Schema  json.RawMessage `json:"schema"`
 		} `json:"references"`
-		Envelope json.RawMessage `json:"envelope"`
-		Messages []struct {
-			Offset int64  `json:"offset"`
-			Key    string `json:"key"`
-			Value  string `json:"value"`
-		} `json:"messages"`
+		Envelope json.RawMessage   `json:"envelope"`
+		Messages []capturedMessage `json:"messages"`
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
@@ -99,7 +107,7 @@ func (c captured) changes(t *testing.T) []Change {
 	decoder := &Decoder{Schemas: c.registry}
 	var changes []Change
 	for _, message := range c.messages {
-		change, ok, err := decoder.Decode(t.Context(), Place{Offset: message.Offset}, decodeBase64(t, message.Key), decodeBase64(t, message.Value))
+		change, ok, err := decoder.Decode(t.Context(), Place{Offset: message.Offset}, decodeBase64(t, message.Key), decodeBase64(t, message.Value), message.headers())
 		if err != nil {
 			t.Fatalf("offset %d: %v", message.Offset, err)
 		}
@@ -145,13 +153,19 @@ func TestDecodeRefusesWhatIsNoChange(t *testing.T) {
 	c := loadCaptured(t)
 	decoder := &Decoder{Schemas: c.registry}
 	value := decodeBase64(t, c.messages[0].Value)
-	for name, message := range map[string]struct{ key, value []byte }{
-		"JSON":                 {nil, []byte(`{"id": 1}`)},
-		"cut short":            {decodeBase64(t, c.messages[0].Key), value[:40]},
-		"a key of no schema":   {[]byte{0, 0, 0, 0, 9, 2}, value},
-		"a value of no schema": {nil, []byte{0, 0, 0, 0, 9, 2}},
+	key := decodeBase64(t, c.messages[0].Key)
+	unreadable := []kgo.RecordHeader{{Key: unavailableHeader, Value: []byte("big")}}
+	for name, message := range map[string]struct {
+		key, value []byte
+		headers    []kgo.RecordHeader
+	}{
+		"JSON":                 {nil, []byte(`{"id": 1}`), nil},
+		"cut short":            {key, value[:40], nil},
+		"a key of no schema":   {[]byte{0, 0, 0, 0, 9, 2}, value, nil},
+		"a value of no schema": {nil, []byte{0, 0, 0, 0, 9, 2}, nil},
+		"an unreadable header": {key, value, unreadable},
 	} {
-		_, _, err := decoder.Decode(t.Context(), Place{}, message.key, message.value)
+		_, _, err := decoder.Decode(t.Context(), Place{}, message.key, message.value, message.headers)
 		if err == nil {
 			t.Errorf("%s: decoded", name)
 		}
@@ -229,35 +243,35 @@ func columnIndex(t *testing.T, table *Table, field string) int {
 	return -1
 }
 
-func TestUnavailableValues(t *testing.T) {
-	numbers := make([]any, len(placeholder))
-	for i := range len(placeholder) {
-		numbers[i] = map[string]any{"int": int32(placeholder[i])}
-	}
-	for name, value := range map[string]any{
-		"text":               placeholder,
-		"text in a union":    map[string]any{"string": placeholder},
-		"bytes":              []byte(placeholder),
-		"text[]":             map[string]any{"array": []any{map[string]any{"string": placeholder}}},
-		"bytea[]":            []any{[]byte(placeholder)},
-		"uuid[]":             []any{"b68a35a7-17ad-35b3-af2a-ae46edb4545a"}, // Java's, by jshell
-		"int[] as its bytes": numbers,
-		"hstore as a map":    map[string]any{"map": map[string]any{placeholder: placeholder}},
+// Debezium has no placeholder for a large value of most types: null, or an
+// empty value, stands for it, which a row may have as well. So the header
+// alone tells, also of a text that reads like the placeholder.
+func TestFoldTakesTheHeadersWordForWhatPostgresDidNotSend(t *testing.T) {
+	table := textTable(t)
+	first := textChange(1, 1, OpCreate, "a")
+	nulled := textChange(2, 1, OpUpdate, nil)
+	nulled.Row["note"] = nil
+	unsent := nulled
+	unsent.Offset, unsent.Unsent = 3, []string{"note"}
+	for _, test := range []struct {
+		what    string
+		changes []Change
+		want    string
+	}{
+		{"a null", []Change{first, nulled}, "null"},
+		{"an unsent value after one the batch has", []Change{first, unsent}, "a"},
+		{"an unsent value after a null", []Change{first, nulled, unsent}, "null"},
+		{"an unsent value alone", []Change{unsent}, "unchanged"},
+		{"the placeholder's text", []Change{textChange(1, 1, OpUpdate, "__debezium_unavailable_value")}, "__debezium_unavailable_value"},
 	} {
-		if !unavailable(value) {
-			t.Errorf("%s: %v is not unavailable", name, value)
+		got := "null"
+		if row := fold(t, table, test.changes)[0]; len(row.Unchanged) > 0 {
+			got = "unchanged"
+		} else if row.Texts[1] != nil {
+			got = *row.Texts[1]
 		}
-	}
-	for name, value := range map[string]any{
-		"another text":       "__debezium",
-		"a one-number array": []any{int64(95)},
-		"another array":      []any{"a", "b"},
-		"null":               nil,
-		"a number":           int64(95),
-		"an hstore":          map[string]any{"a": "b"},
-	} {
-		if unavailable(value) {
-			t.Errorf("%s: %v is unavailable", name, value)
+		if got != test.want {
+			t.Errorf("%s lands as %s, want %s", test.what, got, test.want)
 		}
 	}
 }

@@ -7,6 +7,7 @@ package sink
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hamba/avro/v2"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/ReneP92/changeport/internal/snowflake"
 	"github.com/ReneP92/changeport/internal/tail"
@@ -45,6 +47,10 @@ type Change struct {
 	// Row is the row's columns after the change, by field name, or for a
 	// delete those of the row's key before it; nil for a truncate.
 	Row map[string]any
+	// Unsent are the fields of Row whose values are not the row's, as
+	// Postgres keeps a large value apart and does not send it again with an
+	// update that leaves it alone.
+	Unsent []string
 	// XID is the lower half of the ID of the Postgres transaction that made
 	// the change; 0 for a row a snapshot read.
 	XID uint32
@@ -89,9 +95,6 @@ type Table struct {
 	Fields []string
 	// Key are the indexes of the primary key's columns, in the key's order.
 	Key []int
-	// Placeholders says a change may hold Debezium's placeholder for a value
-	// Postgres did not log, which keeps the warehouse table's value.
-	Placeholders bool
 }
 
 // SameColumns reports whether two versions of a table land alike, as a new
@@ -125,11 +128,28 @@ type Decoder struct {
 // ErrUndecodable is a message that is not a change Changeport can land.
 var ErrUndecodable = errors.New("not a change")
 
+// unavailableHeader is the header in which our patch of Debezium names a
+// change's Unsent fields, as a JSON array (images/connect/debezium).
+const unavailableHeader = "__debezium.unavailable.after"
+
+func unsentFields(headers []kgo.RecordHeader) ([]string, error) {
+	var fields []string
+	for _, header := range headers {
+		if header.Key != unavailableHeader {
+			continue
+		}
+		if err := json.Unmarshal(header.Value, &fields); err != nil {
+			return nil, fmt.Errorf("the header %s: %w", unavailableHeader, err)
+		}
+	}
+	return fields, nil
+}
+
 // Decode decodes a message of a table's topic, or returns false for one
 // without a change: the tombstone after a delete, which Kafka's compaction
 // uses. The registry's errors are returned as they are, to be retried; a
 // message that cannot be decoded is ErrUndecodable.
-func (d *Decoder) Decode(ctx context.Context, at Place, key, value []byte) (Change, bool, error) {
+func (d *Decoder) Decode(ctx context.Context, at Place, key, value []byte, headers []kgo.RecordHeader) (Change, bool, error) {
 	if value == nil {
 		return Change{}, false, nil
 	}
@@ -152,6 +172,9 @@ func (d *Decoder) Decode(ctx context.Context, at Place, key, value []byte) (Chan
 		return change, true, nil
 	case OpRead, OpCreate, OpUpdate:
 		change.Row = record(envelope["after"])
+		if change.Unsent, err = unsentFields(headers); err != nil {
+			return Change{}, false, fmt.Errorf("%w: the change at %s: %w", ErrUndecodable, at, err)
+		}
 	case OpDelete:
 		change.Row = record(envelope["before"])
 	default:
@@ -274,7 +297,7 @@ func tableOf(keySchema, valueSchema avro.Schema) (*Table, error) {
 	if row == nil || !ok {
 		return nil, fmt.Errorf("%w: the schemas are not Debezium's row and key", ErrUndecodable)
 	}
-	table := &Table{Placeholders: true}
+	table := &Table{}
 	postgres := make([]string, len(row.Fields()))
 	for i, field := range row.Fields() {
 		postgres[i] = field.Name()

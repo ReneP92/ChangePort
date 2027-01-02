@@ -1201,7 +1201,7 @@ func (r *tableRun) decode(ctx context.Context, at Place, record *kgo.Record) (Ch
 	if r.destination.Custom {
 		return r.engine.Decoder.DecodeRecord(ctx, r.topic, at, record.Key, record.Value, record.Timestamp)
 	}
-	return r.engine.Decoder.Decode(ctx, at, record.Key, record.Value)
+	return r.engine.Decoder.Decode(ctx, at, record.Key, record.Value, record.Headers)
 }
 
 // flush merges a batch, recording each partition's position as to's, the

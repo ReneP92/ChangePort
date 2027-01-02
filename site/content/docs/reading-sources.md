@@ -41,6 +41,18 @@ change, in Debezium's format:
 A delete is followed by a message with the same key and no value, a
 tombstone.
 
+**Large values that an update left alone aren't in its message.** Postgres
+stores values above about 2 kB, such as a long text, JSON document or array,
+apart from their row, and doesn't send them again when an update changes only
+other columns. The message then has a header, `__debezium.unavailable.after`,
+with those columns' names as a JSON array, such as `["description"]`. Keep the
+values you already have for them. If the update changed the row's primary key,
+which arrives as a delete and an insert, they are under the old key, which the
+insert's header `__debezium.oldkey` holds. What `after` holds instead isn't the
+row's value: it may be null, empty, the column's default or the text
+`__debezium_unavailable_value`. Most clients give a message's headers beside
+its key and value, such as `record.headers()` in Java.
+
 Columns keep their types where Avro has one, such as `bigint` and `text`. A
 `numeric` with a precision, such as `numeric(10, 2)`, arrives as a decimal,
 which the examples print as its digits, such as `6.50`. One without, whose

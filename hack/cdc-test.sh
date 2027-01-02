@@ -9,7 +9,8 @@
 # gateway, which refuses changes to the source's schemas, paths it doesn't
 # serve and wrong credentials; a stopped source keeps its slot and catches up once it runs
 # again; an added table's rows arrive, and only its; a NaN in a key or a
-# column that may not be null stops nothing; a removed table stops
+# column that may not be null stops nothing; nor does a large value that
+# Postgres does not send again, which a copy does not lose either; a removed table stops
 # streaming and keeps its topic; and deleting the source drops its slot and
 # its credentials.
 # Usage: hack/cdc-test.sh [customer-id] (default demo)
@@ -30,8 +31,12 @@ tables=public.customers,public.orders
 invoices="invoices_$id"
 # A table of the test's own with numbers that Kafka's decimals cannot hold.
 readings="readings_$id"
+# A table of the test's own with values that Postgres keeps apart from the row.
+documents="documents_$id"
+# Another, whose columns change while it is copied.
+drafts="drafts_$id"
 # Every table the source has at some point, for cleaning up.
-all_tables="public.customers,public.orders,public.$invoices,public.$readings"
+all_tables="public.customers,public.orders,public.$invoices,public.$readings,public.$documents,public.$drafts"
 marker="cdc-$RANDOM"
 work=$(mktemp -d)
 
@@ -92,16 +97,18 @@ cleanup() {
   # A failure keeps what the source said before it goes.
   # shellcheck disable=SC2181 # the exit status of the script, on EXIT
   (($? == 0)) || keep_source_diagnostics "$namespace" "$source_name"
+  # The writers beside the copy, which hold a transaction open.
+  pg -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query ~ '^DO .*(documents|drafts)_${id}_copied' AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
   delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "$all_tables" | pg >/dev/null 2>&1 || true
-  pg -c "DROP TABLE IF EXISTS $invoices, $readings" >/dev/null 2>&1 || true
+  pg -c "DROP TABLE IF EXISTS $invoices, $readings, $documents, ${documents}_copied, $drafts, ${drafts}_copied; DROP TYPE IF EXISTS mood_$id; DROP DOMAIN IF EXISTS scores_$id" >/dev/null 2>&1 || true
   pg -c "DELETE FROM customers WHERE id >= 910001" >/dev/null 2>&1 || true
   kafka kafka-topics.sh --command-config /config/client.properties --delete --if-exists --topic "$own" >/dev/null 2>&1 || true
   # The source's topics stay, as the customer's, once it is gone: the
   # customer's user may delete them as soon as Strimzi lifts the source's
   # deny rule. Its signals, notifications and heartbeats go with it.
-  delete_source_topics "$source_name.public.customers" "$source_name.public.orders" "$source_name.public.$invoices" "$source_name.public.$readings"
+  delete_source_topics "$source_name.public.customers" "$source_name.public.orders" "$source_name.public.$invoices" "$source_name.public.$readings" "$source_name.public.$documents" "$source_name.public.$drafts"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -275,43 +282,55 @@ kafka kafka-topics.sh --command-config /config/client.properties --delete --topi
 
 log "A client decodes the messages through the registry gateway, with the customer's credentials"
 prepare_registry_client "$customer" "$work"
-cat >"$work/decode.py" <<'PYTHON'
-# Reads a topic as a customer's consumer would, decoding its Avro through the
-# registry gateway, then checks what the gateway refuses.
-import json, os, sys, urllib.error, urllib.request, base64, ssl
+cat >"$work/topics.py" <<'PYTHON'
+# Reads topics as a customer's consumer would, decoding their Avro through the
+# registry gateway.
+import os, sys
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartition
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
 from confluent_kafka.serialization import MessageField, SerializationContext
 
-registry_url, user, password, topic = os.environ["REGISTRY"], os.environ["KAFKA_USERNAME"], os.environ["KAFKA_PASSWORD"], os.environ["TOPIC"]
+registry_url, user, password = os.environ["REGISTRY"], os.environ["KAFKA_USERNAME"], os.environ["KAFKA_PASSWORD"]
 # Every call has a timeout, so that a gateway that hangs fails the test.
 registry = SchemaRegistryClient({"url": registry_url, "basic.auth.user.info": f"{user}:{password}", "ssl.ca.location": "/config/ca.crt", "timeout": 30})
 deserialize = AvroDeserializer(registry)
-consumer = Consumer({
-    "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"], "security.protocol": "SASL_SSL", "sasl.mechanisms": "SCRAM-SHA-512",
-    "sasl.username": user, "sasl.password": password, "ssl.ca.location": "/config/ca.crt",
-    "group.id": "cdc-test-unused", "enable.auto.commit": False,
-    # The connector writes in transactions: the consumer reads committed
-    # messages, librdkafka's default, and says when it reaches the last
-    # stable offset, as the offsets count the transactions' markers too.
-    "isolation.level": "read_committed", "enable.partition.eof": True,
-})
-consumer.assign([TopicPartition(topic, 0, OFFSET_BEGINNING)])
-read = 0
-while True:
-    message = consumer.poll(30)
-    if message is None:
-        sys.exit(f"read {read} messages, then nothing for 30 seconds")
-    if message.error() and message.error().code() == KafkaError._PARTITION_EOF:
-        break
-    if message.error():
-        sys.exit(str(message.error()))
-    read += 1
-    key = deserialize(message.key(), SerializationContext(topic, MessageField.KEY))
-    value = deserialize(message.value(), SerializationContext(topic, MessageField.VALUE)) if message.value() else None
+
+# messages yields the key, value and headers of each message of a topic.
+def messages(topic):
+    consumer = Consumer({
+        "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"], "security.protocol": "SASL_SSL", "sasl.mechanisms": "SCRAM-SHA-512",
+        "sasl.username": user, "sasl.password": password, "ssl.ca.location": "/config/ca.crt",
+        "group.id": "cdc-test-unused", "enable.auto.commit": False,
+        # The connector writes in transactions: the consumer reads committed
+        # messages, librdkafka's default, and says when it reaches the last
+        # stable offset, as the offsets count the transactions' markers too.
+        "isolation.level": "read_committed", "enable.partition.eof": True,
+    })
+    consumer.assign([TopicPartition(topic, 0, OFFSET_BEGINNING)])
+    read = 0
+    while True:
+        message = consumer.poll(30)
+        if message is None:
+            sys.exit(f"read {read} messages of {topic}, then nothing for 30 seconds")
+        if message.error() and message.error().code() == KafkaError._PARTITION_EOF:
+            break
+        if message.error():
+            sys.exit(str(message.error()))
+        read += 1
+        key = deserialize(message.key(), SerializationContext(topic, MessageField.KEY))
+        value = deserialize(message.value(), SerializationContext(topic, MessageField.VALUE)) if message.value() else None
+        yield key, value, dict(message.headers() or [])
+    consumer.close()
+PYTHON
+cat >"$work/decode.py" <<'PYTHON'
+# Prints a topic's messages, then checks what the registry gateway refuses.
+import json, os, sys, urllib.error, urllib.request, base64, ssl
+from topics import messages, password, registry_url, user
+
+topic = os.environ["TOPIC"]
+for key, value, _ in messages(topic):
     print(json.dumps({"key": key, "value": value}, default=str))
-consumer.close()
 
 # send returns the gateway's status and its error's message, if any.
 def send(method, path, credentials):
@@ -357,10 +376,15 @@ print("GATEWAY CHECKS PASSED")
 PYTHON
 username=$(sed -nE 's/.*username="([^"]+)".*/\1/p' "$work/client.properties")
 kafka_password=$(sed -nE 's/.*password="([^"]+)".*/\1/p' "$work/client.properties")
-decoded=$(docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" \
-  -e "REGISTRY=https://$REGISTRY_HOST" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=$username" -e "KAFKA_PASSWORD=$kafka_password" \
-  -e "TOPIC=$customers_topic" "$PYTHON_IMAGE" sh -c \
-  "pip install -q --root-user-action=ignore --disable-pip-version-check 'confluent-kafka[avro]==$CONFLUENT_KAFKA_PYTHON' && python /config/decode.py" 2>&1) ||
+# Runs a Python program of $work with the customer's credentials, for a topic
+# and, if it asks for them, its table's number of rows.
+python_client() {
+  docker run "${KAFKA_CLIENT[@]}" "${REGISTRY_CLIENT[@]}" \
+    -e "REGISTRY=https://$REGISTRY_HOST" -e "KAFKA_BOOTSTRAP=$bootstrap" -e "KAFKA_USERNAME=$username" -e "KAFKA_PASSWORD=$kafka_password" \
+    -e "TOPIC=$2" -e "ROWS=${3:-}" "$PYTHON_IMAGE" sh -c \
+    "pip install -q --root-user-action=ignore --disable-pip-version-check 'confluent-kafka[avro]==$CONFLUENT_KAFKA_PYTHON' && python /config/$1" 2>&1
+}
+decoded=$(python_client decode.py "$customers_topic") ||
   die "decoding through the registry gateway failed:"$'\n'"$decoded"
 grep -q "GATEWAY CHECKS PASSED" <<<"$decoded" || die "the registry gateway's checks did not finish:"$'\n'"$decoded"
 if ! grep -q "\"name\": \"$marker-updated\"" <<<"$decoded" || ! grep -q "\"value\": null" <<<"$decoded"; then
@@ -391,9 +415,11 @@ wait_message "$customers_topic" "$marker-while-stopped"
 pg -c "DELETE FROM customers WHERE id = 900002"
 
 # Waits until a table's snapshot is in a state.
+# Waits for a table's copy. Its signal can get lost, and is sent again after five
+# minutes (docs/cdc.md, Snapshots).
 wait_snapshot() {
   local state
-  for _ in $(seq 60); do
+  for _ in $(seq 150); do
     state=$(source_field ".status.tables[?(@.name==\"$1\")].snapshot")
     [[ $state == "$2" ]] && return
     sleep 4
@@ -456,9 +482,174 @@ done
 [[ $left_out == 3 ]] || die "VictoriaMetrics has '$left_out' columns of $readings with numbers left out, want sensor, hour and amount due?"
 check_alerts "$customer" "$source_name" PostgresSourceNumbersLeftOut
 
+log "Large values that an update leaves, which Postgres does not send again, stop nothing and are named, and a copy loses none"
+# Each of these types as a column that may be null and one that may not, with
+# values that Postgres keeps apart from the row, however small.
+pg -c "CREATE TYPE mood_$id AS ENUM ('fine'); CREATE DOMAIN scores_$id AS float8[]"
+large_types=(text json jsonb xml tsvector bytea varbit 'bit(4000)' numeric 'numeric(900,2)' path polygon numrange 'text[]' 'varchar(9)[]' 'json[]' 'uuid[]' 'bytea[]'
+  'smallint[]' 'integer[]' 'bigint[]' 'real[]' 'float8[]' 'numeric[]' 'numeric(9,2)[]' 'boolean[]' 'date[]' 'time[]' 'timetz[]' 'timestamp[]' 'timestamptz[]'
+  'inet[]' 'int4range[]' "mood_${id}[]" "scores_$id")
+large_columns=(body) definitions=("body text") values=("'$marker-document-' || g || '-' || repeat('x', 400)")
+for i in "${!large_types[@]}"; do
+  type=${large_types[$i]}
+  case $type in
+  text) value="repeat('x', 400)" ;;
+  json | jsonb) value="to_json(repeat('x', 400))::$type" ;;
+  xml) value="('<a>' || repeat('x', 400) || '</a>')::xml" ;;
+  tsvector) value="(SELECT string_agg('w' || n, ' ') FROM generate_series(1, 90) n)::tsvector" ;;
+  bytea) value="decode(repeat('ab', 400), 'hex')" ;;
+  varbit | 'bit(4000)') value="repeat('10', 2000)::$type" ;;
+  numeric | 'numeric(900,2)') value="repeat('9', 800)::$type" ;;
+  path) value="polygon(40, circle(point(0, 0), 5))::path" ;;
+  polygon) value="polygon(40, circle(point(0, 0), 5))" ;;
+  numrange) value="numrange(1, repeat('9', 800)::numeric)" ;;
+  'json[]') value="array_fill('{}'::json, ARRAY[200])" ;;
+  'uuid[]') value="array_fill(gen_random_uuid(), ARRAY[200])" ;;
+  'bytea[]') value="array_fill('ab'::bytea, ARRAY[200])" ;;
+  'boolean[]') value="array_fill(true, ARRAY[200])" ;;
+  'date[]' | 'timestamp[]' | 'timestamptz[]') value="array_fill('2026-01-01'::${type%??}, ARRAY[200])" ;;
+  'time[]' | 'timetz[]') value="array_fill('10:00'::${type%??}, ARRAY[200])" ;;
+  'inet[]') value="array_fill('10.0.0.1'::inet, ARRAY[200])" ;;
+  'int4range[]') value="array_fill('[1,5)'::int4range, ARRAY[200])" ;;
+  "mood_${id}[]") value="array_fill('fine'::mood_$id, ARRAY[200])" ;;
+  *) value="array_fill(1, ARRAY[200])::$type" ;;
+  esac
+  large_columns+=("optional_$i" "required_$i")
+  definitions+=("optional_$i $type" "required_$i $type NOT NULL")
+  values+=("$value" "$value")
+done
+pg -c "CREATE TABLE $documents (id int PRIMARY KEY, n int NOT NULL, $(IFS=,; echo "${definitions[*]}")) WITH (toast_tuple_target = 128);
+  ALTER TABLE $documents $(printf 'ALTER %s SET STORAGE EXTERNAL,' "${large_columns[@]}" | sed 's/,$//');
+  INSERT INTO $documents SELECT g, 0, $(IFS=,; echo "${values[*]}") FROM generate_series(1, 20) g"
+# While a transaction that has written stays open, and the source has read a
+# change made after it began, Debezium holds the rows it copied until the next
+# change of a synced table, and drops those that it changes. Opens such a
+# transaction until the table is copied, and runs the SQL beside it every so many
+# seconds.
+declare -a writers
+start_writers() {
+  local table=$1 copied="EXIT WHEN (SELECT count(*) FROM pg_class WHERE relname = '${1}_copied') > 0"
+  pg -c "DO \$\$ BEGIN PERFORM pg_current_xact_id(); FOR i IN 1..3000 LOOP PERFORM pg_sleep(0.5); $copied; END LOOP; END \$\$" &
+  writers=($!)
+  sleep 2
+  pg -c "UPDATE customers SET name = name WHERE id = (SELECT min(id) FROM customers)"
+  pg -c "DO \$\$ BEGIN FOR i IN 1..3000 LOOP $2; PERFORM pg_sleep($3); COMMIT; $copied; END LOOP; END \$\$" &
+  writers+=($!)
+}
+end_writers() {
+  local writer
+  pg -c "CREATE TABLE ${1}_copied ()"
+  for writer in "${writers[@]}"; do
+    wait "$writer" || die "a writer beside the copy of $1 failed"
+  done
+}
+add_table() {
+  kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type json \
+    -p "[{\"op\":\"add\",\"path\":\"/spec/tables/-\",\"value\":{\"schema\":\"public\",\"name\":\"$1\"}}]" >/dev/null
+}
+# How many copied rows Debezium dropped for a newer change.
+superseded() { kubectl -n "$namespace" logs changeport-connect-connect-0 | grep -c "Removed .* from window" || true; }
+cdcsql -step add -tables "public.$documents" | pg
+superseded_before=$(superseded)
+start_writers "$documents" "UPDATE $documents SET n = n + 1" 0.5
+add_table "$documents"
+wait_snapshot "$documents" Done
+end_writers "$documents"
+wait_phase Streaming
+[[ $(superseded) -gt $superseded_before ]] || die "no update came while a row of $documents was copied, so the test shows nothing"
+
+# Every change sends a batch of about 1,000 copied rows, so the table has several,
+# and each update of it comes with a column that goes, which moves those after it.
+# Every 500th row is large.
+# Before that, the worker is killed, and the first change that the restarted
+# source reads is one of the table, whose serial key Postgres announces otherwise
+# than its catalog has it: the source reads the batch it holds again, and only that.
+log "Nor does a copy lose, mix up or repeat rows when its worker is killed and columns are dropped meanwhile"
+spares=20
+pg -c "CREATE TABLE $drafts (id serial PRIMARY KEY, n int NOT NULL, $(printf "spare_%s text DEFAULT 'spare', " $(seq $spares)) title text, body text);
+  ALTER TABLE $drafts ALTER title SET STORAGE EXTERNAL, ALTER body SET STORAGE EXTERNAL;
+  INSERT INTO $drafts (id, n, title, body) SELECT g, 0, repeat('title ' || g, size), repeat('body ' || g, size) FROM generate_series(1, 12000) g, LATERAL (SELECT CASE WHEN g % 500 = 0 THEN 400 ELSE 1 END) s(size)"
+cdcsql -step add -tables "public.$drafts" | pg
+start_writers "$drafts" "UPDATE customers SET name = name WHERE id = (SELECT min(id) FROM customers)" 5
+add_table "$drafts"
+rows_copied() { source_field ".status.tables[?(@.name==\"$drafts\")].rowsCopied"; }
+for _ in $(seq 600); do
+  [[ $(rows_copied) -ge 3000 ]] && break
+  sleep 1
+done
+[[ $(rows_copied) -ge 3000 ]] || die "fewer than 3,000 rows of $drafts were read after 10 minutes"
+kubectl -n "$namespace" delete pod changeport-connect-connect-0 --grace-period=0 --force >/dev/null 2>&1 ||
+  die "could not kill the Connect worker's pod changeport-connect-connect-0"
+pg -c "UPDATE $drafts SET n = 0 WHERE id % 500 = 0"
+read_again() { kubectl -n "$namespace" logs changeport-connect-connect-0 2>/dev/null | grep -c "Table 'public.$drafts' changed while rows of it were copied" || true; }
+for _ in $(seq 300); do
+  [[ $(read_again) -gt 0 ]] && break
+  sleep 1
+done
+read_again_before=$(read_again)
+[[ $read_again_before -gt 0 ]] || die "the restarted source did not read a batch of $drafts again after 5 minutes"
+pg -c "DO \$\$ BEGIN FOR i IN 1..$spares LOOP EXECUTE 'ALTER TABLE $drafts DROP COLUMN spare_' || i; UPDATE $drafts SET n = i WHERE id % 500 = 0; COMMIT; PERFORM pg_sleep(0.5); COMMIT; END LOOP; END \$\$"
+wait_snapshot "$drafts" Done
+end_writers "$drafts"
+wait_phase Streaming
+
+# An insert has every value: a second row made from each, to compare with what
+# a consumer has of the first, going by the header.
+pg -c "UPDATE $documents SET n = -1 WHERE id = 1;
+  INSERT INTO $documents SELECT id + 100000, n, $(IFS=,; echo "${large_columns[*]}") FROM $documents ORDER BY id;
+  INSERT INTO $drafts SELECT id + 100000, n, title, body FROM $drafts ORDER BY id"
+cat >"$work/large.py" <<'PYTHON'
+import json, os, sys
+from collections import Counter
+from topics import messages
+
+topic = os.environ["TOPIC"]
+rows, unavailable, sent, copied = {}, [], [], Counter()
+for key, value, headers in messages(topic):
+    if value is None or value["after"] is None:
+        continue
+    row, before = value["after"], rows.get(key["id"], {})
+    unavailable = json.loads(headers.get("__debezium.unavailable.after", b"[]"))
+    sent.append((key["id"], {name: value for name, value in row.items() if name not in ("id", "n", *unavailable)}))
+    copied[key["id"]] += value["op"] == "r"
+    for name in unavailable:
+        row[name] = before.get(name, "never arrived")
+    if row["n"] == -1 and key["id"] == 1:
+        print("named:", json.dumps(unavailable))
+    rows[key["id"]] = row
+originals = [id for id in rows if id < 100000]
+if len(originals) != int(os.environ["ROWS"]) or len(rows) != 2 * len(originals):
+    sys.exit(f"{topic} has {len(originals)} rows, and {len(rows) - len(originals)} made from them")
+wrong = [(id, name) for id in originals for name, want in rows[id + 100000].items() if name not in ("id", "n") and rows[id][name] != want]
+if wrong:
+    sys.exit(f"{topic} has wrong values, such as of {wrong[:5]}: {str([rows[id].get(name) for id, name in wrong[:3]])[:400]}")
+# A later message of a row would hide a wrong one.
+wrong = [(id, name) for id, row in sent if id < 100000 for name, value in row.items() if value != rows[id + 100000].get(name, value)]
+if wrong:
+    sys.exit(f"{topic} has messages with wrong values, such as of {wrong[:5]}")
+repeated = [id for id, times in copied.items() if times > 1]
+if repeated:
+    sys.exit(f"{topic} has {len(repeated)} rows copied more than once, such as {repeated[:5]}")
+print("ROWS ARE COMPLETE")
+PYTHON
+for table in "$documents 20" "$drafts 12000"; do
+  read -r table count <<<"$table"
+  for _ in $(seq 20); do
+    rows=$(python_client large.py "$source_name.public.$table" "$count") && break
+    sleep 3
+  done
+  grep -q "ROWS ARE COMPLETE" <<<"$rows" || die "$rows"
+  [[ $table != "$documents" ]] || named=$(sed -n 's/^named: //p' <<<"$rows")
+done
+[[ $(jq -c . <<<"$named") == "$(printf '%s\n' "${large_columns[@]}" | jq -Rnc '[inputs]')" ]] ||
+  die "the update names the columns it has no values of as '$named', want ${large_columns[*]}"
+
+[[ $(read_again) -gt $read_again_before ]] ||
+  die "$drafts did not change while its rows were copied, so the test shows nothing"
+
 log "A removed table stops streaming, and keeps its topic"
 orders_before=$(message_count "$source_name.public.orders")
-cdcsql -step remove -tables "public.orders,public.$readings" -remaining "public.customers,public.$invoices" | pg
+cdcsql -step remove -tables "public.orders,public.$readings,public.$documents,public.$drafts" -remaining "public.customers,public.$invoices" | pg
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type merge \
   -p "{\"spec\":{\"tables\":[{\"schema\":\"public\",\"name\":\"customers\"},{\"schema\":\"public\",\"name\":\"$invoices\"}]}}" >/dev/null
 for _ in $(seq 30); do

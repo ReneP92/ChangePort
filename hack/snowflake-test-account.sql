@@ -7,13 +7,13 @@
 
 USE ROLE ACCOUNTADMIN;
 
--- The account stops at 50 credits a month: a warning email to the account
+-- The account stops at 100 credits a month: a warning email to the account
 -- admins at 75%, its warehouses suspended once running queries finish at
 -- 100%, and at once at 110%. The tests check the quota before they use the
 -- account (cmd/snowflakesql -step quota).
 CREATE RESOURCE MONITOR IF NOT EXISTS CHANGEPORT_MONTHLY
-  WITH CREDIT_QUOTA = 50 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY;
-ALTER RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 50
+  WITH CREDIT_QUOTA = 100 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY;
+ALTER RESOURCE MONITOR CHANGEPORT_MONTHLY SET CREDIT_QUOTA = 100
   TRIGGERS ON 75 PERCENT DO NOTIFY
            ON 100 PERCENT DO SUSPEND
            ON 110 PERCENT DO SUSPEND_IMMEDIATE;

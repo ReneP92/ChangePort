@@ -564,7 +564,7 @@ matter, as CI's runners are not in AWS. It holds nothing but the tests'
 objects, set up by `hack/snowflake-test-account.sql`, which an account admin
 runs in a Snowsight worksheet:
 
-- **A cap:** the resource monitor `CHANGEPORT_MONTHLY` stops the account at 50
+- **A cap:** the resource monitor `CHANGEPORT_MONTHLY` stops the account at 100
   credits a month, warning the account admins at 75%. The test role may see
   the monitor, and the tests that use the account check it first (`go run
   ./cmd/snowflakesql -step quota`): they fail when the monitor doesn't cap
