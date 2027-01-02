@@ -151,11 +151,15 @@ type change struct {
 	op   Op
 	id   int64
 	note string
+	// unsent says Postgres did not send the note again with the update, which
+	// left it as it was.
+	unsent bool
 }
 
 func read(id int64, note string) change   { return change{op: OpRead, id: id, note: note} }
 func insert(id int64, note string) change { return change{op: OpCreate, id: id, note: note} }
 func update(id int64, note string) change { return change{op: OpUpdate, id: id, note: note} }
+func updateBeside(id int64) change        { return change{op: OpUpdate, id: id, unsent: true} }
 func remove(id int64) change              { return change{op: OpDelete, id: id} }
 func truncate() change                    { return change{op: OpTruncate} }
 
@@ -177,10 +181,14 @@ func (s *source) poll(changes ...change) {
 			envelope.Source.TxID = &xid
 		}
 		var key []byte
-		switch c.op {
-		case OpTruncate:
+		var headers []kgo.RecordHeader
+		switch {
+		case c.unsent:
+			envelope.After = &noteRow{ID: c.id}
+			headers = []kgo.RecordHeader{{Key: unavailableHeader, Value: []byte(`["note"]`)}}
+		case c.op == OpTruncate:
 			clear(s.rows)
-		case OpDelete:
+		case c.op == OpDelete:
 			envelope.Before = &noteRow{ID: c.id, Note: s.rows[c.id]}
 			delete(s.rows, c.id)
 		default:
@@ -195,7 +203,7 @@ func (s *source) poll(changes ...change) {
 			key = encode(s.t, notesKeyID, notesKey, noteKey{ID: c.id})
 		}
 		partition := s.partitionOf(c)
-		records, logs = append(records, &kgo.Record{Key: key, Value: encode(s.t, notesValueID, notesValue, envelope), Partition: partition}), append(logs, &c)
+		records, logs = append(records, &kgo.Record{Key: key, Value: encode(s.t, notesValueID, notesValue, envelope), Headers: headers, Partition: partition}), append(logs, &c)
 		if c.op == OpDelete {
 			// The tombstone after a delete, for compaction.
 			records, logs = append(records, &kgo.Record{Key: key, Partition: partition}), append(logs, nil)
@@ -219,7 +227,7 @@ func (s *source) deliverAgain(n int) {
 	s.t.Helper()
 	var records []*kgo.Record
 	for _, r := range s.sent[len(s.sent)-n:] {
-		records = append(records, &kgo.Record{Key: r.Key, Value: r.Value, Partition: r.Partition})
+		records = append(records, &kgo.Record{Key: r.Key, Value: r.Value, Headers: r.Headers, Partition: r.Partition})
 	}
 	s.write(records)
 	s.logged(records, s.sentChanges[len(s.sentChanges)-n:])

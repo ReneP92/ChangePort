@@ -122,8 +122,12 @@ orders_sql="SELECT id, customer_id, (amount * 100)::bigint, status FROM orders O
 # The test's own table, whose columns change: what Postgres has, and what
 # its warehouse table should hold, with NULL for a null, as cmd/snowflakesql
 # prints one; T stands for the warehouse table.
-items_pg="SELECT id, coalesce(note, 'NULL'), (amount * 100)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US') FROM $items ORDER BY id"
-items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 100)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6') FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
+# Its arrays are large enough for Postgres to keep them apart from the row, so
+# the updates below, which leave them alone, do not send them again.
+large_pg="coalesce((scores[1] * 100)::bigint, -1), coalesce((weights[1] * 100)::bigint, -1)"
+large_sf="COALESCE((SCORES[0]::FLOAT * 100)::NUMBER, -1), COALESCE((WEIGHTS[0]::FLOAT * 100)::NUMBER, -1)"
+items_pg="SELECT id, coalesce(note, 'NULL'), (amount * 100)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), $large_pg FROM $items ORDER BY id"
+items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 100)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), $large_sf FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
 warehouse_table() { field snowflakedestination "$destination" ".status.tables[?(@.name==\"$1\")].warehouseTable"; }
 warehouse() {
   local table
@@ -212,8 +216,11 @@ deleted=$(echo "SELECT NAME FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table
 # Row 50's note, and row 52's sku below, are null although the columns have
 # defaults, which Kafka Connect reads a null as.
 log "A table added to the source and the destination lands, its snapshot first, with its nulls"
-pg -c "CREATE TABLE $items (id bigint PRIMARY KEY, note text DEFAULT 'new', amount numeric(10,2), made_at timestamp(3));
-  INSERT INTO $items SELECT g, CASE WHEN g < 50 THEN 'note ' || g END, g / 4.0, timestamp '2026-06-01 10:00:00.123' + g * interval '1 hour' FROM generate_series(1, 50) g"
+pg -c "CREATE TABLE $items (id bigint PRIMARY KEY, note text DEFAULT 'new', amount numeric(10,2), made_at timestamp(3),
+    scores float8[], weights float8[] NOT NULL DEFAULT '{}');
+  ALTER TABLE $items ALTER scores SET STORAGE EXTERNAL, ALTER weights SET STORAGE EXTERNAL;
+  INSERT INTO $items SELECT g, CASE WHEN g < 50 THEN 'note ' || g END, g / 4.0, timestamp '2026-06-01 10:00:00.123' + g * interval '1 hour',
+    CASE WHEN g < 50 THEN array_fill(g + 0.5, ARRAY[400]) END, array_fill(g + 0.25, ARRAY[400]) FROM generate_series(1, 50) g"
 cdcsql -step add -tables "public.$items" | pg
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type json \
   -p "[{\"op\":\"add\",\"path\":\"/spec/tables/-\",\"value\":{\"schema\":\"public\",\"name\":\"$items\"}}]" >/dev/null
@@ -221,9 +228,9 @@ kubectl -n "$namespace" patch snowflakedestination "$destination" --type json \
   -p "[{\"op\":\"add\",\"path\":\"/spec/tables/-\",\"value\":{\"schema\":\"public\",\"name\":\"$items\"}}]" >/dev/null
 wait_landed "$items"
 columns=$(warehouse_columns "$items")
-[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT\nAMOUNT NUMBER(10,2)\nMADE_AT TIMESTAMP_NTZ(6)' ]] || die "the added table's warehouse table has the columns:"$'\n'"$columns"
+[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT\nAMOUNT NUMBER(10,2)\nMADE_AT TIMESTAMP_NTZ(6)\nSCORES ARRAY\nWEIGHTS ARRAY' ]] || die "the added table's warehouse table has the columns:"$'\n'"$columns"
 
-log "Its warehouse table follows its columns as they are added, widened and dropped"
+log "Its warehouse table follows its columns as they are added, widened and dropped, and keeps large values that updates left alone"
 pg -c "ALTER TABLE $items ADD COLUMN sku text DEFAULT 'none', ALTER COLUMN amount TYPE numeric(14,2), ALTER COLUMN made_at TYPE timestamp(6), DROP COLUMN note;
   UPDATE $items SET sku = 'S' || id, amount = amount + 1000000000 WHERE id <= 5;
   INSERT INTO $items (id, amount, made_at) VALUES (51, 123456789012.34, '2026-07-01 10:00:00.123456');
@@ -231,11 +238,11 @@ pg -c "ALTER TABLE $items ADD COLUMN sku text DEFAULT 'none', ALTER COLUMN amoun
 # The rows unchanged since the column was added hold null in it, not
 # Postgres's default, which Postgres gave them without logging them; the
 # dropped column keeps the values rows had.
-items_pg="SELECT id, CASE WHEN id < 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 100)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), CASE WHEN id BETWEEN 6 AND 50 THEN 'NULL' ELSE coalesce(sku, 'NULL') END FROM $items ORDER BY id"
-items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 100)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL') FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
+items_pg="SELECT id, CASE WHEN id < 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 100)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), CASE WHEN id BETWEEN 6 AND 50 THEN 'NULL' ELSE coalesce(sku, 'NULL') END, $large_pg FROM $items ORDER BY id"
+items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 100)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL'), $large_sf FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
 wait_landed "$items"
 columns=$(warehouse_columns "$items")
-[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT dropped\nAMOUNT NUMBER(14,2)\nMADE_AT TIMESTAMP_NTZ(6)\nSKU TEXT added' ]] || die "the changed table's warehouse table has the columns:"$'\n'"$columns"
+[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT dropped\nAMOUNT NUMBER(14,2)\nMADE_AT TIMESTAMP_NTZ(6)\nSCORES ARRAY\nWEIGHTS ARRAY\nSKU TEXT added' ]] || die "the changed table's warehouse table has the columns:"$'\n'"$columns"
 for _ in $(seq 20); do
   [[ $(table_state "$items" message) == *"the column SKU was added"* ]] && break
   sleep 6
@@ -272,13 +279,13 @@ wait "$writer"
 writer=""
 # The source's rows as they are, the column of a new scale exactly; the
 # dropped column keeps the old rows' values.
-items_pg="SELECT id, CASE WHEN id < 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 10000)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), coalesce(sku, 'NULL') FROM $items ORDER BY id"
-items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 10000)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL') FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
+items_pg="SELECT id, CASE WHEN id < 50 THEN 'note ' || id ELSE 'NULL' END, (amount * 10000)::bigint, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS.US'), coalesce(sku, 'NULL'), $large_pg FROM $items ORDER BY id"
+items_sf="SELECT ID, COALESCE(NOTE, 'NULL'), (AMOUNT * 10000)::NUMBER, TO_CHAR(MADE_AT, 'YYYY-MM-DD HH24:MI:SS.FF6'), COALESCE(SKU, 'NULL'), $large_sf FROM T WHERE NOT _CHANGEPORT_DELETED ORDER BY ID"
 wait_landed "$items"
 gone=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$items")\" WHERE ID BETWEEN 40 AND 45;" | snowflake)
 [[ $gone == 0 ]] || die "the resynced warehouse table keeps $gone rows deleted before the resync"
 columns=$(warehouse_columns "$items")
-[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT dropped\nMADE_AT TIMESTAMP_NTZ(6)\nSKU TEXT\nAMOUNT NUMBER(18,4)' ]] || die "the resynced table's warehouse table has the columns:"$'\n'"$columns"
+[[ $columns == $'ID NUMBER(38,0)\nNOTE TEXT dropped\nMADE_AT TIMESTAMP_NTZ(6)\nSCORES ARRAY\nWEIGHTS ARRAY\nSKU TEXT\nAMOUNT NUMBER(18,4)' ]] || die "the resynced table's warehouse table has the columns:"$'\n'"$columns"
 granted=$(echo "SHOW GRANTS ON TABLE CHANGEPORT_TEST.\"$schema\".\"$(warehouse_table "$items")\";" | snowflake)
 awk -F'\t' '$2 == "SELECT" && $6 == "PUBLIC" { found = 1 } END { exit !found }' <<<"$granted" || die "the resync lost the grant on the warehouse table:"$'\n'"$granted"
 copies=$(echo "SELECT COUNT(*) FROM CHANGEPORT_TEST.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '$schema' AND STARTSWITH(TABLE_NAME, '_CHANGEPORT_RESYNC_');" | snowflake)

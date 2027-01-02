@@ -271,16 +271,22 @@ drops them. A destination that is deleted leaves them in place.
   one the table never had.
 - **Unchanged large values:** Postgres keeps a large value (above about
   2 kB, such as a long text, JSON document or array) out of line, and an
-  update that leaves it alone does not log it. Debezium writes
-  `__debezium_unavailable_value` in its place. Folding a key's changes, the
-  sink takes such a column's value from the batch's latest change that has
+  update that leaves it alone does not send it. The change names such
+  columns in a header, `__debezium.unavailable.after`, from our patch of
+  Debezium ([cdc.md](cdc.md#large-values-that-postgres-does-not-send)).
+  The sink goes by the header alone, as what stands for the value in the row
+  may be a null or an empty value. Folding a key's changes, the sink takes
+  such a column's value from the batch's latest change that has
   it, such as the insert before the update, and records the columns no
   change of the batch has in a column of the batch table; the MERGE keeps
   those columns' warehouse values:
   `NOTES = IFF(ARRAY_CONTAINS('NOTES'::VARIANT, S._UNCHANGED), T.NOTES, S.NOTES)`.
-  Were the row in neither, which a snapshot's ordering rules out, the column
-  would be null until the row's next change of it. Tables need no
-  `REPLICA IDENTITY FULL`.
+  Were the row in neither, the column would be null until its value next
+  changes, as it is after an update that changes the row's primary key
+  ([cdc.md](cdc.md#large-values-that-postgres-does-not-send)). Otherwise a
+  copy and the changes during it have every row's values between them, which
+  took the patch: Debezium dropped a copied row when an update of the same row
+  arrived, and with it the large values the update lacks. Tables need no `REPLICA IDENTITY FULL`.
 - **Columns Changeport adds** to every table:
   - `_CHANGEPORT_DELETED`: whether the source deleted the row;
   - `_CHANGEPORT_OFFSET`: the position of the row's latest change in its

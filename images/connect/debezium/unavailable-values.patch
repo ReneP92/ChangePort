@@ -1,0 +1,336 @@
+Keep the values that Postgres does not send
+
+Postgres does not send a large value again with an update that leaves it as it
+was. Debezium has a placeholder for it in some types. This patch to Debezium's
+Postgres connector (Apache License 2.0):
+
+- writes a value it has no placeholder for as missing: null, or an empty value
+  in a NOT NULL column, where Debezium stops the source;
+- names the columns in the message header __debezium.unavailable.after, as
+  Debezium plans to (debezium/dbz#3052), since null alone does not tell;
+- takes the values from a table's copy when an update supersedes a copied row,
+  which Debezium drops with them (debezium/dbz#3362). It reads the copied
+  rows it holds again if their table's columns changed meanwhile, as it would
+  take values from the wrong columns.
+
+Its classes replace Debezium's in the plugin (Dockerfile). Drop it once
+Debezium does all three. docs/cdc.md, "Large values that Postgres does not
+send", has more, and docs/runbook.md, "Upgrading Debezium", how to renew it.
+
+diff --git a/io/debezium/pipeline/EventDispatcher.java b/io/debezium/pipeline/EventDispatcher.java
+--- a/io/debezium/pipeline/EventDispatcher.java
++++ b/io/debezium/pipeline/EventDispatcher.java
+@@ -324,7 +324,7 @@ public void changeRecord(P partition,
+                             transactionMonitor.dataEvent(partition, dataCollectionId, offset, key, value);
+                             eventListener.onEvent(partition, dataCollectionId, offset, key, value, operation);
+                             if (incrementalSnapshotChangeEventSource != null) {
+-                                incrementalSnapshotChangeEventSource.processMessage(partition, dataCollectionId, key, offset);
++                                headers = incrementalSnapshotChangeEventSource.processMessage(partition, dataCollectionId, key, value, headers, offset);
+                             }
+                             streamingReceiver.changeRecord(partition, schema, operation, key, value, offset, headers);
+                         }
+diff --git a/io/debezium/pipeline/source/snapshot/incremental/AbstractIncrementalSnapshotChangeEventSource.java b/io/debezium/pipeline/source/snapshot/incremental/AbstractIncrementalSnapshotChangeEventSource.java
+--- a/io/debezium/pipeline/source/snapshot/incremental/AbstractIncrementalSnapshotChangeEventSource.java
++++ b/io/debezium/pipeline/source/snapshot/incremental/AbstractIncrementalSnapshotChangeEventSource.java
+@@ -82,7 +82,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
+     private final DataChangeEventListener<P> dataListener;
+     private long totalRowsScanned = 0;
+ 
+-    private Table currentTable;
++    protected Table currentTable;
+ 
+     protected EventDispatcher<P, T> dispatcher;
+     protected IncrementalSnapshotContext<T> context = null;
+diff --git a/io/debezium/pipeline/source/snapshot/incremental/IncrementalSnapshotChangeEventSource.java b/io/debezium/pipeline/source/snapshot/incremental/IncrementalSnapshotChangeEventSource.java
+--- a/io/debezium/pipeline/source/snapshot/incremental/IncrementalSnapshotChangeEventSource.java
++++ b/io/debezium/pipeline/source/snapshot/incremental/IncrementalSnapshotChangeEventSource.java
+@@ -8,6 +8,9 @@
+ import java.util.List;
+ import java.util.Map;
+ 
++import org.apache.kafka.connect.data.Struct;
++import org.apache.kafka.connect.header.ConnectHeaders;
++
+ import io.debezium.pipeline.signal.SignalPayload;
+ import io.debezium.pipeline.signal.actions.snapshotting.SnapshotConfiguration;
+ import io.debezium.pipeline.spi.OffsetContext;
+@@ -31,6 +34,16 @@ public interface IncrementalSnapshotChangeEventSource<P extends Partition, T ext
+ 
+     void processMessage(P partition, DataCollectionId dataCollectionId, Object key, OffsetContext offsetContext) throws InterruptedException;
+ 
++    /**
++     * Changeport: processes an event that it may complete from the snapshot, and returns the event's headers.
++     */
++    default ConnectHeaders processMessage(P partition, DataCollectionId dataCollectionId, Object key, Struct value, ConnectHeaders headers,
++                                          OffsetContext offsetContext)
++            throws InterruptedException {
++        processMessage(partition, dataCollectionId, key, offsetContext);
++        return headers;
++    }
++
+     void init(P partition, OffsetContext offsetContext);
+ 
+     void addDataCollectionNamesToSnapshot(SignalPayload<P> signalPayload, SnapshotConfiguration snapshotConfiguration)
+diff --git a/io/debezium/connector/postgresql/PostgresChangeRecordEmitter.java b/io/debezium/connector/postgresql/PostgresChangeRecordEmitter.java
+--- a/io/debezium/connector/postgresql/PostgresChangeRecordEmitter.java
++++ b/io/debezium/connector/postgresql/PostgresChangeRecordEmitter.java
+@@ -15,8 +15,11 @@
+ import java.util.Optional;
+ import java.util.stream.Collectors;
+ 
++import org.apache.kafka.connect.data.Schema;
++import org.apache.kafka.connect.data.SchemaBuilder;
+ import org.apache.kafka.connect.data.Struct;
+ import org.apache.kafka.connect.errors.ConnectException;
++import org.apache.kafka.connect.header.ConnectHeaders;
+ import org.postgresql.core.BaseConnection;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+@@ -54,6 +57,15 @@ public class PostgresChangeRecordEmitter extends RelationalChangeRecordEmitter<P
+     private final TableId tableId;
+     private final Map<String, Object> cachedOldToastedValues = new HashMap<>();
+ 
++    /**
++     * Changeport: names the fields of a change's new row that Postgres did not send the values of, large ones that the
++     * change left as they were. Debezium plans the same header (debezium/dbz#3052).
++     */
++    static final String UNAVAILABLE_AFTER_HEADER = "__debezium.unavailable.after";
++    private static final Schema UNAVAILABLE_SCHEMA = SchemaBuilder.array(Schema.STRING_SCHEMA).build();
++
++    private final List<Column> unavailable = new ArrayList<>();
++
+     public PostgresChangeRecordEmitter(PostgresPartition partition, OffsetContext offset, Clock clock, PostgresConnectorConfig connectorConfig, PostgresSchema schema,
+                                        PostgresConnection connection, TableId tableId,
+                                        ReplicationMessage message) {
+@@ -86,7 +98,35 @@ public Operation getOperation() {
+     @Override
+     public void emitChangeRecords(DataCollectionSchema schema, Receiver<PostgresPartition> receiver) throws InterruptedException {
+         schema = synchronizeTableSchema(schema);
+-        super.emitChangeRecords(schema, receiver);
++        super.emitChangeRecords(schema, new Receiver<>() {
++            @Override
++            public void changeRecord(PostgresPartition partition, DataCollectionSchema recordSchema, Operation operation, Object key, Struct value,
++                                     OffsetContext offset, ConnectHeaders headers)
++                    throws InterruptedException {
++                final boolean hasNewRow = operation == Operation.CREATE || operation == Operation.UPDATE;
++                receiver.changeRecord(partition, recordSchema, operation, key, value, offset,
++                        hasNewRow ? withUnavailable(headers, (TableSchema) recordSchema) : headers);
++            }
++
++            @Override
++            public void unchangedEventSkipped(PostgresPartition partition) {
++                receiver.unchangedEventSkipped(partition);
++            }
++        });
++    }
++
++    private ConnectHeaders withUnavailable(ConnectHeaders headers, TableSchema tableSchema) {
++        final List<String> fields = unavailable.stream()
++                .map(connectorConfig.getFieldNamer()::fieldNameFor)
++                // A column that is not captured, or of a type that is not supported, has no field.
++                .filter(field -> tableSchema.valueSchema().field(field) != null)
++                .toList();
++        if (fields.isEmpty()) {
++            return headers;
++        }
++        final ConnectHeaders extended = headers == null ? new ConnectHeaders() : headers;
++        extended.add(UNAVAILABLE_AFTER_HEADER, fields, UNAVAILABLE_SCHEMA);
++        return extended;
+     }
+ 
+     @Override
+@@ -194,6 +234,9 @@ private boolean refreshStaleEnumTypes(List<ReplicationMessage.Column> columns) {
+     private Object[] columnValues(List<ReplicationMessage.Column> columns, TableId tableId, boolean refreshSchemaIfChanged,
+                                   boolean sourceOfToasted, boolean oldValues)
+             throws SQLException {
++        if (!oldValues) {
++            unavailable.clear();
++        }
+         if (columns == null || columns.isEmpty()) {
+             return null;
+         }
+@@ -239,6 +282,9 @@ else if (isNullOnToastedColumn) {
+                             value = new UnchangedToastedReplicationMessageColumn(column.getName(), column.getType(),
+                                     column.getType().getName(), column.isOptional()).getValue(null, false);
+                         }
++                        if (!oldValues && cachedOldValue == null) {
++                            unavailable.add(schemaColumns.get(position));
++                        }
+                     }
+                 }
+                 values[position] = value;
+diff --git a/io/debezium/connector/postgresql/PostgresReadOnlyIncrementalSnapshotChangeEventSource.java b/io/debezium/connector/postgresql/PostgresReadOnlyIncrementalSnapshotChangeEventSource.java
+--- a/io/debezium/connector/postgresql/PostgresReadOnlyIncrementalSnapshotChangeEventSource.java
++++ b/io/debezium/connector/postgresql/PostgresReadOnlyIncrementalSnapshotChangeEventSource.java
+@@ -6,17 +6,23 @@
+ package io.debezium.connector.postgresql;
+ 
+ import java.sql.SQLException;
++import java.util.List;
+ import java.util.function.Consumer;
+ 
++import org.apache.kafka.connect.data.Struct;
++import org.apache.kafka.connect.header.ConnectHeaders;
++import org.apache.kafka.connect.header.Header;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+ 
+ import io.debezium.DebeziumException;
+ import io.debezium.connector.postgresql.connection.PostgresConnection;
++import io.debezium.data.Envelope;
+ import io.debezium.jdbc.JdbcConnection;
+ import io.debezium.pipeline.EventDispatcher;
+ import io.debezium.pipeline.notification.NotificationService;
+ import io.debezium.pipeline.source.snapshot.incremental.AbstractIncrementalSnapshotChangeEventSource;
++import io.debezium.pipeline.source.snapshot.incremental.DataCollection;
+ import io.debezium.pipeline.source.spi.DataChangeEventListener;
+ import io.debezium.pipeline.source.spi.SnapshotProgressListener;
+ import io.debezium.pipeline.spi.OffsetContext;
+@@ -76,6 +82,19 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
+     private final PostgresConnection jdbcConnection;
+     private final PostgresSchema schema;
+ 
++    /** Changeport: the copied row that the event being processed took out of the window, if it did. */
++    private Object[] supersededRow;
++
++    /**
++     * Changeport: the table as it was when the window's rows were read, by whose columns they are laid out; null while
++     * they are read, which the signals' thread may do beside the one that takes events.
++     */
++    private volatile Table windowTable;
++
++    /** Changeport: what was being copied when the window opened, and the key its rows come after, null for none. */
++    private DataCollection<?> windowCollection;
++    private Object[] windowStart;
++
+     public PostgresReadOnlyIncrementalSnapshotChangeEventSource(RelationalDatabaseConnectorConfig config,
+                                                                 JdbcConnection jdbcConnection,
+                                                                 EventDispatcher<P, TableId> dispatcher,
+@@ -104,6 +123,9 @@ private PostgresReadOnlyIncrementalSnapshotContext<TableId> getContext() {
+     @Override
+     protected void emitWindowOpen(P partition, OffsetContext offsetContext) {
+ 
++        windowTable = null;
++        windowCollection = getContext().currentDataCollectionId();
++        windowStart = getContext().chunkEndPosititon();
+         getCurrentSnapshot(getContext()::setLowWatermark);
+     }
+ 
+@@ -111,6 +133,27 @@ protected void emitWindowOpen(P partition, OffsetContext offsetContext) {
+     protected void emitWindowClose(P partition, OffsetContext offsetContext) {
+ 
+         getCurrentSnapshot(getContext()::setHighWatermark);
++        if (windowCollection != getContext().currentDataCollectionId()) {
++            windowStart = null;
++        }
++        windowTable = window.isEmpty() ? null : currentTable;
++    }
++
++    /**
++     * Changeport: Postgres announces a table's changed columns right before the first event that has them. The window's
++     * rows would then be read by the wrong columns, or not at all, so they are read again. The first announcement after
++     * a start can differ from what the catalog says of an unchanged table, for which that is merely needless.
++     */
++    private void rereadWindowOfChangedTable(P partition, OffsetContext offsetContext) throws InterruptedException {
++        if (windowTable == null || window.isEmpty() || windowTable.equals(schema.tableFor(windowTable.id()))) {
++            return;
++        }
++        LOGGER.info("Table '{}' changed while rows of it were copied, reading them again", windowTable.id());
++        window.clear();
++        getContext().revertChunk();
++        // Debezium reverts to the last key it sent, which it does not know after a restart.
++        getContext().nextChunkPosition(windowStart);
++        readChunk(partition, offsetContext);
+     }
+ 
+     @Override
+@@ -121,6 +164,7 @@ public void processMessage(P partition, DataCollectionId dataCollectionId, Objec
+             return;
+         }
+ 
++        rereadWindowOfChangedTable(partition, offsetContext);
+         LOGGER.debug("Checking window for table '{}', key '{}', window contains '{}'", dataCollectionId, key, window);
+         getContext().updateWindowState(offsetContext);
+ 
+@@ -135,6 +179,36 @@ else if (!window.isEmpty() && getContext().deduplicationNeeded()) {
+         }
+     }
+ 
++    @Override
++    protected void deduplicateWindow(DataCollectionId dataCollectionId, Object key) {
++        final Object[] row = key instanceof Struct ? window.get(key) : null;
++        super.deduplicateWindow(dataCollectionId, key);
++        supersededRow = row != null && !window.containsKey(key) ? row : null;
++    }
++
++    /**
++     * Changeport: the copied row that an event supersedes may be all that has the large values Postgres did not send
++     * with the event, so they move to the event.
++     */
++    @Override
++    public ConnectHeaders processMessage(P partition, DataCollectionId dataCollectionId, Object key, Struct value, ConnectHeaders headers,
++                                         OffsetContext offsetContext)
++            throws InterruptedException {
++        supersededRow = null;
++        processMessage(partition, dataCollectionId, key, offsetContext);
++        final Header unavailable = headers == null ? null : headers.lastWithName(PostgresChangeRecordEmitter.UNAVAILABLE_AFTER_HEADER);
++        if (supersededRow == null || unavailable == null) {
++            return headers;
++        }
++        final Struct after = value.getStruct(Envelope.FieldName.AFTER);
++        final Struct copied = schema.schemaFor((TableId) dataCollectionId).valueFromColumnData(supersededRow);
++        for (Object field : (List<?>) unavailable.value()) {
++            after.put((String) field, copied.getWithoutDefault((String) field));
++        }
++        headers.remove(PostgresChangeRecordEmitter.UNAVAILABLE_AFTER_HEADER);
++        return headers;
++    }
++
+     @Override
+     public void processTransactionCommittedEvent(P partition, OffsetContext offsetContext) throws InterruptedException {
+ 
+@@ -144,6 +218,7 @@ public void processTransactionCommittedEvent(P partition, OffsetContext offsetCo
+         }
+ 
+         LOGGER.trace("Processing transaction event");
++        rereadWindowOfChangedTable(partition, offsetContext);
+         readUntilNewTransactionChange(partition, offsetContext);
+         LOGGER.trace("Finished processing transaction event");
+     }
+@@ -157,6 +232,7 @@ public void processHeartbeat(P partition, OffsetContext offsetContext) throws In
+         }
+ 
+         LOGGER.trace("Processing heartbeat event");
++        rereadWindowOfChangedTable(partition, offsetContext);
+         readUntilNewTransactionChange(partition, offsetContext);
+         LOGGER.trace("Finished processing heartbeat event");
+     }
+diff --git a/io/debezium/connector/postgresql/PostgresValueConverter.java b/io/debezium/connector/postgresql/PostgresValueConverter.java
+--- a/io/debezium/connector/postgresql/PostgresValueConverter.java
++++ b/io/debezium/connector/postgresql/PostgresValueConverter.java
+@@ -86,6 +86,7 @@
+ import io.debezium.data.vector.SparseDoubleVector;
+ import io.debezium.jdbc.JdbcValueConverters;
+ import io.debezium.jdbc.TemporalPrecisionMode;
++import io.debezium.jdbc.ValueConversionCallback;
+ import io.debezium.relational.Column;
+ import io.debezium.relational.ValueConverter;
+ import io.debezium.spatial.WkbWriter;
+@@ -1753,6 +1754,17 @@ protected Object convertString(Column column, Field fieldDefn, Object data) {
+         return super.convertString(column, fieldDefn, data);
+     }
+ 
++    /**
++     * Changeport: a value that Postgres did not send is converted as one that is missing, unless there is a placeholder
++     * for it that the field can hold. Debezium fails on the others, which stops the source if the column is NOT NULL.
++     */
++    @Override
++    protected Object convertValue(Column column, Field fieldDefn, Object data, Object fallback, ValueConversionCallback callback) {
++        final boolean unplaceable = data == UnchangedToastedReplicationMessageColumn.UNCHANGED_TOAST_VALUE
++                && fieldDefn.schema().type() != Schema.Type.STRING;
++        return super.convertValue(column, fieldDefn, unplaceable ? null : data, fallback, callback);
++    }
++
+     @Override
+     protected Object handleUnknownData(Column column, Field fieldDefn, Object data) {
+         Optional<Object> toastedArrayPlaceholder = unchangedToastedPlaceholder.getValue(data);

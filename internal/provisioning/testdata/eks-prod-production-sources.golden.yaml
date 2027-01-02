@@ -1167,6 +1167,10 @@ spec:
     snapshot.mode: no_data
     read.only: true
     incremental.snapshot.chunk.size: 1024
+    # The JDBC driver would prepare the chunks' query on the server from the
+    # sixth on, and Postgres refuses a prepared query once its table's columns
+    # change, which ends the table's copy.
+    driver.prepareThreshold: 0
     signal.enabled.channels: kafka
     signal.kafka.topic: changeport.cdc.signals.app
     signal.kafka.groupId: changeport.cdc.signals.app

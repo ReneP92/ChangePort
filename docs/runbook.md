@@ -932,8 +932,15 @@ stops a change customers' consumers can't read but the check below.
    [Upgrading Kafka](#upgrading-kafka)).
 2. **Change the pins:** the version, and the SHA-256 of the archive. Maven
    Central publishes its SHA-1 only: download the archive, check its SHA-1,
-   and take its SHA-256 with `shasum -a 256`. Then `just connect-image
-   connect-image-test`. If Apicurio's converter has time limits of its own
+   and take its SHA-256 with `shasum -a 256`. Do the same for the two
+   `-sources.jar` archives that our patch of Debezium changes
+   ([cdc.md](cdc.md#large-values-that-postgres-does-not-send)). Then
+   `just connect-image connect-image-test`. The build fails if
+   `images/connect/debezium/unavailable-values.patch` no longer applies: look
+   at whether the new version names the values Postgres does not send and
+   keeps a copied row's. If it does, drop the patch or the part it covers;
+   otherwise make the same changes to the new sources. `just cdc-test` shows
+   whether both still work. If Apicurio's converter has time limits of its own
    by then ([cdc.md](cdc.md#schema-registry)), drop our resolver.
 3. **Run the check:** `just dev-up debezium-upgrade-test`. It builds the
    Connect image of `origin/main` on the new Strimzi Kafka image, so that

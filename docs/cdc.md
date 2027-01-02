@@ -373,10 +373,68 @@ source's page lists the last 7 days', and `PostgresSourceNumbersLeftOut`
 alerts for a day. Row counts leave out the rows that were left out, so that
 they still find any other lost row (snowflake.md, Row counts).
 
-**Not covered:** an update that leaves a value above about 2 kB as it was does
-not send it again, and Debezium has no placeholder for that in a `numeric` or
-a `numeric[]`. As without our converter, it arrives as null, and in a
-`NOT NULL` column it stops the source.
+### Large values that Postgres does not send
+
+Postgres stores a value above about 2 kB apart from its row, and does not send
+it again with an update that leaves it as it was. Debezium 3.7.0 got this wrong
+in two ways, both seen on kind:
+
+- **It has a placeholder for some types only** (CHA-149). Long texts, JSON,
+  `bytea` and some arrays arrive as `__debezium_unavailable_value` or its bytes.
+  Most other arrays, bit strings, very large `numeric`s, `path`s and `polygon`s
+  arrived as null, which a consumer can't tell from a null in Postgres. In a
+  `NOT NULL` column they stopped the source for good.
+- **A copy could lose them** (CHA-150, debezium/dbz#3362). While a batch of a
+  table is copied, Debezium drops a copied row when an update of the same row
+  arrives, as the update is newer. But the update lacks the large value, so it
+  never reached the topic. Debezium ends a batch early only if it can tell that
+  no older transaction is still open. So one long transaction anywhere in the
+  database, with ordinary updates beside it, lost the values of every row they
+  touched: 200 of 200 in a test. Without one, it was 1 of 60,000.
+
+**The patch:** `images/connect/debezium/unavailable-values.patch` changes six
+of Debezium's classes, and the image's build replaces them in Debezium's
+archives. With it:
+
+- an update names the columns whose values Postgres did not send in a header,
+  `__debezium.unavailable.after`, a JSON array of field names. Debezium plans
+  the same header (debezium/dbz#3052);
+- where Debezium has no placeholder, such a column is null, or in a `NOT NULL`
+  column its default or an empty value, rather than stopping the source;
+- an update that replaces a copied row takes the values it lacks from that row
+  and names none. The row may have been read after a later change of such a
+  value, whose own message then follows;
+- a batch whose table's columns change before it is sent is read again. Debezium
+  would read its rows by the new columns' positions and mix their values up.
+  Only that batch is read again, also after a restart, when Debezium no longer
+  knows which row it sent last.
+
+The connector's `driver.prepareThreshold: 0` belongs with this. The JDBC driver
+otherwise prepares a copy's query on the server from the sixth batch on. Once
+the table's columns change, Postgres refuses it ("cached plan must not change
+result type"), and Debezium ends the table's copy.
+
+**Not covered:** an update that changes a row's primary key arrives as a
+delete of the old key and an insert of the new one. The insert names the large
+values that Postgres did not send, but the row that has them is under the old
+key, which the sink does not look up, so they are null in the warehouse. If
+the new key belonged to a row deleted before, they are that row's.
+
+While an older transaction stays open and no synced table changes, a copy can
+pause: Debezium then sends a batch only after a commit with the very next
+transaction ID, which the heartbeat misses if anything else in the database takes
+it. The next change, or the end of that transaction, lets it go on.
+
+The sink goes by the header alone (snowflake.md, Unchanged large values).
+Customers' own consumers need it too, which the site's page on reading topics
+says.
+
+**Other ways:** `REPLICA IDENTITY FULL` sends every value, but doubles the size
+of each update and needs the customer to change every table; a row of 1.4 MB
+then passed the topic's limit and stopped its source. Debezium's open pull
+requests (#8438, #8685) do not cover the types without a placeholder in a copy.
+A patch has to be carried over at each upgrade, which the build enforces, as it
+fails if the patch does not apply ([runbook.md](runbook.md#upgrading-debezium)).
 
 ### Nulls in columns with a default
 
@@ -1110,6 +1168,12 @@ of this design with the Connect image, Apicurio 3.3.3 and Postgres 17:
   - A table with a `NaN` among its keys is copied without that row; `NaN`s
     and infinities that stream into its key and a `NOT NULL` column leave the
     source running, and the next row arrives.
+  - Large values of 35 types, nullable and `NOT NULL`, that an update left
+    alone stop nothing, and the update's header names them. A client that goes
+    by the header has every row as Postgres has it, also of rows updated while
+    they were copied. The same goes for a table that lost columns while it was
+    copied, after the worker was killed: no message has a wrong value, and no
+    row is copied twice.
   - A Confluent client decodes the messages through the registry gateway
     with the customer's credentials. It sees the gateway refuse deleting the
     source's schemas, changing their compatibility, a wrong password, and

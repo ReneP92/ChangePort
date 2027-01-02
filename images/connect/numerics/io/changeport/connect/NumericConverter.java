@@ -1,5 +1,6 @@
 package io.changeport.connect;
 
+import io.debezium.connector.postgresql.UnchangedToastedReplicationMessageColumn;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.jdbc.JdbcValueConverters.DecimalMode;
@@ -41,17 +42,16 @@ public class NumericConverter implements CustomConverter<SchemaBuilder, Relation
             case NUMERIC -> {
                 Numeric numeric = new Numeric(column, schema(column));
                 registration.register(numeric.builder,
-                        value -> value == null ? absent(column, () -> numeric.write(BigDecimal.ZERO)) : numeric.convert(value));
+                        value -> isAbsent(value) ? absent(column, () -> numeric.write(BigDecimal.ZERO)) : numeric.convert(value));
             }
             case NUMERIC_ARRAY -> {
                 Numeric element = new Numeric(column, schema(column).optional());
                 registration.register(SchemaBuilder.array(element.builder.build()),
-                        value -> switch (value) {
-                            case null -> absent(column, List::of);
+                        value -> isAbsent(value) ? absent(column, List::of) : switch (value) {
                             case Array array -> elements(element, array);
                             // The column's default, which Debezium has converted.
                             case List<?> list -> list;
-                            default -> unsent(column);
+                            default -> throw unknown(column, value);
                         });
             }
             default -> { }
@@ -70,26 +70,24 @@ public class NumericConverter implements CustomConverter<SchemaBuilder, Relation
     }
 
     /**
-     * What Debezium writes for a value that Postgres does not send, as of a
-     * deleted row's columns besides its key.
+     * Whether Postgres did not send the value: a deleted row's besides its key,
+     * or a large one that an update left as it was, which our patch of Debezium
+     * names in a header.
      */
+    private static boolean isAbsent(Object value) {
+        return value == null || UnchangedToastedReplicationMessageColumn.isUnchangedToastedValue(value);
+    }
+
+    private static ConnectException unknown(RelationalColumn column, Object value) {
+        return new ConnectException("Column " + column.name() + " has a value of an unknown kind: " + value.getClass().getName());
+    }
+
+    /** What Debezium writes for a value that is absent. */
     private static Object absent(RelationalColumn column, Supplier<Object> zero) {
         if (column.isOptional()) {
             return null;
         }
         return column.hasDefaultValue() && column.defaultValue() != null ? column.defaultValue() : zero.get();
-    }
-
-    /**
-     * A value above about 2 kB that an update left as it was, which Postgres
-     * does not send again. Debezium has no placeholder for it in a numeric, or
-     * an array of them, either.
-     */
-    private static Object unsent(RelationalColumn column) {
-        if (column.isOptional()) {
-            return null;
-        }
-        throw new ConnectException("Postgres did not send the unchanged value of column " + column.name());
     }
 
     /**
@@ -160,7 +158,7 @@ public class NumericConverter implements CustomConverter<SchemaBuilder, Relation
                     default -> write(new BigDecimal(text));
                 };
             }
-            return unsent(column);
+            throw unknown(column, value);
         }
 
         private Object unwritable() {

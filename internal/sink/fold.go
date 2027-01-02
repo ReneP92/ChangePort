@@ -1,8 +1,6 @@
 package sink
 
 import (
-	"bytes"
-	"crypto/md5" //nolint:gosec // G501: Java's name-based UUID, not a hash for security
 	"errors"
 	"fmt"
 	"slices"
@@ -24,14 +22,13 @@ type Row struct {
 	Texts []*string
 	// Unchanged are the warehouse names of the columns no change of the
 	// batch gave a value, which keep the warehouse table's: those Postgres
-	// did not log, as it keeps a large value apart and an update that
-	// leaves it alone does not log it, and a delete's other than its key.
+	// did not send (Change.Unsent), and a delete's other than its key.
 	Unchanged []string
 }
 
 // Fold folds a batch of a table's changes, in their order and all of one
 // table, into each key's latest change, in the order of the keys' first
-// changes. A column that a change does not have, as Postgres did not log
+// changes. A column that a change does not have, as Postgres did not send
 // it, takes its value from the key's latest earlier change of the batch
 // that has it; a delete keeps the row's last values of the batch. Each
 // change's values are read as its own schema has them, which a batch's
@@ -58,8 +55,9 @@ func Fold(table *Table, changes []Change) ([]Row, error) {
 		}
 		s.row.Offset, s.row.Partition, s.row.CommittedAt, s.row.Deleted = change.Offset, change.Partition, change.CommittedAt, change.Op == OpDelete
 		for i, column := range change.Table.Columns {
-			value, ok := change.Row[change.Table.Fields[i]]
-			if !ok || change.Table.Placeholders && unavailable(value) || change.Op == OpDelete && !isKey(change.Table, i) {
+			field := change.Table.Fields[i]
+			value, ok := change.Row[field]
+			if !ok || slices.Contains(change.Unsent, field) || change.Op == OpDelete && !isKey(change.Table, i) {
 				continue
 			}
 			text, err := column.Text(value)
@@ -122,91 +120,4 @@ func keyOf(change Change) (string, error) {
 		parts[n] = *text
 	}
 	return strings.Join(parts, "\x00"), nil
-}
-
-// placeholder is what Debezium writes for a value Postgres did not log
-// (unavailable.value.placeholder, by default).
-const placeholder = "__debezium_unavailable_value"
-
-var (
-	// placeholderUUID is Debezium's placeholder in a uuid[]: Java's
-	// UUID.nameUUIDFromBytes of the placeholder.
-	placeholderUUID = nameUUID([]byte(placeholder))
-	// placeholderNumbers is Debezium's placeholder in an int[] or a
-	// bigint[]: the placeholder's bytes, each as a number.
-	placeholderNumbers = func() []int64 {
-		numbers := make([]int64, len(placeholder))
-		for i := range len(placeholder) {
-			numbers[i] = int64(placeholder[i])
-		}
-		return numbers
-	}()
-)
-
-// unavailable reports whether a value is Debezium's placeholder for one
-// Postgres did not log, in any of the forms its UnchangedToastedPlaceholder
-// gives: the text, its bytes, a list of either or of its UUID, a list of
-// its bytes as numbers, or an hstore of the text as key and value.
-func unavailable(value any) bool {
-	value = unwrapBranch(value)
-	switch v := value.(type) {
-	case string:
-		return v == placeholder
-	case []byte:
-		return bytes.Equal(v, []byte(placeholder))
-	case map[string]any:
-		return len(v) == 1 && unwrapBranch(v[placeholder]) == placeholder
-	case []any:
-		if len(v) == 1 {
-			item := unwrapBranch(v[0])
-			if s, ok := item.(string); ok {
-				return s == placeholder || s == placeholderUUID
-			}
-			b, ok := item.([]byte)
-			return ok && bytes.Equal(b, []byte(placeholder))
-		}
-		if len(v) != len(placeholderNumbers) {
-			return false
-		}
-		for i, item := range v {
-			if n, ok := number(unwrapBranch(item)); !ok || n != placeholderNumbers[i] {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
-// unwrapBranch is a union's value, which the decoder keeps under its
-// branch's name, such as {"string": "..."}.
-func unwrapBranch(value any) any {
-	if wrapped, ok := value.(map[string]any); ok && len(wrapped) == 1 {
-		for branch, inner := range wrapped {
-			if branch != placeholder {
-				return inner
-			}
-		}
-	}
-	return value
-}
-
-func number(value any) (int64, bool) {
-	switch n := value.(type) {
-	case int:
-		return int64(n), true
-	case int32:
-		return int64(n), true
-	case int64:
-		return n, true
-	}
-	return 0, false
-}
-
-// nameUUID is Java's UUID.nameUUIDFromBytes: version 3, of the MD5 of name.
-func nameUUID(name []byte) string {
-	sum := md5.Sum(name) //nolint:gosec // G401: as Java computes it
-	sum[6] = sum[6]&0x0f | 0x30
-	sum[8] = sum[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }

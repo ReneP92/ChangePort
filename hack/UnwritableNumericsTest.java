@@ -1,5 +1,6 @@
 import io.changeport.connect.NumericConverter;
 import io.changeport.connect.UnwritableNumerics;
+import io.debezium.connector.postgresql.UnchangedToastedReplicationMessageColumn;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.spi.converter.CustomConverter;
@@ -19,6 +20,7 @@ import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.transforms.Transformation;
 
@@ -41,7 +43,7 @@ public class UnwritableNumericsTest {
         writesNumbersAsDebeziumDoes();
         writesArraysAsDebeziumDoes();
         leavesOtherTypesToDebezium();
-        leavesOutWhatPostgresDidNotSend();
+        writesWhatPostgresDidNotSendAsMissing();
         nullsAValue();
         keepsAnElementsNeighbors();
         leavesOutARowWithoutItsKey();
@@ -88,17 +90,20 @@ public class UnwritableNumericsTest {
         System.out.println("Other types are left to Debezium");
     }
 
-    private static void leavesOutWhatPostgresDidNotSend() {
+    private static void writesWhatPostgresDidNotSendAsMissing() {
+        Object unsent = UnchangedToastedReplicationMessageColumn.UNCHANGED_TOAST_VALUE;
         for (int type : List.of(NUMERIC, NUMERIC_ARRAY)) {
-            same("a large value left as it was", new Column("n", type, NO_PRECISION, 0, true, null).convert(new Object()), null);
+            Column required = new Column("n", type, NO_PRECISION, 0, false, null);
+            same("a large value left as it was", new Column("n", type, NO_PRECISION, 0, true, null).convert(unsent), null);
+            same("a large value of a NOT NULL column left as it was", required.convert(unsent), required.convert(null));
             try {
-                new Column("n", type, NO_PRECISION, 0, false, null).convert(new Object());
-            } catch (RuntimeException e) {
+                required.convert(new Object());
+            } catch (ConnectException e) {
                 continue;
             }
-            check(false, "a large value left as it was becomes another one");
+            check(false, "a value of an unknown kind becomes another one");
         }
-        System.out.println("A large value that an update left as it was never becomes another one");
+        System.out.println("A large value that an update left as it was is written as a missing one");
     }
 
     private static void nullsAValue() {

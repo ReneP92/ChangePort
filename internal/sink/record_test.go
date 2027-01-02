@@ -120,9 +120,6 @@ func TestDecodeACustomSourcesUpsertsAndDeletes(t *testing.T) {
 	if got := rowTexts(t, upsert); got["ID"] != "7" || got["TOTAL"] != "9.5" {
 		t.Errorf("upsert's row = %v", got)
 	}
-	if upsert.Table.Placeholders {
-		t.Error("a custom source's row may hold Debezium's placeholders, which it never writes")
-	}
 
 	tombstone, ok, err := decodeRecord(t, d, ordersTopic, 4, key, nil)
 	if err != nil || !ok {

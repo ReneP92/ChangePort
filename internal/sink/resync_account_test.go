@@ -186,8 +186,7 @@ func TestAResyncKeepsTheLargeValuesItsCopyNeverSaw(t *testing.T) {
 	catchUp(t, newEngine(s, r), db, withRequest(d, request, Scan{}))
 	key := "notes/" + r.resync.Attempt
 	s.poll(read(1, "a"))
-	s.poll(update(2, placeholder))
-	s.rows[2] = new("b")
+	s.poll(updateBeside(2))
 	catchUp(t, newEngine(s, r), db, withRequest(d, request, Scan{State: v1alpha1.SnapshotDone, Resyncs: []string{key}}))
 	if got, want := landed(t, db), "1 a\n2 b"; got != want || r.resync.State != v1alpha1.ResyncDone {
 		t.Errorf("resync %+v, the table holds\n%s\nwant\n%s", r.resync, got, want)
