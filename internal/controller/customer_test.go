@@ -494,6 +494,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	if got := threshold("SnowflakeTableStopped"); got != 1 {
 		t.Errorf("the table stopped alert = %v, want 1 for on", got)
 	}
+	if got := threshold("PostgresSourceNumbersLeftOut"); got != 1 {
+		t.Errorf("the alert on numbers left out = %v, want 1 for on", got)
+	}
 	if got := threshold("SnowflakeRowCountsDiffer"); got != 1 {
 		t.Errorf("the row counts alert = %v, want 1 for on", got)
 	}
@@ -513,6 +516,7 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	settings.Spec.DestinationStreamBehind.Enabled = false
 	settings.Spec.DestinationRowCounts.Enabled = false
 	settings.Spec.SourceSchemaChange.Enabled = false
+	settings.Spec.SourceNumbersLeftOut.Enabled = false
 	if err := c.Create(t.Context(), settings); err != nil {
 		t.Fatal(err)
 	}
@@ -533,6 +537,9 @@ func TestReconcileExportsTheAlertThresholds(t *testing.T) {
 	}
 	if alertThreshold.DeleteLabelValues("acme", "SnowflakeTableStopped") {
 		t.Error("the table stopped alert is off, but has a threshold")
+	}
+	if alertThreshold.DeleteLabelValues("acme", "PostgresSourceNumbersLeftOut") {
+		t.Error("the alert on numbers left out is off, but has a threshold")
 	}
 	if alertThreshold.DeleteLabelValues("acme", "SnowflakeRowCountsDiffer") {
 		t.Error("the row counts alert is off, but has a threshold")

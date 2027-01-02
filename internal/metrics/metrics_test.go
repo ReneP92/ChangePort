@@ -50,6 +50,11 @@ func TestExpr(t *testing.T) {
 			`max by (source) (debezium_streaming_millisecondsbehindsource{tenant="acme"}) / 1000`,
 		},
 		{
+			"the numbers sources left out in a day", SourceNumbersLeftOut,
+			Filter{Window: 24 * time.Hour},
+			`max by (source, schema, table, column, lost) (max_over_time(changeport_source_unwritable_numeric_timestamp_seconds{tenant="acme"}[86400s]))`,
+		},
+		{
 			"one topic", LocalSize,
 			Filter{Topic: "orders"},
 			`sum by (topic) (max by (topic, partition) (kafka_log_log_size{tenant="acme", topic="orders"}))`,

@@ -12,7 +12,7 @@
 # its key and its envelope with the records that refers to, must stay
 # compatible both ways and mean the same, and what changed is printed in
 # plain words for customers. The base image is built on this one's Strimzi
-# Kafka image, with this one's registry client, which the connectors'
+# Kafka image, with this one's classes of ours, which the connectors'
 # settings name, so that only Debezium and Apicurio differ.
 # The base defaults to origin/main, fetched first; CI gives HEAD^1, the base
 # branch of a pull request, or the commit before a squash merge's on main.
@@ -29,7 +29,7 @@ id=$(random_string a-z0-9 6)
 password=$(random_string A-Za-z0-9 32)
 table="upgrade_$id"
 # The table's columns, each named after its type; the first three its key.
-columns=(bigint:bigint uuid:uuid text:text smallint:smallint integer:integer numeric:"numeric(10,2)" real:real
+columns=(bigint:bigint uuid:uuid text:text smallint:smallint integer:integer numeric:"numeric(10,2)" numeric_any:numeric numeric_array:"numeric(6,2)[]" real:real
   double_precision:"double precision" boolean:boolean varchar:"varchar(20)" char:"char(3)" money:money
   date:date time:time timetz:timetz timestamp:timestamp timestamptz:timestamptz interval:interval
   json:json jsonb:jsonb bytea:bytea inet:inet integer_array:"integer[]" text_array:"text[]")
@@ -96,12 +96,24 @@ schema_id() {
   [[ ${#bytes[@]} == 5 && ${bytes[0]} == 0 ]] || die "the $1 of row $offset of $topic does not start with a schema id: ${bytes[*]}"
   echo $(((bytes[1] << 24) | (bytes[2] << 16) | (bytes[3] << 8) | bytes[4]))
 }
+# Saves the schemas that a registered schema refers to, and those they refer
+# to, to dir/references/<subject>.avsc, and lists them in dir/references.txt,
+# each after the ones it refers to.
+save_references() {
+  local dir=$1 registered=$2 subject version reference
+  while read -r subject version; do
+    [[ ! -e $dir/references/$subject.avsc ]] || continue
+    reference=$(registry "/subjects/$subject/versions/$version") || die "the registry has no version $version of $subject"
+    save_references "$dir" "$reference"
+    jq -r .schema <<<"$reference" >"$dir/references/$subject.avsc"
+    echo "$subject" >>"$dir/references.txt"
+  done < <(jq -r '.references // [] | .[] | "\(.subject) \(.version)"' <<<"$registered")
+}
 # Saves the schemas the row at offset was written with: its key's to
 # dir/key.avsc, its envelope to dir/envelope.avsc, and the schemas that
-# refers to, each with none of its own, to dir/references/<subject>.avsc, in
-# the order it lists them in dir/references.txt.
+# refers to as save_references does.
 save_schemas() {
-  local dir=$1 key envelope subject version reference
+  local dir=$1 key envelope
   mkdir -p "$dir/references"
   key=$(registry "/schemas/ids/$(schema_id key)") || die "the registry has no schema of row $offset's key"
   [[ $(jq '.references // [] | length' <<<"$key") == 0 ]] || die "row $offset's key refers to other schemas: $key"
@@ -109,12 +121,7 @@ save_schemas() {
   envelope=$(registry "/schemas/ids/$(schema_id value)") || die "the registry has no schema of row $offset's value"
   jq -r .schema <<<"$envelope" >"$dir/envelope.avsc"
   : >"$dir/references.txt"
-  while read -r subject version; do
-    reference=$(registry "/subjects/$subject/versions/$version") || die "the registry has no version $version of $subject"
-    [[ $(jq '.references // [] | length' <<<"$reference") == 0 ]] || die "$subject refers to other schemas: $reference"
-    jq -r .schema <<<"$reference" >"$dir/references/$subject.avsc"
-    echo "$subject" >>"$dir/references.txt"
-  done < <(jq -r '.references // [] | .[] | "\(.subject) \(.version)"' <<<"$envelope")
+  save_references "$dir" "$envelope"
 }
 cleanup() {
   # shellcheck disable=SC2181 # the exit status of the script, on EXIT
@@ -146,11 +153,12 @@ candidate=$(content_tag "$CONNECT_IMAGE" 2>/dev/null) || die "no $CONNECT_IMAGE:
   die "customers get ${CONNECT_ARGUMENT#-connect-image=}, not this Connect image, $candidate: run just dev-up"
 log "Building the Connect image of $base ($(git rev-parse --short "$base"))"
 git archive "$base" images/connect | tar -x -C "$work"
-registry_client=/opt/kafka/plugins/apicurio-converter/changeport-registry-client.jar
 candidate_container=$(docker create "$candidate")
-docker cp -q "$candidate_container:$registry_client" "$work/images/connect/registry-client.jar"
+for ours in apicurio-converter/changeport-registry-client.jar debezium-connector-postgres/changeport-numerics.jar; do
+  docker cp -q "$candidate_container:/opt/kafka/plugins/$ours" "$work/images/connect/"
+  echo "COPY ${ours#*/} /opt/kafka/plugins/$ours" >>"$work/images/connect/Dockerfile"
+done
 docker rm "$candidate_container" >/dev/null
-echo "COPY registry-client.jar $registry_client" >>"$work/images/connect/Dockerfile"
 strimzi=$(sed -n 's/^ARG STRIMZI_KAFKA_IMAGE=//p' images/connect/Dockerfile)
 [[ -n $strimzi ]] || die "images/connect/Dockerfile names no STRIMZI_KAFKA_IMAGE"
 # shellcheck disable=SC2046 # the cache arguments are separate words

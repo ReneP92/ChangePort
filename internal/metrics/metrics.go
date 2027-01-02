@@ -176,6 +176,11 @@ const (
 	// it, per source. The source's heartbeat, every 10 seconds, keeps it
 	// fresh while its tables are quiet; a stopped source has none.
 	SourceBehind Query = "source_behind"
+	// SourceNumbersLeftOut is when each column of each Postgres source's
+	// tables last had a number that cannot be written, such as NaN, over the
+	// filter's window, and whether its value or its row was left out, per
+	// source, schema, table, column and lost (value or row).
+	SourceNumbersLeftOut Query = "source_numbers_left_out"
 
 	// UserBytesIn is the bytes per second each custom source's Kafka user
 	// wrote, on average over the filter's window, per user, as the brokers
@@ -297,6 +302,8 @@ var definitions = map[Query]definition{
 	MergedBytes:      {`sum by (destination, table) (increase(changeport_sink_bytes_merged_total{%s}[{window}])) / {seconds}`, perSinkTable},
 
 	SourceBehind: {`max by (source) (debezium_streaming_millisecondsbehindsource{%s}) / 1000`, perSource},
+	// The Connect worker forgets them when it restarts.
+	SourceNumbersLeftOut: {`max by (source, schema, table, column, lost) (max_over_time(changeport_source_unwritable_numeric_timestamp_seconds{%s}[{window}]))`, perSource},
 
 	// The brokers report a user's rate with an empty client ID, as its quota
 	// is the user's, not a client's.
@@ -329,7 +336,7 @@ func Queries() []Query {
 		MessagesInRecent, ConsumedMessages, LagSecondsEarlier, LostPartitions, OffsetResets, PartitionSize,
 		ProducerSends, ProducerErrors, ProducerRetries, ProducerTopicErrors, ProducerAborts, BytesRejected,
 		TopicHealth, GroupHealth, HealthChecked, UsageIn, UsageOut, SinkCaughtUp, DeliveredRows, DeliveredBytes,
-		SinkLandingSince, SinkFailingSince, SinkNextCatchUp, MergedRows, MergedBytes, SourceBehind,
+		SinkLandingSince, SinkFailingSince, SinkNextCatchUp, MergedRows, MergedBytes, SourceBehind, SourceNumbersLeftOut,
 		UserBytesIn, UserLastWrite, ProducerRecords, ProducerInstances,
 	}
 }

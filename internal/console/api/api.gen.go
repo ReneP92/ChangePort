@@ -496,6 +496,24 @@ func (e NewTopicCleanupPolicy) Valid() bool {
 	}
 }
 
+// Defines values for NumbersLeftOutLost.
+const (
+	NumbersLeftOutLostRow   NumbersLeftOutLost = "Row"
+	NumbersLeftOutLostValue NumbersLeftOutLost = "Value"
+)
+
+// Valid indicates whether the value is a known member of the NumbersLeftOutLost enum.
+func (e NumbersLeftOutLost) Valid() bool {
+	switch e {
+	case NumbersLeftOutLostRow:
+		return true
+	case NumbersLeftOutLostValue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PositionChangeTo.
 const (
 	PositionChangeToEarliest PositionChangeTo = "earliest"
@@ -1288,11 +1306,14 @@ type AlertThresholds struct {
 	DestinationRowCounts SwitchThreshold `json:"destinationRowCounts"`
 
 	// DestinationStopped An alert that is only on or off
-	DestinationStopped      SwitchThreshold    `json:"destinationStopped"`
-	DestinationStreamBehind SecondsThreshold   `json:"destinationStreamBehind"`
-	Errors                  PercentThreshold   `json:"errors"`
-	SourceBehind            SecondsThreshold   `json:"sourceBehind"`
-	SourceRetainedWAL       GigabytesThreshold `json:"sourceRetainedWAL"`
+	DestinationStopped      SwitchThreshold  `json:"destinationStopped"`
+	DestinationStreamBehind SecondsThreshold `json:"destinationStreamBehind"`
+	Errors                  PercentThreshold `json:"errors"`
+	SourceBehind            SecondsThreshold `json:"sourceBehind"`
+
+	// SourceNumbersLeftOut An alert that is only on or off
+	SourceNumbersLeftOut SwitchThreshold    `json:"sourceNumbersLeftOut"`
+	SourceRetainedWAL    GigabytesThreshold `json:"sourceRetainedWAL"`
 
 	// SourceSchemaChange An alert that is only on or off
 	SourceSchemaChange SwitchThreshold       `json:"sourceSchemaChange"`
@@ -2128,6 +2149,20 @@ type NewTrialRequest struct {
 	UseCase string `json:"useCase"`
 }
 
+// NumbersLeftOut defines model for NumbersLeftOut.
+type NumbersLeftOut struct {
+	Column string `json:"column"`
+
+	// LastAt When the source last read one
+	LastAt time.Time `json:"lastAt"`
+
+	// Lost Value, which arrived as null, or Row, as the column is in the table's key
+	Lost NumbersLeftOutLost `json:"lost"`
+}
+
+// NumbersLeftOutLost Value, which arrived as null, or Row, as the column is in the table's key
+type NumbersLeftOutLost string
+
 // OperatorAlert defines model for OperatorAlert.
 type OperatorAlert struct {
 	Name string `json:"name"`
@@ -2551,11 +2586,14 @@ type SourceTableList struct {
 
 // SourceTableStatus defines model for SourceTableStatus.
 type SourceTableStatus struct {
-	Message       *string `json:"message,omitempty"`
-	Name          string  `json:"name"`
-	RowsCopied    *int64  `json:"rowsCopied,omitempty"`
-	RowsEstimated *int64  `json:"rowsEstimated,omitempty"`
-	Schema        string  `json:"schema"`
+	Message *string `json:"message,omitempty"`
+	Name    string  `json:"name"`
+
+	// NumbersLeftOut The columns that had a number in the last 7 days that cannot be written, such as NaN, by name; not in the list of sources, nor while Changeport cannot read its metrics
+	NumbersLeftOut *[]NumbersLeftOut `json:"numbersLeftOut,omitempty"`
+	RowsCopied     *int64            `json:"rowsCopied,omitempty"`
+	RowsEstimated  *int64            `json:"rowsEstimated,omitempty"`
+	Schema         string            `json:"schema"`
 
 	// SchemaChanges The changes of the table's schema that can hurt its topic's consumers and no admin acknowledged, oldest first
 	SchemaChanges *[]SchemaChangeNotice     `json:"schemaChanges,omitempty"`

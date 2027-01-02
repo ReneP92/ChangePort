@@ -77,10 +77,15 @@ func (s *Server) acknowledgeTableChanges(ctx context.Context, caller *customerCo
 		if err != nil {
 			return nil, err
 		}
+		acknowledged := func() (api.AcknowledgeSchemaChangesResponseObject, error) {
+			view := toAPISource(source)
+			s.addNumbersLeftOut(ctx, caller.id(), &view)
+			return api.AcknowledgeSchemaChanges200JSONResponse(sourceOf(view)), nil
+		}
 		status := source.Status.Tables[i]
 		acknowledgements := newAcknowledgements(status.SchemaHistory, acknowledgementsOf(status, pending), changes, caller.principal.UserID)
 		if len(acknowledgements) == 0 {
-			return api.AcknowledgeSchemaChanges200JSONResponse(sourceOf(toAPISource(source))), nil
+			return acknowledged()
 		}
 		for j := range acknowledgements {
 			acknowledgements[j].Schema, acknowledgements[j].Name = schema, table
@@ -98,7 +103,7 @@ func (s *Server) acknowledgeTableChanges(ctx context.Context, caller *customerCo
 		for _, a := range acknowledgements {
 			source.Status.Tables[i].Acknowledge(a)
 		}
-		return api.AcknowledgeSchemaChanges200JSONResponse(sourceOf(toAPISource(source))), nil
+		return acknowledged()
 	}
 	return acknowledgeConflict("The source changed meanwhile", "Look at its tables again, and acknowledge them then."), nil
 }

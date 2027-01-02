@@ -163,7 +163,9 @@ func (s *Server) GetSource(ctx context.Context, request api.GetSourceRequestObje
 		return nil, err
 	}
 	if source != nil {
-		return api.GetSource200JSONResponse(sourceOf(toAPISource(source))), nil
+		view := toAPISource(source)
+		s.addNumbersLeftOut(ctx, caller.id(), &view)
+		return api.GetSource200JSONResponse(sourceOf(view)), nil
 	}
 	custom, err := s.customSources.Get(ctx, caller.id(), request.Source)
 	if err != nil {

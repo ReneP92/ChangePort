@@ -212,6 +212,27 @@ groups:
           summary: "{{ if eq $value 1.0 }}A table{{ else }}{{ $value }} tables{{ end }} of Postgres source {{ $labels.source }} changed in a way that breaks consumers"
           description: "A change to the columns or key of the source's tables can make consumers of their topics fail, or read wrong values. The source's page in the console says what changed and which consumer groups read each topic; an admin acknowledges the changes there once those apps handle them."
           docs: alerts.html#a-tables-change-can-break-consumers
+      # Columns of the source had a number that Kafka Connect's decimals
+      # cannot hold, a NaN or an infinity, in the last day (docs/cdc.md). The
+      # series is the time of the last one, from the Connect worker, which
+      # forgets it when it restarts. One alert per source, counting its
+      # columns. Only on or off.
+      - alert: PostgresSourceNumbersLeftOut
+        expr: >-
+          count by (tenant, cluster, env, source) (
+            max by (tenant, cluster, env, source, schema, table, column) (
+              max_over_time(changeport_source_unwritable_numeric_timestamp_seconds[1d])
+            ) > time() - 86400
+          )
+          and on (tenant, source) changeport_source_phase
+          and on (tenant) (max by (tenant) (changeport_alert_threshold{alert="PostgresSourceNumbersLeftOut"}))
+        labels:
+          severity: warn
+          audience: customer
+        annotations:
+          summary: "{{ if eq $value 1.0 }}A column{{ else }}{{ $value }} columns{{ end }} of Postgres source {{ $labels.source }} had numbers that cannot be stored"
+          description: "NaN and infinite numbers arrive as null, and where the column is in its table's primary key, the row is left out. The source's page in the console names the tables and columns. Everything else keeps syncing."
+          docs: alerts.html#a-source-has-numbers-that-cant-be-stored
       # A source paused for a day keeps a day of WAL.
       - alert: PostgresSourcePausedLong
         expr: changeport_source_phase{phase="Stopped"} == 1

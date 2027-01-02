@@ -170,6 +170,7 @@ JVM's own:
 | `kafka_connect_connector_status`, `kafka_connect_task_status` | 1 for the connector's and its task's state, in `status`: running, paused, stopped, failed or unassigned |
 | `kafka_connect_source_record_poll_total`, `kafka_connect_source_record_write_total` | Records the task has read from Debezium and written to Kafka |
 | `kafka_connect_task_record_errors_total`, `kafka_connect_task_record_failures_total` | Records the task could not handle |
+| `changeport_source_unwritable_numeric_timestamp_seconds` | When the source last read a `NaN` or an infinity in a `numeric`, by `schema`, `table`, `column` and what was `lost`, the `value` or the `row` ([cdc.md](cdc.md#numbers-that-cannot-be-written)). Absent for a column without any since the worker started |
 
 The transactions controller, in the provisioner, reads the transactions
 open on the topics Kafka Connect writes every 30 seconds, for each customer

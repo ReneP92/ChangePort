@@ -900,7 +900,7 @@ data:
   metrics.yaml: |
     lowercaseOutputName: true
     lowercaseOutputLabelNames: true
-    includeObjectNames: ["debezium.postgres:*", "kafka.connect:*"]
+    includeObjectNames: ["debezium.postgres:*", "kafka.connect:*", "changeport.connect:*"]
     rules:
       # How far behind its database each source is, whether it is
       # connected, and what it has read. server is the source's name. The
@@ -925,6 +925,17 @@ data:
           source: "$1"
           task: "$3"
           status: "$4"
+      # When a column last had a NaN or an infinity, which decimals cannot
+      # hold, and whether its value or its whole row was left out. The names
+      # are quoted, with a backslash before some characters.
+      - pattern: 'changeport.connect<type=unwritable-numerics, source="([^"]+)", schema="((?:[^"\\]|\\.)+)", table="((?:[^"\\]|\\.)+)", column="((?:[^"\\]|\\.)+)", lost=(row|value)><>LastSeenSeconds'
+        name: changeport_source_unwritable_numeric_timestamp_seconds
+        labels:
+          source: "$1"
+          schema: "$2"
+          table: "$3"
+          column: "$4"
+          lost: "$5"
       # Records each source's task wrote to Kafka, and errors on the way.
       - pattern: "kafka.connect<type=source-task-metrics, connector=([^>]+)-([a-z0-9]{6}), task=([0-9]+)><>source-record-(write|poll)-total"
         name: kafka_connect_source_record_$4
@@ -1186,6 +1197,13 @@ spec:
     # row of its table deleted at (docs/snowflake.md); Debezium skips them
     # by default.
     skipped.operations: none
+    # Decimals hold no NaN and no infinity, on which Debezium stops a source
+    # whose table has one in its key or a NOT NULL column. Both are ours
+    # (images/connect/numerics) and only work together.
+    converters: numeric
+    numeric.type: io.changeport.connect.NumericConverter
+    transforms: numeric
+    transforms.numeric.type: io.changeport.connect.UnwritableNumerics
     # Avro names allow fewer characters than Postgres's.
     schema.name.adjustment.mode: avro
     field.name.adjustment.mode: avro

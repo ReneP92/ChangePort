@@ -8,7 +8,8 @@
 # tombstone, and a Confluent client decodes them through the registry
 # gateway, which refuses changes to the source's schemas, paths it doesn't
 # serve and wrong credentials; a stopped source keeps its slot and catches up once it runs
-# again; an added table's rows arrive, and only its; a removed table stops
+# again; an added table's rows arrive, and only its; a NaN in a key or a
+# column that may not be null stops nothing; a removed table stops
 # streaming and keeps its topic; and deleting the source drops its slot and
 # its credentials.
 # Usage: hack/cdc-test.sh [customer-id] (default demo)
@@ -27,8 +28,10 @@ tables=public.customers,public.orders
 # A partitioned table of the test's own, keyed by a date as partitioned
 # tables usually are, which the test adds to the source.
 invoices="invoices_$id"
+# A table of the test's own with numbers that Kafka's decimals cannot hold.
+readings="readings_$id"
 # Every table the source has at some point, for cleaning up.
-all_tables="public.customers,public.orders,public.$invoices"
+all_tables="public.customers,public.orders,public.$invoices,public.$readings"
 marker="cdc-$RANDOM"
 work=$(mktemp -d)
 
@@ -92,13 +95,13 @@ cleanup() {
   delete_source_subjects "$namespace" "$source_name"
   kubectl -n "$namespace" delete postgressource "$source_name" --ignore-not-found --timeout=3m >/dev/null 2>&1 || true
   cdcsql -step cleanup -tables "$all_tables" | pg >/dev/null 2>&1 || true
-  pg -c "DROP TABLE IF EXISTS $invoices" >/dev/null 2>&1 || true
+  pg -c "DROP TABLE IF EXISTS $invoices, $readings" >/dev/null 2>&1 || true
   pg -c "DELETE FROM customers WHERE id >= 910001" >/dev/null 2>&1 || true
   kafka kafka-topics.sh --command-config /config/client.properties --delete --if-exists --topic "$own" >/dev/null 2>&1 || true
   # The source's topics stay, as the customer's, once it is gone: the
   # customer's user may delete them as soon as Strimzi lifts the source's
   # deny rule. Its signals, notifications and heartbeats go with it.
-  delete_source_topics "$source_name.public.customers" "$source_name.public.orders" "$source_name.public.$invoices"
+  delete_source_topics "$source_name.public.customers" "$source_name.public.orders" "$source_name.public.$invoices" "$source_name.public.$readings"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -426,9 +429,36 @@ invoices_rows=$(pg -c "SELECT count(*) FROM $invoices")
 [[ $(message_count "$customers_topic") == "$customers_before" ]] || die "adding a table copied customers again"
 wait_phase Streaming
 
+log "NaNs and infinities, which Kafka's decimals cannot hold, stop neither a table's copy nor the source"
+pg -c "CREATE TABLE $readings (sensor numeric(12, 2), hour numeric, \"amount due?\" numeric NOT NULL DEFAULT 7, note text, PRIMARY KEY (sensor, hour));
+  INSERT INTO $readings VALUES (0, 0, 1, '$marker-copied'), (1, 0, 'NaN', '$marker-copied-nan'), ('NaN', 0, 3, '$marker-copied-nan-key')"
+cdcsql -step add -tables "public.$readings" | pg
+kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type json \
+  -p "[{\"op\":\"add\",\"path\":\"/spec/tables/-\",\"value\":{\"schema\":\"public\",\"name\":\"$readings\"}}]" >/dev/null
+wait_snapshot "$readings" Done
+wait_phase Streaming
+pg -c "INSERT INTO $readings VALUES (3, 0, 'Infinity', '$marker-streamed-infinity')" -c "INSERT INTO $readings VALUES (4, '-Infinity', 4, '$marker-streamed-infinity-key')" \
+  -c "INSERT INTO $readings VALUES (5, 0, 5, '$marker-after-the-infinities')"
+wait_message "$source_name.public.$readings" "$marker-after-the-infinities"
+seen=$(messages "$source_name.public.$readings")
+# The row 0 is next to a NaN's, which must not pass for it.
+for note in copied copied-nan streamed-infinity; do
+  LC_ALL=C grep -qE "$marker-$note([^a-z-]|$)" <<<"$seen" || die "the row $note is missing from $source_name.public.$readings"
+done
+for note in copied-nan-key streamed-infinity-key; do
+  ! LC_ALL=C grep -qF "$marker-$note" <<<"$seen" || die "the row $note, whose key cannot be written, is in $source_name.public.$readings"
+done
+for _ in $(seq 24); do
+  left_out=$(metrics_query "count(changeport_source_unwritable_numeric_timestamp_seconds{tenant=\"$customer\", source=\"$source_name\", table=\"$readings\", column=~\"sensor|hour|amount due.*\"})")
+  [[ $left_out == 3 ]] && break
+  sleep 5
+done
+[[ $left_out == 3 ]] || die "VictoriaMetrics has '$left_out' columns of $readings with numbers left out, want sensor, hour and amount due?"
+check_alerts "$customer" "$source_name" PostgresSourceNumbersLeftOut
+
 log "A removed table stops streaming, and keeps its topic"
 orders_before=$(message_count "$source_name.public.orders")
-cdcsql -step remove -tables public.orders -remaining "public.customers,public.$invoices" | pg
+cdcsql -step remove -tables "public.orders,public.$readings" -remaining "public.customers,public.$invoices" | pg
 kubectl -n "$namespace" patch --as "$console" postgressource "$source_name" --type merge \
   -p "{\"spec\":{\"tables\":[{\"schema\":\"public\",\"name\":\"customers\"},{\"schema\":\"public\",\"name\":\"$invoices\"}]}}" >/dev/null
 for _ in $(seq 30); do

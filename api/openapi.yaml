@@ -2971,6 +2971,25 @@ components:
           description: The changes of the table's schema that can hurt its topic's consumers and no admin acknowledged, oldest first
           items:
             $ref: "#/components/schemas/SchemaChangeNotice"
+        numbersLeftOut:
+          type: array
+          description: The columns that had a number in the last 7 days that cannot be written, such as NaN, by name; not in the list of sources, nor while Changeport cannot read its metrics
+          items:
+            $ref: "#/components/schemas/NumbersLeftOut"
+    NumbersLeftOut:
+      type: object
+      required: [column, lost, lastAt]
+      properties:
+        column:
+          type: string
+        lost:
+          type: string
+          enum: [Value, Row]
+          description: Value, which arrived as null, or Row, as the column is in the table's key
+        lastAt:
+          type: string
+          format: date-time
+          description: When the source last read one
     SchemaChangeNotice:
       type: object
       required: [part, version, severity, message, at]
@@ -3746,7 +3765,7 @@ components:
             $ref: "#/components/schemas/Alert"
     AlertThresholds:
       type: object
-      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, destinationBehind, destinationStreamBehind, destinationStopped, destinationRowCounts]
+      required: [consumerLag, consumerStuck, throttling, errors, sourceBehind, sourceRetainedWAL, sourceSlotFilling, sourceSchemaChange, sourceNumbersLeftOut, destinationBehind, destinationStreamBehind, destinationStopped, destinationRowCounts]
       properties:
         consumerLag:
           $ref: "#/components/schemas/SecondsThreshold"
@@ -3763,6 +3782,8 @@ components:
         sourceSlotFilling:
           $ref: "#/components/schemas/PercentThreshold"
         sourceSchemaChange:
+          $ref: "#/components/schemas/SwitchThreshold"
+        sourceNumbersLeftOut:
           $ref: "#/components/schemas/SwitchThreshold"
         destinationBehind:
           $ref: "#/components/schemas/SecondsThreshold"

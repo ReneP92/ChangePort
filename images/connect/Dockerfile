@@ -8,6 +8,8 @@
 # - Apicurio Registry's converter, which writes them as Avro with their
 #   schemas in the customer's registry, with a resolver of our own that
 #   limits how long it waits for the registry (registry-client).
+# Debezium's gets a converter and a transform of our own, which keep a NaN from
+# stopping a source (numerics).
 # Build it with just connect-image.
 
 # Strimzi 1.4.0 with Kafka 4.3.1, as images/kafka builds on, pinned by the
@@ -19,6 +21,9 @@ ARG STRIMZI_KAFKA_IMAGE=quay.io/strimzi/kafka:1.4.0-kafka-4.3.1@sha256:93441c9f6
 # the archives whose SHA-1 Maven Central publishes.
 ARG DEBEZIUM_VERSION=3.7.0.Final
 ARG APICURIO_VERSION=3.3.3
+
+# Its Java libraries are the same on every architecture, too.
+FROM --platform=$BUILDPLATFORM ${STRIMZI_KAFKA_IMAGE} AS kafka
 
 # The archives are the same on every architecture, so they are unpacked once
 # on the build machine's own platform.
@@ -43,6 +48,14 @@ COPY registry-client /src/registry-client
 RUN javac -Werror -Xlint:all,-processing,-classfile -cp "/plugins/apicurio-converter/*" -d /classes \
         /src/registry-client/io/changeport/connect/TimedSchemaResolver.java \
     && jar --create --file /plugins/apicurio-converter/changeport-registry-client.jar -C /classes .
+# In the connector's own plugin, whose classes it works with. Kafka Connect's
+# API is not among them, as the worker brings it.
+COPY --from=kafka /opt/kafka/libs /kafka-libs
+COPY numerics /src/numerics
+RUN javac -proc:none -Werror -Xlint:all,-classfile -cp "/plugins/debezium-connector-postgres/*:/kafka-libs/*" -d /numerics-classes \
+        /src/numerics/io/changeport/connect/*.java \
+    && cp -R /src/numerics/META-INF /numerics-classes/ \
+    && jar --create --file /plugins/debezium-connector-postgres/changeport-numerics.jar -C /numerics-classes .
 
 # No RUN instructions below this line, so building for another architecture
 # needs no emulation.

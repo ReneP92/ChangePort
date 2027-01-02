@@ -255,14 +255,20 @@ func (s Source) piece(ctx context.Context, table cdc.Table, shape TableShape, of
 // took.
 func pieceQuery(table cdc.Table, shape TableShape, of Range, size int) (statement string, args []any) {
 	var columns, aliased, aliases, texts []string
+	conditions := []string{" WHERE true"}
 	for i, column := range shape.Key {
 		name, alias := pgx.Identifier{column.Name}.Sanitize(), "k"+strconv.Itoa(i+1)
 		columns = append(columns, name)
 		aliased = append(aliased, name+" AS "+alias)
 		aliases = append(aliases, alias)
 		texts = append(texts, "r."+alias+`::text COLLATE "C"`)
+		if column.Type == "numeric" {
+			// The source leaves such a row out (docs/cdc.md), so the
+			// warehouse does not lack it.
+			conditions = append(conditions, name+" <> ALL ('{NaN,Infinity,-Infinity}'::pg_catalog.numeric[])")
+		}
 	}
-	where := " WHERE true"
+	where := strings.Join(conditions, " AND ")
 	bound := func(operator string, key Key) {
 		if key == nil {
 			return

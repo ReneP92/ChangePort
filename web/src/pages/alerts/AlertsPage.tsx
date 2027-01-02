@@ -227,6 +227,13 @@ const thresholds: Threshold[] = [
       "When a Postgres source's table, or the schema of a topic custom sources write, changes in a way that makes its consumers fail or read wrong values, until an admin acknowledges the change.",
   },
   {
+    key: "sourceNumbersLeftOut",
+    group: "sources",
+    title: "A source has numbers that can't be stored",
+    description:
+      "When a Postgres source reads a NaN or an infinite number in a numeric column, until a day after the last one. It arrives as null, or its row is left out if the column is in the table's key.",
+  },
+  {
     key: "destinationBehind",
     group: "destinations",
     title: "A destination's table is behind",

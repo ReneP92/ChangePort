@@ -253,6 +253,17 @@ spec:
                     minimum: 60
                     type: integer
                 type: object
+              sourceNumbersLeftOut:
+                default: {}
+                description: |-
+                  SourceNumbersLeftOut is the alert on a Postgres source whose tables
+                  have numbers that cannot be written, such as NaN.
+                properties:
+                  enabled:
+                    default: true
+                    description: Enabled turns the alert on.
+                    type: boolean
+                type: object
               sourceRetainedWAL:
                 default: {}
                 description: |-
