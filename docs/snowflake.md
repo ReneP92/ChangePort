@@ -1311,7 +1311,7 @@ commits to main in the four weeks to 5 December 2026, 23 would have run the
 suite, most of them building the destination: about 17 credits a month from
 pushes to main, besides the pull requests' runs, a weekly run of every job
 (about 3 credits a month) and the Go tests', against the test account's
-50. That is why the suite, the Go tests and the console's destination test
+100. That is why the suite, the Go tests and the console's destination test
 run only for the changes that need them (`hack/ci-changes.sh`): the
 console's test may land a source whenever the suite runs, when the console
 runs too, and does when the test itself changes or the console's API of

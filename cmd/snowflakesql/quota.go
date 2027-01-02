@@ -14,7 +14,7 @@ import (
 // (hack/snowflake-test-account.sql).
 const (
 	testMonitor  = "CHANGEPORT_MONTHLY"
-	monthlyQuota = 50
+	monthlyQuota = 100
 )
 
 // monitor is a resource monitor as SHOW RESOURCE MONITORS lists it; its

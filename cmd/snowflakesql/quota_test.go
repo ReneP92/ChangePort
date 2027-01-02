@@ -14,7 +14,7 @@ func TestQuotaCapsTheAccount(t *testing.T) {
 	}{
 		"the monthly quota":                {monitor: &monitor{quota: monthlyQuota, level: "ACCOUNT"}},
 		"less than the monthly quota":      {monitor: &monitor{quota: 5, level: "ACCOUNT"}},
-		"more than the monthly quota":      {monitor: &monitor{quota: monthlyQuota + 1, level: "ACCOUNT"}, want: "SET CREDIT_QUOTA = 50"},
+		"more than the monthly quota":      {monitor: &monitor{quota: monthlyQuota + 1, level: "ACCOUNT"}, want: "SET CREDIT_QUOTA = 100"},
 		"a monitor of warehouses only":     {monitor: &monitor{quota: monthlyQuota, level: "WAREHOUSE"}, want: "does not cap the Snowflake test account"},
 		"a monitor assigned to nothing":    {monitor: &monitor{quota: monthlyQuota}, want: "is not assigned to the Snowflake test account"},
 		"no monitor the test role can see": {want: "cannot see the resource monitor"},
